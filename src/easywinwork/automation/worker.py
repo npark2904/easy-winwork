@@ -1,0 +1,174 @@
+"""자동화 워커: Named Pipe JSON-RPC 서버.
+
+GUI(일반 권한)와 분리된 프로세스로, 대상 프로그램과 같은 권한·비트수로 실행한다.
+요청:  {"jsonrpc": "2.0", "id": 1, "method": "call_tool", "params": {"name": ..., "args": {...}}}
+응답:  {"jsonrpc": "2.0", "id": 1, "result": {...}}  또는  {"jsonrpc": "2.0", "id": 1, "error": {"code":..., "message":...}}
+메서드: ping, status, attach, call_tool, list_tools, issue_approval, stop, resume, shutdown
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import sys
+import threading
+from multiprocessing.connection import Client, Listener
+from pathlib import Path
+
+from . import win32 as w
+from .safety import ActionLog, Approvals, StopSwitch
+from .screenmap import load_app
+from .tools import TOOL_SPECS, Toolbox
+
+
+class Worker:
+    def __init__(self, app="mockapp", log_dir="default", hotkey=True):
+        log = ActionLog() if log_dir == "default" else ActionLog(Path(log_dir) if log_dir else None)
+        self.stop = StopSwitch()
+        self.tools = Toolbox(load_app(app), log=log, approvals=Approvals(), stop=self.stop)
+        self.lock = threading.Lock()
+        self.hotkey = self.stop.start_hotkey() if hotkey else False
+        self.running = True
+
+    # ------------------------------------------------------------ 메서드
+    def m_ping(self):
+        return {"pong": True}
+
+    def m_status(self):
+        s = self.tools.s
+        return {"attached": bool(s.frame and w.IsWindow(s.frame)), "frame": s.frame, "pid": s.pid,
+                "title": w.caption(s.frame) if s.frame else "", "stopped": self.stop.stopped,
+                "hotkey": self.hotkey, "admin": bool(w.IsUserAnAdmin()), "bits": 64 if sys.maxsize > 2 ** 32 else 32,
+                "python": platform.python_version(), "worker_pid": os.getpid()}
+
+    def m_attach(self, hwnd=None, title_contains=None, screenmap=None):
+        if screenmap:
+            self.tools.map = load_app(screenmap)
+            self.tools.s.map = self.tools.map
+        frame = self.tools.s.attach(hwnd, title_contains)
+        res = {"frame": frame, "title": w.caption(frame), "pid": self.tools.s.pid}
+        target_admin = w.is_elevated(self.tools.s.pid)
+        res["target_admin"] = target_admin
+        if target_admin and not w.IsUserAnAdmin():
+            res["warning"] = "대상 프로그램이 관리자 권한입니다. 일반 권한 워커로는 입력이 막힙니다(관리자 워커 필요)."
+        return res
+
+    def m_call_tool(self, name, args=None):
+        with self.lock:
+            return self.tools.call(name, args or {})
+
+    def m_field_names(self):
+        """현재 화면의 칸 이름(콘솔의 이름 맞추기용)."""
+        _, sc = self.tools.s.current()
+        return {"screen": sc.title, "fields": [[f.name, f.kind] for f in sc.fields if not f.hidden],
+                "aliases": [a for f in sc.fields for a in f.aliases],
+                "tabs": [t for ts in sc.tabsets.values() for t in ts.tabs],
+                "toolbar": list(self.tools.map.toolbar.buttons) if self.tools.map.toolbar else []}
+
+    def m_list_tools(self):
+        return [{"name": n, "description": d, "input_schema": s} for n, d, s in TOOL_SPECS]
+
+    def m_issue_approval(self, action, screen=None):
+        """사용자 승인 후 GUI/콘솔이 부르는 특권 메서드. 에이전트 도구 목록에는 없다."""
+        if screen is None:
+            try:
+                screen = self.tools.s.current()[1].screen
+            except Exception:  # noqa: BLE001
+                screen = ""
+        return {"token": self.tools.approvals.issue(action, screen), "ttl": self.tools.approvals.ttl}
+
+    def m_stop(self, reason="요청"):
+        self.stop.stop(reason)
+        return {"stopped": True}
+
+    def m_resume(self):
+        self.stop.resume()
+        return {"stopped": False}
+
+    def m_shutdown(self):
+        self.running = False
+        return {"bye": True}
+
+    # ------------------------------------------------------------ 처리
+    def handle(self, req: dict) -> dict:
+        rid = req.get("id")
+        method = req.get("method", "")
+        fn = getattr(self, "m_" + method, None)
+        if fn is None:
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "없는 메서드: %s" % method}}
+        try:
+            return {"jsonrpc": "2.0", "id": rid, "result": fn(**(req.get("params") or {}))}
+        except Exception as e:  # noqa: BLE001
+            code = getattr(e, "code", None) or type(e).__name__
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": str(e)}}
+
+
+def read_authkey(path: str) -> bytes:
+    p = Path(path)
+    key = p.read_bytes()
+    try:
+        p.unlink()  # 한 번 읽고 지운다
+    except OSError:
+        pass
+    return key
+
+
+def serve(pipe: str, authkey_file: str, app: str = "mockapp", log_dir="default", hotkey=True) -> int:
+    worker = Worker(app, log_dir, hotkey)
+    authkey = read_authkey(authkey_file)
+    listener = Listener(pipe, family="AF_PIPE", authkey=authkey)
+
+    def client(conn):
+        with conn:
+            while worker.running:
+                try:
+                    raw = conn.recv_bytes(16 * 1024 * 1024)
+                except (EOFError, OSError):
+                    return
+                try:
+                    req = json.loads(raw.decode("utf-8"))
+                    res = worker.handle(req) if isinstance(req, dict) else None
+                except ValueError:
+                    res = None
+                if res is None:
+                    res = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON 형식 오류"}}
+                conn.send_bytes(json.dumps(res, ensure_ascii=False, default=str).encode("utf-8"))
+                if not worker.running:
+                    try:  # accept()에서 기다리는 주 스레드를 깨운다
+                        Client(pipe, family="AF_PIPE", authkey=authkey).close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return
+
+    threads = []
+    try:
+        while worker.running:
+            try:
+                conn = listener.accept()
+            except Exception:  # noqa: BLE001  잘못된 인증 등
+                continue
+            t = threading.Thread(target=client, args=(conn,), daemon=True)
+            t.start()
+            threads.append(t)
+            threads = [x for x in threads if x.is_alive()]
+            if not worker.running:
+                break
+    finally:
+        worker.stop.close()
+        listener.close()
+    return 0
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="easywinwork worker")
+    p.add_argument("--pipe", required=True)
+    p.add_argument("--authkey-file", required=True)
+    p.add_argument("--app", default="mockapp")
+    p.add_argument("--no-hotkey", action="store_true")
+    a = p.parse_args(argv)
+    return serve(a.pipe, a.authkey_file, a.app, hotkey=not a.no_hotkey)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

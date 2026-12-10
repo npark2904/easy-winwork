@@ -4,7 +4,7 @@
 > 배경 조사와 대상 프로그램 분석은 [HANDOFF.md](HANDOFF.md)에 있습니다.
 
 - 최종 갱신: 2026-12-11
-- 현재 단계: **P2 (자동화 워커)** 진행 중 — P0·P1 완료(2026-12-11)
+- 현재 단계: **P2.5 (대상 PC 조기 검증: 검사기 v4)** 진행 중 — P0·P1·P2 완료(2026-12-11, P2의 관리자 권한 조합 확인만 사용자 확인 대기)
 
 ---
 
@@ -63,7 +63,7 @@
 
 ### 프로세스를 나누는 이유
 - **권한 문제(UIPI)**: Fiti는 관리자 권한으로 실행되므로 조작하는 쪽도 관리자여야 합니다. 그런데 GUI까지 관리자로 띄우면 탐색기에서 **파일 드래그&드롭이 막힙니다**. 그래서 GUI는 일반 권한, 워커만 관리자 권한으로 실행합니다.
-- **비트 문제**: 대상이 32bit입니다. pywinauto는 32bit 앱을 32bit Python으로 조작하길 권장합니다. 반면 PySide6(Qt6)는 64bit 전용입니다. 그래서 워커만 32bit로 띄울 수 있게 합니다. 64bit로 충분한지는 P2에서 검증합니다.
+- **비트 문제**: 대상이 32bit입니다. pywinauto는 32bit 앱을 32bit Python으로 조작하길 권장합니다. 반면 PySide6(Qt6)는 64bit 전용입니다. 그래서 워커만 32bit로 띄울 수 있게 합니다. → P2 결과: 메시지 방식만 쓰므로 **64bit 워커로 32bit 대상(MockApp)을 문제없이 조작**함. 32bit 워커도 준비해 둠(실제 Fiti에서 다르면 전환).
 - **안정성**: 대상 앱이 멈춰서 메시지 응답이 없어도 GUI는 멈추지 않습니다. 워커는 강제 종료 후 재시작할 수 있습니다.
 
 ### 에이전트 루프 방식
@@ -107,6 +107,8 @@
 | UIA | **comtypes** (UIAutomationCore), pywinauto uia 백엔드 | MIT | 검사기 코드 재사용 |
 | Claude | **anthropic** Python SDK, 기본 모델 **`claude-haiku-5-5` / effort `high`** | MIT | 공식 SDK. 모델은 비용 우선(이미지 분석 많음), 설정에서 교체 가능 |
 | 스키마/설정 | pydantic, PyYAML | MIT | 도구 입력 검증, 화면 지도/설정 파일 |
+| 워커 IPC | 표준 라이브러리 `multiprocessing.connection`(Named Pipe, authkey 상호 인증) 위에 JSON-RPC(JSON 바이트, pickle 안 씀) | PSF | 추가 의존 없음. authkey는 임시 파일로 넘기고 워커가 읽은 뒤 삭제 (2026-12-11 P2) |
+| 워커 비트수 | **기본 64bit 워커**, 필요하면 32bit 워커(`.venv32`) | - | P2에서 확인: 64bit 워커가 32bit 대상의 모든 칸 종류(검색 팝업·그리드 복사 포함)를 조작함. 32bit 워커도 같은 테스트 통과 |
 | 첨부 파싱 | openpyxl(xlsx), pypdf(pdf), Pillow(이미지) | MIT/BSD/HPND | 로컬에서 텍스트·표로 변환 후 전달 |
 | 마크다운 | markdown-it-py | MIT | 채팅 응답 렌더링 |
 | 비밀 저장 | keyring (Windows 자격 증명 관리자) | MIT | API 키를 평문 파일에 두지 않음 |
@@ -190,25 +192,27 @@ Fiti의 **접근 난이도를 그대로 재현**하는 것이 목적입니다. �
 → ✅ 2026-12-11 확인: 판정 노랑=노랑, 이름 읽힘 43%=43%, 직접 조작 100%=100%, Win32 191=191, 음수 좌표 121=121, Spread/ActiveBar 내부 요소 0=0.
 
 ### P2. 자동화 워커 (도구 계층) — AI 없이 코드로 안정적 조작
-- [ ] 드라이버: Win32 메시지(WM_GETTEXT/SETTEXT, CB_*, BM_CLICK), 포커스+키 입력, 마우스 클릭 폴백
-- [ ] **입력 방식 매트릭스 검증** (MockApp): 칸 종류별로 어떤 방식이 내부 값까지 반영되는지 표로 기록
-  - TextBox: SETTEXT만 / SETTEXT+Tab / 포커스+타이핑
-  - ComboBox: CB_SETCURSEL만 / +CBN_SELCHANGE 통지 / 드롭다운+키보드
-  - DTPicker, 체크, 그리드 셀, 툴바 버튼
-- [ ] 화면 지도 형식 정의(`doc/specs/screenmap.md`)와 로더: 폼 식별(클래스+캡션) → 탭 → 필드(컨트롤ID/클래스/상대좌표/종류/설명/danger/조회버튼)
-- [ ] `get_state`: 현재 탭에 보이는 요소만(부모 범위 밖 제외), 화면 지도 이름 적용, 압축 텍스트
-- [ ] 의미 단위 도구: `read_field`, `set_field`, `select_option`, `list_options`, `click`, `toggle`, `set_date`, `switch_tab`, `lookup(필드, 검색어)`, `read_grid`, `read_dialog`/`answer_dialog`, `wait_for`, `screenshot(영역)`
-- [ ] 안전 장치: danger 동작 승인 토큰, SendMessageTimeout, 전역 비상정지, 동작 로그
-- [ ] IPC 서버(Named Pipe JSON-RPC)와 워커 실행기(일반/관리자/32bit)
-- [ ] 디버그 콘솔(CLI): AI 없이 도구를 직접 호출해 시험
-- [ ] pytest 통합 테스트: MockApp을 띄워 입력 → 등록 → DB 값 확인
-- [ ] **사용자 테스트용 실행 파일** (더블클릭으로 실행, 명령어 지식 불필요)
-  - `MockApp_실행.bat`: 모의 프로그램 실행(일반/관리자 권한 선택)
-  - `자동입력_데모.bat`: 예시 접수 데이터를 MockApp에 자동으로 입력·등록하는 과정을 눈으로 확인하고, 마지막에 "화면 값 vs 실제 등록값" 비교표 출력
-  - `도구_콘솔.bat`: `상태`, `읽기 접수바이어`, `입력 Protocol KS K 0850`, `선택 Sample Type 원단` 같은 한글 명령으로 도구를 하나씩 직접 실행
+- [x] 드라이버: Win32 메시지(WM_GETTEXT/SETTEXT, CB_*, BM_CLICK), 포커스+키 입력, 마우스 클릭 폴백 (`automation/driver.py`, `inputs.py`)
+- [x] **입력 방식 매트릭스 검증** (MockApp 64/32bit): 칸 종류 12가지 × 방식 37가지 → `doc/specs/input_matrix.md` (`scripts/run_input_matrix.py`)
+  - TextBox: SETTEXT만 / SETTEXT+포커스 이동(LostFocus) / 글자 메시지 / SendInput / UIA
+  - ComboBox: CB_SETCURSEL만 / +CBN_SELCHANGE 통지 / 키 메시지 / SendInput
+  - DTPicker, 체크, 그리드 읽기, 툴바 버튼(일반/엄격 모드), SSTab, CommandButton
+- [x] 화면 지도 형식 정의(`doc/specs/screenmap.md`)와 로더(pydantic): 폼 식별(클래스+캡션) → 탭 → 필드(컨트롤ID/클래스/상대좌표/종류/설명/danger/조회버튼). MockApp 지도는 `scripts/gen_mock_screenmap.py`로 생성(화면 ② 125칸, 화면 ① 146칸)
+- [x] `get_state`: 현재 탭에 보이는 요소만(비활성 탭 제외), 화면 지도 이름 적용, 압축 텍스트(화면 ② 약 4천 자)
+- [x] 의미 단위 도구: `read_field`, `set_field(s)`, `select_option`, `list_options`, `click`, `toggle`, `set_date`, `switch_tab`, `lookup(필드, 검색어, choose)`, `read_grid`, `read_dialog`/`answer_dialog`, `wait_for`, `screenshot(영역)`, `open_screen` (`automation/tools.py`, 명세 `doc/specs/tools.md`)
+- [x] 안전 장치: danger 동작 1회용 승인 토큰(워커 코드에서 검사, 동작·화면에 묶임, 120초 만료), SendMessageTimeout(응답 없음·권한 부족 구분), 전역 비상정지 Ctrl+Alt+Q, 동작 로그(JSONL, 토큰 가림)
+- [x] IPC 서버(Named Pipe + authkey 인증, JSON-RPC)와 워커 실행기(일반/관리자/32bit) (`automation/worker.py`, `client.py`)
+- [x] 디버그 콘솔(CLI): 한글 명령으로 도구 직접 호출 (`automation/console.py`)
+- [x] pytest 통합 테스트: MockApp을 띄워 입력 → 등록 → DB 값 확인 (`tests/test_tools.py` 21개, `tests/test_screenmap.py` 5개, 전체 48개 통과)
+- [x] **사용자 테스트용 실행 파일** (더블클릭으로 실행, 명령어 지식 불필요)
+  - `MockApp_실행.bat`: 모의 프로그램 실행(화면①/②/빈 화면, 32bit, 관리자 권한, 툴바 엄격 모드)
+  - `자동입력_데모.bat`: 27개 칸 자동 입력·등록 후 "화면 값 vs 실제 등록값" 비교표 출력
+  - `도구_콘솔.bat`: `상태`, `읽기 접수바이어`, `입력 Protocol / Standard MS 0850`, `선택 Sample Type 의류` 같은 한글 명령
   - `doc/TESTING.md`: 테스트 방법과 확인할 점 안내
+- [ ] 관리자 권한 조합 확인(관리자 MockApp ↔ 일반/관리자 워커): UAC 확인 창이 필요해 **사용자 확인 대기** (`doc/TESTING.md` 2장). 코드(관리자 워커 실행, 권한 부족 오류 구분)는 구현함
 
 **완료 기준:** 스크립트만으로 화면 ②의 주요 필드 20개 이상을 채우고 등록했을 때, DB 저장값이 100% 일치한다. 실패하는 입력 방식은 원인과 대안이 문서화되어 있다.
+→ ✅ 2026-12-11 확인: `test_fill_fields_register_matches_db`(32칸 + 시험항목 2건) DB 일치 100%, 자동입력 데모 27/27 일치(64bit·32bit 워커 모두). 실패하는 방식(콤보 CB_SETCURSEL만, DTPicker WM_SETTEXT, 체크 BM_CLICK, 숫자 칸 WM_SETTEXT의 필터 우회, 검색 칸 SETTEXT·UIA의 코드 누락, 엄격 툴바의 메시지 클릭, 그리드 C 키 메시지만)은 원인과 대안을 `doc/specs/input_matrix.md`에 기록.
 
 ### P2.5 (권장, 병행) 대상 PC 조기 검증
 개발 PC에서 성공해도 사내 PC의 **키보드 보안/매크로 차단** 때문에 실패할 수 있습니다. 그래서 P2의 입력 방식 매트릭스를 **검사기 v4 "쓰기 테스트 모드"**로 만들어 실제 Fiti에서 일찍 확인합니다. 저장하지 않는 상태에서 실행하고, 사용자 동의가 필요합니다.
@@ -266,11 +270,11 @@ Fiti의 **접근 난이도를 그대로 재현**하는 것이 목적입니다. �
 | # | 위험 | 상태 | 대응 |
 |---|---|---|---|
 | R1 | 키보드 보안/매크로 차단이 입력을 막음 | 미검증 | P2.5에서 조기 확인. 메시지 방식 우선 |
-| R2 | VB6 내부 이벤트 미발생 → 값 누락 등록 | MockApp에서 재현함(콤보 CB_SETCURSEL, 검색 연동 칸 LostFocus) | 입력 방식 매트릭스 + 등록 후 재조회 검증 |
-| R3 | Spread 그리드 읽기 불가 | 미검증 | Ctrl+C → 엑셀 내보내기 → 영역 캡처+비전 |
+| R2 | VB6 내부 이벤트 미발생 → 값 누락 등록 | MockApp에서 재현하고 대응 확인(입력 방식 매트릭스, DB 100% 일치). 실제 Fiti는 미확인 | 칸 종류별 기본 방식 + 입력 후 재조회 검증 + 검색 칸은 숨은 코드까지 확인. P2.5 실측 |
+| R3 | Spread 그리드 읽기 불가 | MockApp에서는 해결(입력 상태 공유 + Ctrl 상태 설정 후 C 키 메시지로 전경 없이 복사). 실제 Spread는 미확인 | Ctrl+C(메시지 → SendInput) → 엑셀 내보내기 → 영역 캡처+비전. P2.5 실측 |
 | R4 | MockApp이 실제와 달라 "개발 PC에서만 성공" | 상시(읽기 특성은 검사기 통계로 일치 확인, 쓰기 특성은 미확인) | 검사기 비교, P2.5 실측으로 MockApp 보정 |
 | R5 | 외부 AI API 사용 승인/고객정보 전송 | 미확인 | 사내 승인. 모델 호출부 교체 가능 설계 |
-| R6 | 관리자 권한 워커 실행(UAC) 정책 | 미확인 | 사내 PC에서 runas 가능 여부 확인 |
+| R6 | 관리자 권한 워커 실행(UAC) 정책 | 코드 구현(ShellExecuteEx runas, 권한 부족 오류 구분). 이 PC·사내 PC 모두 미확인 | 이 PC에서 사용자 확인(TESTING.md 2장) → 사내 PC에서 runas 가능 여부 확인 |
 | R7 | WebView/외부 런타임 의존 | 회피 | PySide6 자체 포함 |
 
 ---

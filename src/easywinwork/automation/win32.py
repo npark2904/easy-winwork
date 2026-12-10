@@ -34,6 +34,9 @@ CB_SETCURSEL, CB_SHOWDROPDOWN, CB_FINDSTRINGEXACT, CB_GETDROPPEDSTATE = 0x014E, 
 CBN_SELCHANGE = 1
 EM_SETSEL = 0x00B1
 MN_GETHMENU = 0x01E1
+WM_NULL, WM_HOTKEY, WM_QUIT, WM_MDIGETACTIVE = 0x0000, 0x0312, 0x0012, 0x0229
+MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x1, 0x2, 0x4000
+MF_BYPOSITION, MF_SEPARATOR = 0x400, 0x800
 SMTO_ABORTIFHUNG, SMTO_BLOCK = 0x0002, 0x0001
 GWL_STYLE, GWL_EXSTYLE = -16, -20
 WS_DISABLED, WS_VISIBLE, ES_PASSWORD, ES_MULTILINE = 0x08000000, 0x10000000, 0x20, 0x4
@@ -110,6 +113,9 @@ RegisterWindowMessageW = _f(user32, "RegisterWindowMessageW", wt.UINT, wt.LPCWST
 AttachThreadInput = _f(user32, "AttachThreadInput", wt.BOOL, wt.DWORD, wt.DWORD, wt.BOOL)
 GetCurrentThreadId = _f(kernel32, "GetCurrentThreadId", wt.DWORD)
 GetCurrentProcessId = _f(kernel32, "GetCurrentProcessId", wt.DWORD)
+kernel32.OpenProcess.restype = wt.HANDLE
+kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+kernel32.CloseHandle.argtypes = [wt.HANDLE]
 SetFocus = _f(user32, "SetFocus", HWND, HWND)
 GetFocus = _f(user32, "GetFocus", HWND)
 SetForegroundWindow = _f(user32, "SetForegroundWindow", wt.BOOL, HWND)
@@ -132,6 +138,7 @@ GlobalLock = _f(kernel32, "GlobalLock", ctypes.c_void_p, wt.HGLOBAL)
 GlobalUnlock = _f(kernel32, "GlobalUnlock", wt.BOOL, wt.HGLOBAL)
 GlobalAlloc = _f(kernel32, "GlobalAlloc", wt.HGLOBAL, wt.UINT, ctypes.c_size_t)
 GetMenuItemCount = _f(user32, "GetMenuItemCount", ctypes.c_int, wt.HMENU)
+GetMenuState = _f(user32, "GetMenuState", wt.UINT, wt.HMENU, wt.UINT, wt.UINT)
 GetMenuStringW = _f(user32, "GetMenuStringW", ctypes.c_int, wt.HMENU, wt.UINT, wt.LPWSTR, ctypes.c_int, wt.UINT)
 PrintWindow = _f(user32, "PrintWindow", wt.BOOL, HWND, wt.HDC, wt.UINT)
 GetDC = _f(user32, "GetDC", wt.HDC, HWND)
@@ -143,6 +150,13 @@ DeleteObject = _f(gdi32, "DeleteObject", wt.BOOL, wt.HGDIOBJ)
 DeleteDC = _f(gdi32, "DeleteDC", wt.BOOL, wt.HDC)
 BitBlt = _f(gdi32, "BitBlt", wt.BOOL, wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HDC,
             ctypes.c_int, ctypes.c_int, wt.DWORD)
+GetKeyboardState = _f(user32, "GetKeyboardState", wt.BOOL, ctypes.POINTER(ctypes.c_ubyte))
+SetKeyboardState = _f(user32, "SetKeyboardState", wt.BOOL, ctypes.POINTER(ctypes.c_ubyte))
+RegisterHotKey = _f(user32, "RegisterHotKey", wt.BOOL, HWND, ctypes.c_int, wt.UINT, wt.UINT)
+UnregisterHotKey = _f(user32, "UnregisterHotKey", wt.BOOL, HWND, ctypes.c_int)
+GetMessageW = _f(user32, "GetMessageW", wt.BOOL, ctypes.POINTER(wt.MSG), HWND, wt.UINT, wt.UINT)
+PostThreadMessageW = _f(user32, "PostThreadMessageW", wt.BOOL, wt.DWORD, wt.UINT, WPARAM, LPARAM)
+IsUserAnAdmin = _f(ctypes.WinDLL("shell32"), "IsUserAnAdmin", wt.BOOL)
 GetDIBits = _f(gdi32, "GetDIBits", ctypes.c_int, wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p,
                ctypes.c_void_p, wt.UINT)
 
@@ -159,12 +173,40 @@ class TargetHung(RuntimeError):
     """대상 프로그램이 응답하지 않음(SendMessageTimeout 시간 초과)."""
 
 
+class AccessDenied(RuntimeError):
+    """권한 차이로 메시지가 막힘(UIPI: 대상이 관리자 권한이고 워커는 일반 권한)."""
+
+
 def send(h, msg, wp=0, lp=0, timeout_ms=2000, flags=SMTO_ABORTIFHUNG) -> int:
     res = ULONG_PTR(0)
     ok = SendMessageTimeoutW(h, msg, wp, lp, flags, timeout_ms, ctypes.byref(res))
     if not ok:
-        raise TargetHung("응답 없음: msg=0x%04X hwnd=0x%X (err=%d)" % (msg, hv(h), ctypes.get_last_error()))
+        err = ctypes.get_last_error()
+        if err == 5:  # ERROR_ACCESS_DENIED
+            raise AccessDenied("권한 부족: 대상 프로그램이 관리자 권한으로 실행 중입니다. 관리자 권한 워커로 실행하세요.")
+        raise TargetHung("응답 없음: msg=0x%04X hwnd=0x%X (err=%d)" % (msg, hv(h), err))
     return res.value
+
+
+def is_elevated(pid: int) -> bool | None:
+    """프로세스가 관리자 권한(상승됨)인지. 알 수 없으면 None."""
+    k32 = kernel32
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    hp = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not hp:
+        return None
+    try:
+        tok = wt.HANDLE()
+        if not adv.OpenProcessToken(wt.HANDLE(hp), 0x0008, ctypes.byref(tok)):  # TOKEN_QUERY
+            return True if ctypes.get_last_error() == 5 else None
+        try:
+            val, ln = wt.DWORD(0), wt.DWORD(0)
+            ok = adv.GetTokenInformation(tok, 20, ctypes.byref(val), 4, ctypes.byref(ln))  # TokenElevation
+            return bool(val.value) if ok else None
+        finally:
+            k32.CloseHandle(tok)
+    finally:
+        k32.CloseHandle(wt.HANDLE(hp))
 
 
 def post(h, msg, wp=0, lp=0) -> bool:
@@ -560,3 +602,34 @@ def dark_ratio(w, h, bgra: bytes, threshold=90) -> float:
         if bgra[i] < threshold and bgra[i + 1] < threshold and bgra[i + 2] < threshold:
             dark += 1
     return dark / n
+
+
+# ---------------------------------------------------------------- 메뉴
+def menu_items(hmenu) -> list[tuple[str, bool]]:
+    """(글자, 구분선 여부) 목록."""
+    out = []
+    for i in range(max(0, GetMenuItemCount(hmenu))):
+        st = GetMenuState(hmenu, i, MF_BYPOSITION)
+        b = ctypes.create_unicode_buffer(256)
+        GetMenuStringW(hmenu, i, b, 256, MF_BYPOSITION)
+        out.append((b.value, bool(st != 0xFFFFFFFF and st & MF_SEPARATOR)))
+    return out
+
+
+def is_password(h) -> bool:
+    """비밀번호 칸(ES_PASSWORD)은 읽지 않는다."""
+    c = class_name(h)
+    return ("Edit" in c or "TextBox" in c) and bool(style(h) & ES_PASSWORD)
+
+
+def owner(h) -> int:
+    return hv(GetWindow(h, GW_OWNER))
+
+
+def wait(fn, timeout=2.0, step=0.05):
+    end = time.time() + timeout
+    while True:
+        v = fn()
+        if v or time.time() >= end:
+            return v
+        time.sleep(step)

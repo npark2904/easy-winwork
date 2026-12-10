@@ -1,0 +1,676 @@
+# 자동 생성: scripts/gen_mock_screenmap.py (MockApp 전용)
+screen: il_general
+title: 접수_IL_GENERAL
+match: {class: ThunderRT6FormDC, title: 접수_IL_GENERAL}
+open:
+  menu: [접수관리, 접수_IL_GENERAL]
+tabsets:
+  outer:
+    locate: {class: SSTabCtlWndClass, x: 5, y: 34, w: 1005, h: 572}
+    tabs: [기본내역, 시험항목]
+    header_h: 20
+  inner:
+    locate: {class: SSTabCtlWndClass, x: 12, y: 293, w: 988, h: 283}
+    tabs: [입력항목1, 입력항목2, 시료내역]
+    header_h: 20
+    parent: {tabset: outer, tab: 기본내역}
+fields:
+- name: 환율
+  kind: number
+  locate: {id: 113, class: ThunderRT6TextBox}
+  test_key: exchange_rate
+- name: 접수일자
+  kind: date
+  locate: {class: DTPicker20WndClass, x: 181, y: 7, w: 87, h: 20}
+  aliases: [접수일]
+  test_key: receipt_date
+  required: true
+- name: 접수번호
+  kind: text
+  locate: {id: 114, class: ThunderRT6TextBox}
+  test_key: receipt_no_prefix
+- name: 접수번호(지점)
+  kind: text
+  locate: {id: 115, class: ThunderRT6TextBox}
+  test_key: receipt_no_branch
+- name: 접수번호(연도)
+  kind: text
+  locate: {id: 116, class: ThunderRT6TextBox}
+  test_key: receipt_no_year
+- name: 접수번호(일련번호)
+  kind: text
+  locate: {id: 117, class: ThunderRT6TextBox}
+  test_key: receipt_no_serial
+- name: 접수번호 검색
+  kind: button
+  locate: {class: Button, x: 445, y: 6, w: 22, h: 20}
+- name: 접수구분
+  kind: combo
+  locate: {id: 118, class: ThunderRT6ComboBox}
+  options: ['', 일반, 긴급, 재시험]
+  test_key: receipt_kind
+- name: 복사등록
+  kind: button
+  locate: {id: 119, class: ThunderRT6CommandButton}
+  danger: true
+- name: 접수바이어
+  kind: lookup
+  locate: {id: 121, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  aliases: [바이어, buyer]
+  test_key: buyer_name
+  required: true
+  lookup: {button: 접수바이어 검색, code: 접수바이어 숨은코드}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: 접수바이어 숨은코드
+  kind: code
+  locate: {id: 122, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  hidden: true
+  test_key: buyer_code
+- name: 접수바이어 검색
+  kind: button
+  locate: {class: Button, x: 325, y: 66, w: 22, h: 20}
+  tab: {outer: 기본내역}
+- name: Min
+  kind: text
+  locate: {id: 123, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: buyer_min
+- name: Buyer할인율
+  kind: number
+  locate: {id: 124, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: buyer_discount
+- name: 업체할인율
+  kind: number
+  locate: {id: 125, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: company_discount
+- name: 협력업체할인
+  kind: check
+  locate: {class: AfxWnd40, x: 324, y: 154, w: 15, h: 13}
+  tab: {outer: 기본내역}
+  test_key: partner_discount
+- name: 바이어코드(표시)
+  kind: text
+  locate: {id: 126, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: buyer_code_view
+- name: 바이어 담당자
+  kind: text
+  locate: {id: 127, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: buyer_contact
+- name: 계산바이어
+  kind: lookup
+  locate: {id: 128, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: bill_buyer_name
+  lookup: {button: 계산바이어 검색, code: 계산바이어 숨은코드}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: 계산바이어 숨은코드
+  kind: code
+  locate: {id: 129, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  hidden: true
+  test_key: bill_buyer_code
+- name: 계산바이어 검색
+  kind: button
+  locate: {class: Button, x: 325, y: 193, w: 22, h: 20}
+  tab: {outer: 기본내역}
+- name: 계산바이어 비고
+  kind: text
+  locate: {id: 130, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: bill_buyer_note
+- name: Buyer Mail Contents
+  kind: text
+  locate: {id: 131, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: buyer_mail1
+- name: Buyer Mail Contents(2)
+  kind: text
+  locate: {id: 132, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: buyer_mail2
+- name: 신청업체 코드
+  kind: lookup
+  locate: {id: 134, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  aliases: [신청업체, 업체코드]
+  test_key: applicant_code
+  required: true
+  lookup: {button: 신청업체 검색, code: 신청업체 숨은코드}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: 신청업체 숨은코드
+  kind: code
+  locate: {id: 135, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  hidden: true
+  test_key: applicant_id
+- name: 신청업체 검색
+  kind: button
+  locate: {class: Button, x: 452, y: 70, w: 22, h: 20}
+  tab: {outer: 기본내역}
+- name: 계산업체동일
+  kind: button
+  locate: {class: Button, x: 477, y: 70, w: 89, h: 20, text: 계산업체동일}
+  tab: {outer: 기본내역}
+- name: 신청업체명
+  kind: text
+  locate: {id: 136, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: applicant_name
+- name: 신청업체 업종
+  kind: combo
+  locate: {id: 137, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역}
+  options: ['', 제조, 무역, 가공, 유통]
+  test_key: applicant_biz
+- name: 신청업체 업종 보조
+  kind: text
+  locate: {id: 138, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: applicant_biz_note
+- name: 신청업체 지역
+  kind: combo
+  locate: {id: 139, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역}
+  options: ['', 서울, 경기, 부산, 대구, 기타]
+  test_key: applicant_region
+- name: 신청업체 지역 보조
+  kind: text
+  locate: {id: 140, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: applicant_region_note
+- name: 신청업체 대표자
+  kind: text
+  locate: {id: 141, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: applicant_ceo
+- name: 신청업체 주소
+  kind: text
+  locate: {id: 142, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: applicant_addr
+- name: 계산업체 코드
+  kind: lookup
+  locate: {id: 144, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: bill_company_code
+  lookup: {button: 계산업체 검색, code: 계산업체 숨은코드}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: 계산업체 숨은코드
+  kind: code
+  locate: {id: 145, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  hidden: true
+  test_key: bill_company_id
+- name: 계산업체 검색
+  kind: button
+  locate: {class: Button, x: 670, y: 70, w: 22, h: 20}
+  tab: {outer: 기본내역}
+- name: 계산업체명
+  kind: text
+  locate: {id: 146, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: bill_company_name
+- name: 계산업체 업종
+  kind: combo
+  locate: {id: 147, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역}
+  options: ['', 제조, 무역, 가공, 유통]
+  test_key: bill_company_biz
+- name: 계산업체 업종 보조
+  kind: text
+  locate: {id: 148, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: bill_company_biz_note
+- name: 계산업체 지역
+  kind: combo
+  locate: {id: 149, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역}
+  options: ['', 서울, 경기, 부산, 대구, 기타]
+  test_key: bill_company_region
+- name: 계산업체 지역 보조
+  kind: text
+  locate: {id: 150, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: bill_company_region_note
+- name: 계산업체 대표자
+  kind: text
+  locate: {id: 151, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: bill_company_ceo
+- name: 계산업체 주소
+  kind: text
+  locate: {id: 152, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: bill_company_addr
+- name: Agent
+  kind: lookup
+  locate: {id: 154, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: agent
+  lookup: {button: Agent 검색, code: Agent 숨은코드}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: Agent 숨은코드
+  kind: code
+  locate: {id: 155, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  hidden: true
+  test_key: agent_code
+- name: Agent 검색
+  kind: button
+  locate: {class: Button, x: 552, y: 200, w: 22, h: 20}
+  tab: {outer: 기본내역}
+- name: 담당자명
+  kind: text
+  locate: {id: 156, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: manager
+- name: 담당자 내선
+  kind: text
+  locate: {id: 157, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: manager_ext
+- name: E-MAIL
+  kind: text
+  locate: {id: 158, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: email
+- name: 별도명칭
+  kind: text
+  locate: {id: 160, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: alias
+- name: E-MAIL(2)
+  kind: text
+  locate: {id: 161, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: email2
+- name: 가접수번호
+  kind: text
+  locate: {id: 163, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: pre_receipt_no
+- name: 가접수번호 검색
+  kind: button
+  locate: {class: Button, x: 977, y: 71, w: 22, h: 20}
+  tab: {outer: 기본내역}
+- name: 재접수일
+  kind: date
+  locate: {class: DTPicker20WndClass, x: 912, y: 116, w: 84, h: 20}
+  tab: {outer: 기본내역}
+  test_key: re_receipt_date
+- name: 계산구분
+  kind: combo
+  locate: {id: 164, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역}
+  options: [업체, 바이어, 개인]
+  test_key: calc_type
+- name: 발급구분
+  kind: combo
+  locate: {id: 165, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역}
+  options: ['', 국문, 영문, 국영문]
+  test_key: issue_type
+- name: 확정발급구분
+  kind: combo
+  locate: {id: 166, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역}
+  options: ['', 미확정, 확정]
+  test_key: confirm_issue
+- name: 발급업체
+  kind: combo
+  locate: {id: 167, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역}
+  options: [신청업체, 계산업체, 바이어]
+  test_key: issue_company
+- name: 발급예정일
+  kind: date
+  locate: {class: DTPicker20WndClass, x: 912, y: 225, w: 84, h: 20}
+  tab: {outer: 기본내역}
+  test_key: issue_date
+- name: 해외접수구분
+  kind: combo
+  locate: {id: 168, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역}
+  options: ['', 국내, 해외]
+  test_key: overseas
+- name: Protocol / Standard
+  kind: lookup
+  locate: {id: 169, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  aliases: [Protocol, 프로토콜]
+  test_key: protocol
+  required: true
+  lookup: {button: Protocol / Standard 검색, code: Protocol / Standard 숨은코드}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: Protocol / Standard 숨은코드
+  kind: code
+  locate: {id: 170, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  hidden: true
+  test_key: protocol_code
+- name: Protocol / Standard 검색
+  kind: button
+  locate: {class: Button, x: 457, y: 331, w: 22, h: 20}
+  tab: {outer: 기본내역, inner: 입력항목1}
+- name: Test Protocol Code / Name
+  kind: lookup
+  locate: {id: 171, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: test_protocol_code
+  lookup: {button: Test Protocol Code / Name 검색, code: Test Protocol Code / Name 숨은코드}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: Test Protocol Code / Name 숨은코드
+  kind: code
+  locate: {id: 172, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  hidden: true
+  test_key: test_protocol_id
+- name: Test Protocol Code / Name 검색
+  kind: button
+  locate: {class: Button, x: 457, y: 351, w: 22, h: 20}
+  tab: {outer: 기본내역, inner: 입력항목1}
+- name: Test Protocol Name
+  kind: text
+  locate: {id: 173, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: test_protocol_name
+- name: Sample Type
+  kind: combo
+  locate: {id: 174, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  options: ['', 원단, 원사, 의류, 부자재, 기타]
+  aliases: [시료종류]
+  test_key: sample_type
+  required: true
+- name: Mill
+  kind: text
+  locate: {id: 175, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: mill
+- name: Supplier
+  kind: text
+  locate: {id: 176, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: supplier
+- name: Country of Origin
+  kind: lookup
+  locate: {id: 177, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: country
+  lookup: {button: Country of Origin 검색}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: Country of Origin 검색
+  kind: button
+  locate: {class: Button, x: 457, y: 420, w: 22, h: 20}
+  tab: {outer: 기본내역, inner: 입력항목1}
+- name: Test Type
+  kind: lookup
+  locate: {id: 178, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: test_type
+  lookup: {button: Test Type 검색}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: Test Type 검색
+  kind: button
+  locate: {class: Button, x: 457, y: 442, w: 22, h: 20}
+  tab: {outer: 기본내역, inner: 입력항목1}
+- name: Item No/Article No/Fabric Code
+  kind: text
+  locate: {id: 179, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: item_no
+- name: Age
+  kind: text
+  locate: {id: 180, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: age
+- name: Merch Org
+  kind: lookup
+  locate: {id: 181, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: merch_org
+  lookup: {button: Merch Org 검색}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: Merch Org 검색
+  kind: button
+  locate: {class: Button, x: 457, y: 488, w: 22, h: 20}
+  tab: {outer: 기본내역, inner: 입력항목1}
+- name: Care Instruction
+  kind: lookup
+  locate: {id: 182, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: care
+  lookup: {button: Care Instruction 검색}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: Care Instruction 검색
+  kind: button
+  locate: {class: Button, x: 857, y: 510, w: 22, h: 20}
+  tab: {outer: 기본내역, inner: 입력항목1}
+- name: 제시Care등록
+  kind: button
+  locate: {class: Button, x: 886, y: 510, w: 97, h: 30, text: 제시Care등록}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  danger: true
+- name: Remark
+  kind: text
+  locate: {id: 183, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: remark
+- name: 시편반납
+  kind: check
+  locate: {class: AfxWnd40, x: 78, y: 561, w: 70, h: 13}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: return_specimen
+- name: 시료반납
+  kind: check
+  locate: {class: AfxWnd40, x: 166, y: 561, w: 70, h: 13}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: return_sample
+- name: 샘플사진
+  kind: check
+  locate: {class: AfxWnd40, x: 256, y: 561, w: 70, h: 13}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: sample_photo
+- name: Product Type
+  kind: combo
+  locate: {id: 184, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  options: ['', 일반, 아동, 유아]
+  test_key: product_type
+- name: In-House Date
+  kind: text
+  locate: {id: 185, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: inhouse_date
+- name: ex C.O. Date
+  kind: text
+  locate: {id: 186, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: exco_date
+- name: Fabric Report No
+  kind: text
+  locate: {id: 187, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: fabric_report_no
+- name: Contact Person
+  kind: text
+  locate: {id: 188, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: contact_person
+- name: Style No
+  kind: text
+  locate: {id: 189, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  aliases: [스타일번호, style]
+  test_key: style_no
+- name: Po No
+  kind: text
+  locate: {id: 190, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  aliases: [PO번호, po]
+  test_key: po_no
+- name: Related Po No/Order No
+  kind: text
+  locate: {id: 191, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: related_po
+- name: Previous Report No
+  kind: text
+  locate: {id: 192, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: prev_report
+- name: Sample Description
+  kind: text
+  locate: {id: 193, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: sample_desc
+- name: Brand Name
+  kind: lookup
+  locate: {id: 194, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: brand
+  lookup: {button: Brand Name 검색}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: Brand Name 검색
+  kind: button
+  locate: {class: Button, x: 962, y: 390, w: 22, h: 20}
+  tab: {outer: 기본내역, inner: 입력항목1}
+- name: End Use
+  kind: lookup
+  locate: {id: 195, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목1}
+  test_key: end_use
+  lookup: {button: End Use 검색}
+  description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
+- name: End Use 검색
+  kind: button
+  locate: {class: Button, x: 959, y: 491, w: 22, h: 20}
+  tab: {outer: 기본내역, inner: 입력항목1}
+- name: Color
+  kind: text
+  locate: {id: 196, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  test_key: color
+- name: Fiber Composition
+  kind: text
+  locate: {id: 197, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  test_key: fiber
+- name: Weight
+  kind: text
+  locate: {id: 198, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  test_key: weight
+- name: Width
+  kind: text
+  locate: {id: 199, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  test_key: width
+- name: Finish
+  kind: text
+  locate: {id: 200, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  test_key: finish
+- name: Season
+  kind: combo
+  locate: {id: 201, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  options: ['', SS, FW, ALL]
+  test_key: season
+- name: Gender
+  kind: combo
+  locate: {id: 202, class: ThunderRT6ComboBox}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  options: ['', MEN, WOMEN, UNISEX, KIDS]
+  test_key: gender
+- name: Retailer
+  kind: text
+  locate: {id: 203, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  test_key: retailer
+- name: Department
+  kind: text
+  locate: {id: 204, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  test_key: department
+- name: Order Qty
+  kind: number
+  locate: {id: 205, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  test_key: order_qty
+- name: 선적예정일
+  kind: date
+  locate: {class: DTPicker20WndClass, x: 640, y: 408, w: 99, h: 20}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  test_key: ship_date
+- name: 긴급
+  kind: check
+  locate: {class: AfxWnd40, x: 640, y: 436, w: 70, h: 13}
+  tab: {outer: 기본내역, inner: 입력항목2}
+  test_key: urgent
+- name: 시료명
+  kind: text
+  locate: {id: 206, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 시료내역}
+  test_key: sample_input
+- name: 수량
+  kind: number
+  locate: {id: 207, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역, inner: 시료내역}
+  test_key: sample_qty_input
+- name: 시료추가
+  kind: button
+  locate: {id: 208, class: ThunderRT6CommandButton}
+  tab: {outer: 기본내역, inner: 시료내역}
+- name: 시료 목록
+  kind: grid
+  locate: {class: SPR32X60_SpreadSheet, x: 19, y: 362, w: 972, h: 200}
+  tab: {outer: 기본내역, inner: 시료내역}
+  columns: [번호, 시료명, 수량, 비고]
+  test_key: samples
+- name: Mail Remark
+  kind: text
+  locate: {id: 209, class: ThunderRT6TextBox}
+  tab: {outer: 기본내역}
+  test_key: mail_remark
+- name: 접수증출력
+  kind: button
+  locate: {id: 210, class: ThunderRT6CommandButton}
+  tab: {outer: 기본내역}
+  danger: true
+- name: 시험항목 코드
+  kind: text
+  locate: {id: 211, class: ThunderRT6TextBox}
+  tab: {outer: 시험항목}
+  aliases: [시험코드]
+  test_key: test_code
+- name: 확인
+  kind: button
+  locate: {class: Button, x: 138, y: 71, w: 52, h: 20, text: 확인}
+  tab: {outer: 시험항목}
+- name: 시험항목 검색
+  kind: button
+  locate: {class: Button, x: 190, y: 71, w: 22, h: 20}
+  tab: {outer: 시험항목}
+- name: 시험항목 목록
+  kind: grid
+  locate: {class: SPR32X60_SpreadSheet, x: 16, y: 101, w: 974, h: 330}
+  tab: {outer: 시험항목}
+  columns: [코드, 시험항목, 수수료, 수량, 비고]
+  test_key: tests
+- name: 행삭제
+  kind: button
+  locate: {class: Button, x: 16, y: 548, w: 70, h: 20, text: 행삭제}
+  tab: {outer: 시험항목}
+  danger: true
+- name: 수수료합계
+  kind: text
+  locate: {id: 212, class: ThunderRT6TextBox}
+  tab: {outer: 시험항목}
+  test_key: total_fee

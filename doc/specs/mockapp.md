@@ -66,7 +66,8 @@ MockApp은 화면 값과 별도로 **내부 값(모델)**을 가진다. 등록�
 
 ### 2.3 테스트 전용 훅 (실제 Fiti에는 없음)
 - 등록 메시지 `EasyWinWork.MockApp.DumpState`를 프레임 창에 보내면 활성 폼의 **내부 값 + 화면 값**을 `--state-file`에 JSON으로 쓴다.
-- 워커와 에이전트는 이 훅을 쓰지 않는다. 테스트와 입력 방식 매트릭스 측정에만 쓴다.
+- JSON 항목: `model`(내부 값), `screen_values`(화면 값), `tabs`(활성 탭), `controls`(컨트롤 목록: key, 라벨, 종류, 클래스, ID, 폼 기준 위치, 탭 경로, 검색 연동, danger, 콤보 항목, SSTab 탭 이름, 그리드 열 이름, 숫자 칸 여부), `required`(필수 내부 값), `forms`, `bars`(툴바·메뉴 위치), `db`.
+- 워커와 에이전트는 이 훅을 쓰지 않는다. 테스트, 입력 방식 매트릭스 측정, MockApp 화면 지도 생성(`scripts/gen_mock_screenmap.py`)에만 쓴다.
 
 ## 3. 프레임(ThunderRT6MDIForm)
 

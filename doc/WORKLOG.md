@@ -5,6 +5,37 @@
 
 ---
 
+## 2026-12-11 (5) — P2 자동화 워커 완료
+
+**한 일**
+- 명세 먼저: `doc/specs/screenmap.md`(화면 지도 형식), `doc/specs/tools.md`(도구 API·오류 코드·IPC·콘솔 명령)
+- 화면 지도: pydantic 로더(`automation/screenmap.py`), MockApp 지도 생성기(`scripts/gen_mock_screenmap.py`) → `screenmaps/mockapp/`(app.yaml + 화면 ② 125칸 + 화면 ① 146칸). 이름 → 별칭 → 정규화 순으로 찾고, 없으면 비슷한 후보를 돌려줌
+- 워커: `driver.py`(창·폼·컨트롤 찾기, 탭·대화상자·툴바·메뉴), `inputs.py`(칸 종류별 입력·읽기 방식), `tools.py`(의미 단위 도구 17개), `safety.py`(승인 토큰·비상정지·동작 로그), `worker.py`/`client.py`(IPC 서버·클라이언트·일반/관리자/32bit 실행기), `console.py`(한글 명령), `demo.py`
+- 입력 방식 매트릭스(`scripts/run_input_matrix.py` → `doc/specs/input_matrix.md`), 32bit 워커 환경(`.venv32`, `scripts/setup_x86.bat`)
+- 더블클릭 파일 `MockApp_실행.bat`, `자동입력_데모.bat`, `도구_콘솔.bat` + `scripts/menu.py`, 안내 `doc/TESTING.md`
+- 테스트 `tests/test_tools.py` 21개, `tests/test_screenmap.py` 5개 → 전체 48개 통과(60초)
+
+**결과·발견**
+- 완료 기준 통과: 화면 ② 32칸 + 시험항목 2건 입력 → 등록 → DB 내부 값 **100% 일치**. 데모 27/27 일치(64bit·32bit 워커)
+- **64bit 워커로 32bit 대상 조작 가능**(메시지 방식만 쓰므로). 32bit 워커도 같은 테스트 통과 → 기본은 64bit 워커로 결정(PLAN 4장)
+- 입력 방식 매트릭스 핵심(MockApp 64/32bit 같음):
+  - 콤보 `CB_SETCURSEL`만 → 화면만 바뀌고 내부 값 빈 값. `+CBN_SELCHANGE` 통지 또는 키 메시지로 해결
+  - 검색 연동 칸 `WM_SETTEXT`·UIA SetValue → 이름은 들어가도 **숨은 코드가 빈 값**(LostFocus 없음). 포커스 이동까지 해야 코드가 채워짐
+  - **숫자 칸 `WM_SETTEXT`는 KeyPress 숫자 필터를 건너뜀**(`12a3`이 그대로 들어감) → 숫자 칸 기본 방식을 글자 메시지(`chars`)로 바꿈. 처음 계획(SETTEXT 우선)에서 바뀐 부분
+  - DTPicker `WM_SETTEXT`, AfxWnd40 `BM_CLICK`은 무시됨 → 키 메시지 / 마우스 메시지
+  - 툴바 엄격 모드(커서 위치 검사)에서는 메시지 클릭이 무시되고 SendInput 클릭만 됨
+- **그리드 Ctrl+C를 전경 없이 성공**: 대상 스레드와 입력 상태를 공유(AttachThreadInput)한 채 Ctrl을 눌린 상태로 설정(SetKeyboardState)하고 C 키 메시지를 보내면 GetKeyState로 Ctrl을 확인하는 그리드도 복사함. P1 기록("SendInput으로만 성공")을 고침. 단, 연결 직후 키 상태가 초기화되는 경우가 있어 50ms 대기 + 1회 재시도. 실제 Spread에서도 되는지는 P2.5에서 확인
+- 메시지박스 버튼 글자는 `예(&Y)` 형식 → 단축키 표시를 빼고 비교해야 함
+- 권한 차이(일반 워커 → 관리자 대상)는 SendMessageTimeout이 ERROR_ACCESS_DENIED로 실패 → "응답 없음"과 구분해 `access_denied`로 알림. 연결할 때 대상이 관리자 권한이면 경고
+- IPC는 처음에 multiprocessing 기본 전송(pickle)으로 만들었다가 **JSON 바이트 전송으로 바꿈**(명세의 JSON-RPC와 일치, 역직렬화 위험 제거)
+- bat 파일: 한글 파일명 + `chcp 65001`에서 cmd가 한글 줄을 가끔 잘못 해석함(메뉴 한 줄이 명령으로 실행됨) → bat는 영문만 두고 메뉴·안내는 Python(`scripts/menu.py`)에서 출력하도록 바꿈. 상대 경로 `cmd /c 파일.bat`은 이 개발 셸에서만 실패(탐색기 더블클릭 방식인 전체 경로는 정상)
+- 확인 못 한 것: **관리자 권한 조합**(관리자 MockApp ↔ 일반/관리자 워커). UAC 확인 창이 필요해 사용자 확인으로 남김(TESTING.md 2장)
+
+**다음 할 일**
+- P2.5: 검사기 v4 쓰기 테스트 모드 → 이 PC MockApp에서 검증 → 사내 PC 배포 zip
+
+---
+
 ## 2026-12-11 (4) — P1 MockApp 완료
 
 **한 일**

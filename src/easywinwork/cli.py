@@ -19,6 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     w = sub.add_parser("worker", help="자동화 워커(IPC 서버)")
     w.add_argument("--pipe", required=True)
     w.add_argument("--authkey-file", required=True)
+    w.add_argument("--app", default="mockapp")
+    w.add_argument("--no-hotkey", action="store_true")
     sub.add_parser("set-key", help="API 키 저장(keyring)")
     args, rest = p.parse_known_args(argv)
 
@@ -30,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
         return run(rest)
     if args.cmd == "worker":
         from easywinwork.automation.worker import serve
-        return serve(args.pipe, args.authkey_file)
+        return serve(args.pipe, args.authkey_file, args.app, hotkey=not args.no_hotkey)
     if args.cmd == "set-key":
         from easywinwork.common.secrets import set_key_interactive
         return set_key_interactive()

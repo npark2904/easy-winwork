@@ -1,0 +1,47 @@
+# 자동 생성: scripts/gen_mock_screenmap.py
+app: mockapp
+title: MockApp (모의 Fiti 시험관리시스템)
+match: {class: ThunderRT6MDIForm, title_contains: 시험관리시스템}
+toolbar:
+  window: {class: ABSActiveBarDockWnd, text: DockTop}
+  buttons:
+    등록: {x: 37, y: 54, danger: true}
+    수정: {x: 95, y: 54, danger: true, enabled: false}
+    삭제: {x: 153, y: 54, danger: true, enabled: false}
+    조회: {x: 211, y: 54}
+    엑셀: {x: 283, y: 54}
+    인쇄: {x: 341, y: 54, danger: true}
+    지움: {x: 399, y: 54, danger: true}
+    특수문자: {x: 471, y: 54}
+    일일실적: {x: 529, y: 54}
+    종료: {x: 587, y: 54, danger: true}
+    QR: {x: 659, y: 54}
+    QR2: {x: 717, y: 54}
+    QR현황: {x: 775, y: 54}
+menus:
+  window: {class: ABSActiveBarDockWnd, text: DockTop}
+  items:
+    코드관리: {x: 35, y: 10}
+    Pool관리: {x: 99, y: 10}
+    접수관리:
+      x: 163
+      y: 10
+      items: [접수_일반검사, 접수_IL_GENERAL, 접수조회(준비중)]
+    시험실: {x: 219, y: 10}
+    수납관리: {x: 275, y: 10}
+    성적서관리: {x: 343, y: 10}
+    통계관리: {x: 411, y: 10}
+    미수금관리: {x: 479, y: 10}
+    Tool: {x: 537, y: 10}
+    Help: {x: 579, y: 10}
+lookup_popup:
+  match: {class: ThunderRT6FormDC, title_contains: 검색}
+  keyword: {id: 1, class: ThunderRT6TextBox}
+  search: {id: 2, class: ThunderRT6CommandButton}
+  select: {id: 3, class: ThunderRT6CommandButton}
+  close: {id: 4, class: ThunderRT6CommandButton}
+  grid: {class: SPR32X60_SpreadSheet}
+  header_h: 20
+  row_h: 18
+dialog_title: 시험관리시스템
+screens: [il_general, general]

@@ -488,7 +488,8 @@ class Form(FormBase):
             if isinstance(c, SSTab):
                 tabs[c.label or str(len(tabs))] = c.tabs[c.active]
         return {"screen": self.screen, "title": self.title, "model": dict(self.model),
-                "screen_values": self.read_all_values(), "tabs": tabs, "controls": self.describe_controls()}
+                "screen_values": self.read_all_values(), "tabs": tabs, "controls": self.describe_controls(),
+                "required": [k for k, _ in self.required]}
 
     def tab_path(self, ctrl):
         """[(SSTab 라벨, 탭 이름), ...] 바깥 → 안쪽."""
@@ -516,7 +517,10 @@ class Form(FormBase):
                         "search": bool(getattr(c, "search", False)), "danger": bool(getattr(c, "danger", False)),
                         "lookup": (c.lookup or {}).get("source") if getattr(c, "lookup", None) else None,
                         "code_key": (c.lookup or {}).get("code_key") if getattr(c, "lookup", None) else None,
-                        "options": list(getattr(c, "options", []) or [])})
+                        "options": list(getattr(c, "options", []) or []),
+                        "tab_names": list(c.tabs) if isinstance(c, SSTab) else None,
+                        "columns": [col[0] for col in c.columns] if hasattr(c, "columns") else None,
+                        "number": bool(getattr(c, "number", False))})
         return out
 
     def wndproc(self, msg, wp, lp):

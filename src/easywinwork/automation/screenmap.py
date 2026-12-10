@@ -1,0 +1,226 @@
+"""화면 지도(YAML) 읽기와 이름 찾기. 형식은 doc/specs/screenmap.md 참고."""
+from __future__ import annotations
+
+import difflib
+import re
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field as PField
+
+Kind = Literal["text", "number", "combo", "date", "check", "lookup", "code", "button", "grid"]
+
+ROOT = Path(__file__).resolve().parents[3]
+MAPS_DIR = ROOT / "screenmaps"
+
+DANGER_WORDS = ("등록", "수정", "삭제", "저장", "지움", "전송", "확정", "발송", "승인", "상신", "종료", "출력", "인쇄")
+
+
+class Locate(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    id: int | None = None
+    cls: str | None = PField(default=None, alias="class")
+    text: str | None = None
+    x: int | None = None
+    y: int | None = None
+    w: int | None = None
+    h: int | None = None
+
+
+class WindowMatch(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    cls: str | None = PField(default=None, alias="class")
+    text: str | None = None
+    title: str | None = None
+    title_contains: str | None = None
+
+
+class LookupRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    button: str | None = None
+    code: str | None = None
+    source_title: str | None = None
+
+
+class Field(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    kind: Kind
+    locate: Locate
+    tab: dict[str, str] = {}
+    required: bool = False
+    lookup: LookupRef | None = None
+    aliases: list[str] = []
+    description: str = ""
+    danger: bool = False
+    hidden: bool = False
+    options: list[str] | None = None
+    input: dict | None = None
+    columns: list[str] | None = None
+    test_key: str | None = None
+
+
+class TabParent(BaseModel):
+    tabset: str
+    tab: str
+
+
+class TabSet(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    locate: Locate
+    tabs: list[str]
+    parent: TabParent | None = None
+    header_h: int = 20
+
+
+class OpenBy(BaseModel):
+    menu: list[str] | None = None
+
+
+class Screen(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    screen: str
+    title: str
+    match: WindowMatch
+    open: OpenBy | None = None
+    size: list[int] | None = None
+    tabsets: dict[str, TabSet] = {}
+    fields: list[Field] = []
+
+    def model_post_init(self, _ctx):
+        self._by_name = {f.name: f for f in self.fields}
+        self._norm: dict[str, Field] = {}
+        for f in self.fields:
+            for n in [f.name, *f.aliases]:
+                self._norm.setdefault(norm(n), f)
+
+    def field(self, name: str) -> Field:
+        """이름 → 별칭 → 정규화 일치 순서로 찾는다. 없으면 KeyError(비슷한 후보 포함)."""
+        f = self._by_name.get(name) or self._norm.get(norm(name))
+        if f:
+            return f
+        raise UnknownName(name, self.candidates(name))
+
+    def candidates(self, name: str, n=5) -> list[str]:
+        names = [f.name for f in self.fields if not f.hidden]
+        hits = difflib.get_close_matches(name, names, n=n, cutoff=0.4)
+        k = norm(name)
+        hits += [x for x in names if k and k in norm(x) and x not in hits]
+        return hits[:n]
+
+    def tab_of(self, tab_name: str) -> tuple[str, str] | None:
+        for ts_name, ts in self.tabsets.items():
+            for t in ts.tabs:
+                if t == tab_name or norm(t) == norm(tab_name) or norm(t).startswith(norm(tab_name)):
+                    return ts_name, t
+        return None
+
+    def tab_path(self, tabset: str, tab: str) -> list[tuple[str, str]]:
+        """바깥 → 안쪽 탭 경로."""
+        path = [(tabset, tab)]
+        ts = self.tabsets[tabset]
+        while ts.parent:
+            path.insert(0, (ts.parent.tabset, ts.parent.tab))
+            ts = self.tabsets[ts.parent.tabset]
+        return path
+
+
+class ToolButton(BaseModel):
+    x: int
+    y: int
+    danger: bool = False
+    enabled: bool = True
+
+
+class Toolbar(BaseModel):
+    window: WindowMatch
+    buttons: dict[str, ToolButton]
+
+
+class MenuHead(BaseModel):
+    x: int
+    y: int
+    items: list[str] = []
+
+
+class Menus(BaseModel):
+    window: WindowMatch
+    items: dict[str, MenuHead]
+
+
+class LookupPopup(BaseModel):
+    """돋보기 검색 팝업 구조(앱 공통)."""
+    match: WindowMatch
+    keyword: Locate
+    search: Locate
+    select: Locate
+    close: Locate
+    grid: Locate
+    header_h: int = 20
+    row_h: int = 18
+
+
+class AppMap(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    app: str
+    title: str = ""
+    match: WindowMatch
+    toolbar: Toolbar | None = None
+    menus: Menus | None = None
+    lookup_popup: LookupPopup | None = None
+    dialog_title: str | None = None
+    screens: list[str] = []
+    loaded: dict[str, Screen] = {}
+
+    def screen(self, name_or_title: str) -> Screen:
+        for s in self.loaded.values():
+            if name_or_title in (s.screen, s.title) or norm(name_or_title) in (norm(s.screen), norm(s.title)):
+                return s
+        raise UnknownName(name_or_title, [s.title for s in self.loaded.values()])
+
+    def screen_by_title(self, title: str) -> Screen | None:
+        for s in self.loaded.values():
+            if s.match.title == title or (s.match.title_contains and s.match.title_contains in title):
+                return s
+        return None
+
+
+class UnknownName(KeyError):
+    def __init__(self, name, candidates):
+        super().__init__(name)
+        self.name = name
+        self.candidates = candidates
+
+    def __str__(self):
+        return "이름을 찾을 수 없음: %s (후보: %s)" % (self.name, ", ".join(self.candidates) or "없음")
+
+
+_NORM_RE = re.compile(r"[\s\-_/().,:<>·]+")
+
+
+def norm(s: str) -> str:
+    return _NORM_RE.sub("", s or "").lower()
+
+
+def is_danger_text(text: str) -> bool:
+    return any(wd in (text or "") for wd in DANGER_WORDS)
+
+
+def load_app(app: str | Path) -> AppMap:
+    d = Path(app) if (Path(app) / "app.yaml").is_file() else MAPS_DIR / str(app)
+    am = AppMap.model_validate(yaml.safe_load((d / "app.yaml").read_text(encoding="utf-8")))
+    for s in am.screens:
+        sc = Screen.model_validate(yaml.safe_load((d / f"{s}.yaml").read_text(encoding="utf-8")))
+        am.loaded[sc.screen] = sc
+    return am
+
+
+class _NoAliasDumper(yaml.SafeDumper):
+    def ignore_aliases(self, data):
+        return True
+
+
+def dump_yaml(obj: dict) -> str:
+    return yaml.dump(obj, Dumper=_NoAliasDumper, allow_unicode=True, sort_keys=False, width=200,
+                     default_flow_style=None)
