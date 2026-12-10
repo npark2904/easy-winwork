@@ -88,3 +88,39 @@ def test_writetest_restores_screen1_x86(tmp_path):
         assert not any(t["method"] == "setcursel" and t["side_effects"] for t in combos)
     finally:
         app.close()
+
+
+@pytest.mark.skipif(not (EMB_PY.exists() and (PROBE / "python/Lib/site-packages/PySide6").exists()),
+                    reason="검사기 Python에 PySide6 없음(scripts/prepare_probe_python.py)")
+def test_probe_gui_end_to_end(tmp_path):
+    """GUI 검사기: 창을 넘겨 바로 시작 → 읽기 검사 + 쓰기 테스트 → 결과 zip 1개(읽기검사/, 쓰기테스트/, 요약, 진행기록)."""
+    app = MockApp(tmp_path, screen="general")
+    res = tmp_path / "result.json"
+    try:
+        before = app.dump()["model"]
+        r = subprocess.run([str(EMB_PY), str(PROBE / "probe_gui.py"), "--hwnd", hex(app.frame), "--start",
+                            "--si", "n", "--quit-when-done", "--result-file", str(res)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           stdin=subprocess.DEVNULL, timeout=400)
+        assert r.returncode == 0 and res.exists(), r.stderr[-2000:]
+        s = json.loads(res.read_text(encoding="utf-8"))
+        zp = Path(s["zip"])
+        try:
+            assert s["errors"] == [] and s["restore_diff"] == 0 and s["not_restored"] == 0, s
+            assert s["grade"]
+            with zipfile.ZipFile(zp) as z:
+                names = z.namelist()
+                log = z.read("진행기록.txt").decode("utf-8")
+            assert "요약.json" in names and "진행기록.txt" in names
+            assert any(n.startswith("읽기검사/") for n in names)
+            assert "쓰기테스트/쓰기테스트_결과.json" in names
+            assert "탭 개수 자동 확인: 3개" in log
+            # 따로 만든 zip은 합친 뒤 지워짐
+            assert not list(zp.parent.glob("보낼파일_검사결과_*" + zp.name[-15:]))
+        finally:
+            zp.unlink(missing_ok=True)
+        after = app.dump()["model"]
+        assert {k: (before[k], after.get(k)) for k in before if before[k] != after.get(k)} == {}
+        assert app.popups() == []
+    finally:
+        app.close()

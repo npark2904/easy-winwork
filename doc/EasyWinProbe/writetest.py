@@ -888,14 +888,21 @@ class Tester:
             return
         c = max(ts, key=lambda c: c.w * c.hh)
         n = self.tabs
-        if not n:
-            R.p('  탭 개수를 입력하지 않아 건너뜁니다.')
-            return
-        R.p('  대상: %s, 탭 %d개' % (c.desc(), n))
         cw, _ = client_size(c.h)
+        xs = None
+        if not n:
+            xs = self.detect_tabs(c)
+            n = len(xs)
+            if n < 2:
+                R.p('  탭 머리글을 찾지 못해 건너뜁니다(탭 %d개 확인).' % n)
+                return
+            R.p('  탭 개수 자동 확인: %d개' % n)
+        R.p('  대상: %s, 탭 %d개' % (c.desc(), n))
         orig = snapshot(self.form)
 
         def header(i):
+            if xs:
+                return xs[i], 10
             return cw * i // n + cw // n // 2, 10
 
         for m in ['msg_click'] + (['sendinput_click'] if self.si else []):
@@ -924,6 +931,27 @@ class Tester:
                 self.settle(0.3)
                 restored = moved(orig, snapshot(self.form)) == 0
             R.test('탭', m, c.key, res, moved_n, restored, '컨트롤 %d개 위치 이동' % moved_n)
+
+    def detect_tabs(self, c, samples=16):
+        """탭 머리글 줄을 왼쪽부터 메시지 클릭해 보며 '보이는 컨트롤 묶음'이 몇 가지로 바뀌는지 세어 탭 개수를 알아낸다.
+        탭마다 처음 반응한 x 좌표를 돌려주고, 끝나면 처음 탭으로 되돌린다."""
+        cw, _ = client_size(c.h)
+
+        def state():
+            return frozenset(h for h, (k, (x, y), v) in snapshot(self.form).items() if x > -2000 and y > -2000)
+
+        first = state()
+        seen = {}
+        for j in range(samples):
+            x = cw * (2 * j + 1) // (2 * samples)
+            post_click(c.h, x, 10)
+            self.settle(0.25)
+            seen.setdefault(state(), x)
+        back = seen.get(first)
+        if back is not None:
+            post_click(c.h, back, 10)
+            self.settle(0.3)
+        return sorted(seen.values())
 
     # ---- 그리드
     def test_grid(self):
@@ -1029,7 +1057,11 @@ class Tester:
             post_key(pop, VK_ESCAPE)
             closed = wait(lambda: not IsWindow(pop), 2.0)
         if not closed:
-            self.ask('  ※ 검색 창이 자동으로 닫히지 않았습니다. 검색 창의 [닫기]를 직접 누른 뒤 Enter: ')
+            if self.ask:
+                self.ask('  ※ 검색 창이 자동으로 닫히지 않았습니다. 검색 창의 [닫기]를 직접 누른 뒤 Enter: ')
+            else:
+                R.p('  ※ 검색 창이 자동으로 닫히지 않았습니다. 검색 창의 [닫기]를 직접 눌러 주세요(2분 동안 기다림).')
+                wait(lambda: not IsWindow(pop), 120)
             closed = not IsWindow(pop)
         self.settle(0.3)
         side = diff(before_snap, snapshot(self.form))
@@ -1237,14 +1269,26 @@ def main(argv=None):
     ap.add_argument('--tabs', type=int, default=None)
     ap.add_argument('--only', default=None, help='쉼표로 구분: security,self,text,combo,date,check,tab,grid,lookup')
     ap.add_argument('--no-explorer', action='store_true')
+    ap.add_argument('--auto', action='store_true',
+                    help='(GUI용) 질문 없이 실행: 동의는 GUI에서 받음, 탭 개수 자동 확인, 검색 창은 사용자가 닫을 때까지 기다림')
     a = ap.parse_args(argv)
+    if a.auto:
+        if not a.hwnd or not IsWindow(a.hwnd):
+            print('시험할 창이 없습니다(이미 닫힘).')
+            return 1
+        print('선택한 창: %s' % probe.win_text(a.hwnd))
+        print('시험을 시작합니다. 마우스와 키보드를 만지지 마세요...')
+        only = set(a.only.split(',')) if a.only else None
+        run(a.hwnd, a.sendinput == 'y', a.tabs or 0, ask=None, explorer=False, only=only)
+        return 0
     print(INTRO)
     frame = a.hwnd or choose_window()
     if not frame or not IsWindow(frame):
         print('창을 고르지 않아 종료합니다.')
         return 1
     pid = pid_of(frame)
-    if probe.proc_elevation(pid) == 1 and not IsUserAnAdmin():
+    # 일반 권한에서는 관리자 프로세스의 토큰을 열 수 없어 -1(알 수 없음)이 나온다 → 관리자일 가능성으로 본다
+    if probe.proc_elevation(pid) != 0 and not IsUserAnAdmin():
         print('※ 시험할 프로그램이 [관리자 권한]으로 실행 중입니다. 검사기도 관리자 권한이어야 입력할 수 있습니다.')
         if input('관리자 권한으로 다시 시작할까요? (Enter = 예, n = 아니요): ').strip().lower() != 'n':
             if relaunch_as_admin(sys.argv[1:]):
@@ -1265,7 +1309,7 @@ def main(argv=None):
     tabs = a.tabs
     if tabs is None:
         print()
-        s = input('화면의 가장 큰 탭 묶음(예: 기본내역/시험항목)의 탭 개수를 입력하세요(모르면 Enter): ').strip()
+        s = input('화면의 가장 큰 탭 묶음(예: 기본내역/시험항목)의 탭 개수를 입력하세요(모르면 Enter = 자동 확인): ').strip()
         tabs = int(s) if s.isdigit() else 0
     print()
     print('시험을 시작합니다. 마우스와 키보드를 만지지 마세요...')
@@ -1281,8 +1325,9 @@ if __name__ == '__main__':
         print('오류가 발생했습니다. 아래 내용을 캡처해서 전달해 주세요.')
         traceback.print_exc()
         rc = 1
-    try:
-        input('\n창을 닫으려면 Enter를 누르세요.')
-    except EOFError:
-        pass
+    if '--auto' not in sys.argv:
+        try:
+            input('\n창을 닫으려면 Enter를 누르세요.')
+        except EOFError:
+            pass
     sys.exit(rc)

@@ -10,6 +10,7 @@ from ctypes import wintypes as wt
 
 VERSION = '4.0 (Python)'  # 읽기 기능은 v3과 같음. 쓰기 테스트는 writetest.py
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+AUTO = False  # GUI(검사기.pyw)가 --hwnd로 부를 때: 탐색기를 열지 않고 결과 경로를 ZIP= 줄로 알림
 
 # ------------------------------------------------------------------ WinAPI
 user32 = ctypes.WinDLL('user32', use_last_error=True)
@@ -834,6 +835,9 @@ def analyze(hwnd, all_wins, content):
     print('▶ 검사가 끝났습니다. 아래 파일(이름이 "보낼파일_"로 시작)을 담당자에게 보내 주세요.' if zip_path
           else '▶ 압축에 실패했습니다. 아래 폴더를 통째로 담당자에게 보내 주세요.')
     print('   ' + target)
+    if AUTO:
+        print('ZIP=' + (zip_path or out_dir))
+        return
     print('   (방금 열린 탐색기 창에서 파란색으로 선택된 파일입니다)')
     try:
         if zip_path:
@@ -908,7 +912,38 @@ def main():
             break
 
 
-if __name__ == '__main__':
+def main_auto(argv):
+    """질문 없이 한 창만 검사: probe.py --hwnd 0x1234 [--capture y|n]"""
+    global AUTO
+    import argparse
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding='utf-8')
+        except Exception:
+            pass
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--hwnd', type=lambda s: int(s, 0), required=True)
+    ap.add_argument('--capture', choices=['y', 'n'], default='y')
+    a = ap.parse_args(argv)
+    AUTO = True
+    if not user32.IsWindow(wt.HWND(a.hwnd)):
+        print('검사할 창이 없습니다(이미 닫힘).')
+        return 1
+    print('Python %s / 검사기 %s' % (platform.python_version(), VERSION))
+    analyze(a.hwnd, list_top_windows(), a.capture == 'y')
+    return 0
+
+
+if __name__ == '__main__' and '--hwnd' in sys.argv:
+    try:
+        sys.exit(main_auto(sys.argv[1:]))
+    except SystemExit:
+        raise
+    except Exception:
+        print('오류가 발생했습니다.')
+        traceback.print_exc()
+        sys.exit(1)
+elif __name__ == '__main__':
     try:
         main()
     except Exception:

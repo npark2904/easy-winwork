@@ -144,10 +144,15 @@
 ```
 EasyWinProbe/
  ├ 0_먼저_읽어보세요.txt     (비전문가용 사용 설명서)
- ├ 1_검사_시작하기.bat        (더블클릭 실행: python\python.exe probe.py)
- ├ probe.py                   (검사기 본체, 외부 라이브러리는 comtypes만)
- └ python\                    (Python 3.12.8 임베디드 + Lib\site-packages\comtypes)
+ ├ 검사_시작하기.bat          (v4: 더블클릭 → python\pythonw.exe probe_gui.py, 창 고르기 GUI → 자동 검사)
+ ├ probe_gui.py               (v4 GUI: 읽기 검사 + 쓰기 테스트를 차례로 실행하고 결과 zip 1개로 묶음)
+ ├ probe.py                   (읽기 검사 본체, 외부 라이브러리는 comtypes만. --hwnd로 질문 없이 실행 가능)
+ ├ writetest.py               (v4 쓰기 테스트. --auto로 질문 없이 실행 가능)
+ ├ 고급_터미널용\             (예전 방식 bat: 1_읽기검사, 2_쓰기테스트)
+ ├ easywinwork\winpick\       (배포 zip에만: 저장소 src의 창 고르기 부품을 복사)
+ └ python\                    (Python 3.12.8 임베디드 + comtypes + PySide6 축소본)
 ```
+v4 GUI 출력: `검사결과\보낼파일_검사기v4_<프로그램명>_<월일_시분초>.zip` (`읽기검사/`, `쓰기테스트/`, `요약.json`, `진행기록.txt`)
 출력: `검사결과\보낼파일_검사결과_<프로그램명>_<월일_시분초>.zip`
 (안에 `분석결과_상세로그.txt`, `화면캡처.png`)
 
@@ -197,7 +202,7 @@ python\python.exe probe.py   # 한 번 실행하면 comtypes\gen\ 에 생성됨
 #    이후 __pycache__ 삭제하고 폴더를 zip으로 압축하여 배포
 ```
 
-v4부터는 `uv run python scripts/build_probe_zip.py`가 결과 폴더·캐시를 빼고 `dist/EasyWinProbe_v4_<날짜>.zip`을 만든다(사용 절차: [TESTING.md](TESTING.md) 3장).
+v4부터는 위 1)~4) 뒤에 `uv run python scripts/prepare_probe_python.py`(PySide6 축소본을 .venv에서 복사하고 창을 띄워 확인)를 실행한다. 그다음 `uv run python scripts/build_probe_zip.py`가 결과 폴더·캐시를 빼고 `dist/EasyWinProbe_v4_<날짜>.zip`을 만든다(사용 절차: [TESTING.md](TESTING.md) 3장).
 
 참고:
 - UIA 래퍼: `comtypes.client.GetModule('UIAutomationCore.dll')` → `UIAutomationClient`

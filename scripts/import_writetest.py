@@ -33,7 +33,8 @@ KIND_ROWS = {
 
 def load(path: Path) -> dict:
     with zipfile.ZipFile(path) as z:
-        name = next(n for n in z.namelist() if n.endswith('.json'))
+        # 검사기 v4 GUI 결과(보낼파일_검사기v4_*.zip)는 쓰기테스트/ 폴더 안에 있다
+        name = next(n for n in z.namelist() if n.endswith('쓰기테스트_결과.json'))
         return json.loads(z.read(name).decode('utf-8'))
 
 
