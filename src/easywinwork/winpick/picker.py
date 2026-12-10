@@ -281,6 +281,7 @@ class WindowPicker(QWidget):
         self._icons: dict[str, QIcon] = {}
         self._iconer = QFileIconProvider()
         self._sig = None
+        self._extra: set[int] = set()  # 목록 규칙엔 안 맞지만 사용자가 클릭으로 고른 창
 
         self.filter = QLineEdit(placeholderText='창 이름이나 프로그램 이름으로 찾기')
         self.filter.textChanged.connect(self._apply_filter)
@@ -358,6 +359,9 @@ class WindowPicker(QWidget):
 
     def refresh(self) -> None:
         infos = wi.list_windows(self.exclude_pids)
+        listed = {i.hwnd for i in infos}
+        self._extra = {h for h in self._extra if wi.IsWindow(h)}
+        infos += [wi.window_info(h) for h in sorted(self._extra - listed)]
         sig = [(i.hwnd, i.title, tuple(i.badges())) for i in infos]
         if sig == self._sig:
             return
@@ -413,6 +417,10 @@ class WindowPicker(QWidget):
     def _on_clicked(self, hwnd: int) -> None:
         self._restore_window()
         self.filter.clear()
+        if hwnd not in self._infos:
+            self._extra.add(hwnd)
+            self._sig = None
+            self.refresh()
         if not self.select_hwnd(hwnd):
             self.detail.setText('고른 창은 목록에 올릴 수 없는 창입니다(작은 도구 창 등). 프로그램의 큰 창을 골라 주세요.')
 

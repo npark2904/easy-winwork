@@ -72,6 +72,7 @@ MockApp은 화면 값과 별도로 **내부 값(모델)**을 가진다. 등록�
 ## 3. 프레임(ThunderRT6MDIForm)
 
 - 제목: `MOCK시험연구원 시험관리시스템 - [ 홍길동(MOCK0001), 테스트팀(000000), 본원(H) ] - Host Name : mock-was1 - Version : 8.46` (가상)
+- 주인(owner) 창: 숨은 `ThunderRT6Main`(제목 `MockFiti`). VB6 프로그램은 모든 폼이 이 숨은 창을 주인으로 가진다. 본 창은 작업 표시줄용 `WS_EX_APPWINDOW`를 가진다(`--no-appwindow`로 끌 수 있음). 검사기 v3은 주인 있는 창을 목록에서 빼서 실제 Fiti가 목록에 안 나왔다(5초 클릭 방식으로 우회) — 2026-12-11 재현·수정. 실제 Fiti의 주인 창 정보는 검사기 v4 쓰기 테스트 결과(`env.frame_owner_*`)로 확인 예정
 - DockTop(높이 87): 메뉴줄 `코드관리 Pool관리 접수관리 시험실 수납관리 성적서관리 통계관리 미수금관리 Tool Help` + 툴바 `등록 수정 삭제 조회 | 엑셀 인쇄 지움 | 특수문자 일일실적 종료 | QR QR2 QR현황`
 - 메뉴 "접수관리" → 팝업: `접수_일반검사`, `접수_IL_GENERAL`
 - DockBottom(높이 48): 열린 화면 탭 + 상태줄(Ready / Insert / Caps Lock / Num Lock / 날짜)

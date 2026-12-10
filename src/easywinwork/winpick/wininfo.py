@@ -266,7 +266,10 @@ def is_pickable(h) -> bool:
         return False
     if ex & WS_EX_NOACTIVATE and not ex & WS_EX_APPWINDOW:
         return False
-    if hv(GetWindow(h, GW_OWNER)) and not ex & WS_EX_APPWINDOW:
+    owner = hv(GetWindow(h, GW_OWNER))
+    # 주인 창이 있으면 보통 대화상자라 뺀다. 단 주인이 숨은 창이면(VB6의 ThunderRT6Main, Delphi의 TApplication 등)
+    # 그 창이 프로그램의 본 창이므로 넣는다. (검사기 v3은 이 경우를 빼서 Fiti 본 창이 목록에 안 나왔음)
+    if owner and not ex & WS_EX_APPWINDOW and IsWindowVisible(owner):
         return False
     if not text_of(h).strip():
         return False
@@ -334,6 +337,9 @@ def top_window_at(x: int, y: int, exclude: set[int] = frozenset(), exclude_pid: 
         root = hv(GetAncestor(h, GA_ROOTOWNER))
         if root and root != h and root not in exclude and is_pickable(root):
             return root
+        # 목록 규칙에 안 맞아도 사용자가 직접 가리킨 큰 창(제목 있음)은 고를 수 있게 함
+        if text_of(h).strip() and (r - l) >= 200 and (b - t) >= 100:
+            return h
         # 메뉴·툴팁처럼 고를 수 없는 창이면 그 아래를 계속 찾음
     return 0
 

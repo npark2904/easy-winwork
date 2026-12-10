@@ -28,6 +28,7 @@ class Options:
     strict_hittest: bool = False
     state_file: str = ""
     title_suffix: str = ""
+    owner_appwindow: bool = True  # False: 본 창에 WS_EX_APPWINDOW도 없음(목록 규칙 시험용)
 
 
 class MDIFrame(core.Win):
@@ -75,6 +76,7 @@ class App:
     # ------------------------------------------------------------ 시작
     def run(self):
         core.register_all()
+        core.register_custom("ThunderRT6Main")
         core.register_custom("ThunderRT6MDIForm", bg=w.COLOR_APPWORKSPACE + 1)
         core.register_custom("ThunderRT6FormDC")
         core.register_custom("SSTabCtlWndClass")
@@ -87,8 +89,13 @@ class App:
 
         self.frame = MDIFrame(self)
         title = TITLE + (" " + self.options.title_suffix if self.options.title_suffix else "")
+        # VB6처럼 숨은 ThunderRT6Main 창이 모든 폼의 주인(owner). 본 창은 작업 표시줄용 WS_EX_APPWINDOW를 가짐.
+        # (실제 Fiti가 검사기 v3 창 목록에 안 나온 원인 재현: 주인 있는 창을 목록에서 빼던 규칙)
+        self.owner = Plain()
+        core.create(self.owner, "ThunderRT6Main", "MockFiti", w.WS_POPUP | w.WS_CLIPSIBLINGS, 0, 0, 0, 0, 0)
         core.create(self.frame, "ThunderRT6MDIForm", title,
-                    w.WS_OVERLAPPEDWINDOW | w.WS_CLIPCHILDREN, 40, 20, 1500, 1000, 0)
+                    w.WS_OVERLAPPEDWINDOW | w.WS_CLIPCHILDREN, 40, 20, 1500, 1000, self.owner.hwnd,
+                    ex=0x40000 if self.options.owner_appwindow else 0)
         fh = self.frame.hwnd
         # ActiveBar 도킹 창 4개 + DynaBar(0x0) 안의 숨은 Edit
         dyn = Plain()
@@ -263,8 +270,10 @@ def parse_args(argv=None) -> Options:
     p.add_argument("--strict-hittest", action="store_true")
     p.add_argument("--state-file", default="")
     p.add_argument("--title-suffix", default="")
+    p.add_argument("--no-appwindow", action="store_true", help="본 창에 WS_EX_APPWINDOW를 주지 않음(시험용)")
     a = p.parse_args(argv)
-    return Options(a.screen, a.db, not a.no_grid_copy, a.strict_hittest, a.state_file, a.title_suffix)
+    return Options(a.screen, a.db, not a.no_grid_copy, a.strict_hittest, a.state_file, a.title_suffix,
+                   not a.no_appwindow)
 
 
 def main(argv=None):

@@ -76,6 +76,9 @@ def summarize(paths: list[Path], results: list[dict]) -> None:
         print(f"  버전 {d.get('version')} / 시각 {d.get('time')}")
         print(f"  대상 32bit={env.get('target_32bit')} 관리자={env.get('target_admin')} "
               f"검사기 관리자={env.get('probe_admin')} SendInput 동의={env.get('sendinput_consent')} 탭={env.get('tabs')}")
+        if 'frame_owner_class' in env:
+            print(f"  본 창 {env.get('frame_class')} / 주인 창 {env.get('frame_owner_class') or '없음'} "
+                  f"(보임={env.get('frame_owner_visible')}) / 작업표시줄 스타일={env.get('frame_appwindow')}")
         sec = d.get('security', {})
         procs = sec.get('processes', [])
         print(f"  보안 프로그램 {len(procs)}개: " + ', '.join(x['exe'] for x in procs[:12]))

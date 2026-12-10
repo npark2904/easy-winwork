@@ -68,3 +68,26 @@ def test_picker_widget_selects_window(mock):
     w.refresh()
     assert w.current() is None and got[-1] is None
     w.close()
+
+
+@pytest.mark.mockapp
+@pytest.mark.parametrize("appwindow", [True, False])
+def test_vb6_hidden_owner_window_is_listed(tmp_path, appwindow):
+    """VB6 본 창은 숨은 ThunderRT6Main이 주인(owner)이다. 검사기 v3은 주인 있는 창을 빼서 Fiti가 목록에 안 나왔다."""
+    import subprocess
+    app = MockApp(tmp_path, extra=() if appwindow else ("--no-appwindow",))
+    try:
+        owner = wi.hv(wi.GetWindow(app.frame, wi.GW_OWNER))
+        assert owner and wi.class_of(owner) == "ThunderRT6Main" and not wi.IsWindowVisible(owner)
+        ex = wi.GetWindowLongW(app.frame, wi.GWL_EXSTYLE)
+        assert bool(ex & wi.WS_EX_APPWINDOW) == appwindow
+        assert app.frame in {i.hwnd for i in wi.list_windows()}
+        # 터미널 방식(probe.py)의 창 목록에도 나와야 함
+        probe_dir = Path(__file__).resolve().parents[1] / "doc" / "EasyWinProbe"
+        emb = probe_dir / "python" / "python.exe"
+        if emb.exists():
+            r = subprocess.run([str(emb), "-c", "import sys; sys.path.insert(0, %r); import probe; print(%d in probe.list_top_windows())" % (str(probe_dir), app.frame)],
+                               cwd=probe_dir, capture_output=True, text=True, timeout=60)
+            assert r.stdout.strip().endswith("True"), r.stdout + r.stderr
+    finally:
+        app.close()

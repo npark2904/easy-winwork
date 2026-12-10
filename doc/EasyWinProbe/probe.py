@@ -238,7 +238,9 @@ def list_top_windows():
                 return True
             if user32.GetWindowLongW(h, -20) & 0x80:  # TOOLWINDOW
                 return True
-            if user32.GetWindow(h, 4):  # owner 있음
+            ow = user32.GetWindow(h, 4)  # owner
+            # 주인이 숨은 창이면(VB6 ThunderRT6Main 등) 본 창이므로 목록에 넣음(v4에서 고침)
+            if ow and user32.IsWindowVisible(ow) and not user32.GetWindowLongW(h, -20) & 0x40000:
                 return True
             if dwmapi:
                 c = wt.DWORD(0)

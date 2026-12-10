@@ -65,6 +65,7 @@ IsWindow = _f(user32, 'IsWindow', wt.BOOL, HWND)
 IsWindowVisible = _f(user32, 'IsWindowVisible', wt.BOOL, HWND)
 IsWindowEnabled = _f(user32, 'IsWindowEnabled', wt.BOOL, HWND)
 GetParent = _f(user32, 'GetParent', HWND, HWND)
+GetWindow = _f(user32, 'GetWindow', HWND, HWND, wt.UINT)
 GetAncestor = _f(user32, 'GetAncestor', HWND, HWND, wt.UINT)
 GetDlgCtrlID = _f(user32, 'GetDlgCtrlID', ctypes.c_int, HWND)
 GetWindowLongW = _f(user32, 'GetWindowLongW', wt.LONG, HWND, ctypes.c_int)
@@ -1171,6 +1172,10 @@ def run(frame, sendinput=False, tabs=0, ask=input, explorer=True, only=None):
     R.data['env'] = {'target': pname, 'target_version': ver.get('FileVersion'), 'target_32bit': probe.proc_is32(pid),
                      'target_admin': probe.proc_elevation(pid), 'probe_admin': bool(IsUserAnAdmin()),
                      'os': platform.platform(), 'sendinput_consent': sendinput, 'tabs': tabs}
+    ow = hv(GetWindow(frame, 4))  # 본 창의 주인(VB6는 숨은 ThunderRT6Main) — 창 목록 규칙 확인용
+    R.data['env'].update(frame_class=cls(frame), frame_owner_class=cls(ow) if ow else '',
+                         frame_owner_visible=bool(ow and IsWindowVisible(ow)),
+                         frame_appwindow=bool(GetWindowLongW(frame, -20) & 0x40000))
     t = Tester(frame, sendinput, tabs, ask)
     R.p('검사 화면: %s (%s)' % (caption(t.form), cls(t.form)))
     initial = snapshot(t.form)
