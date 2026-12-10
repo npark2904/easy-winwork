@@ -1,0 +1,28 @@
+# 개인정보가 포함된 대상 PC 결과물
+test_result/
+검사결과/
+
+# 검사기의 임베디드 Python 바이너리 (HANDOFF 7장 방법으로 재생성)
+doc/EasyWinProbe/python/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# 서브에이전트/스크립트 임시 작업 폴더
+.tmp/
+
+# 실행 데이터
+*.log
+*.sqlite
+*.db
+/data/
+.env
+
+# 32bit 워커 검증용 가상환경
+.venv32/
