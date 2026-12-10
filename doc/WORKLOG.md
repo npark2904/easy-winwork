@@ -5,6 +5,34 @@
 
 ---
 
+## 2026-12-11 (6) — P2.5 검사기 v4 쓰기 테스트 준비 완료 (사내 PC 실행 대기)
+
+**한 일**
+- `doc/EasyWinProbe/writetest.py`(검사기 v4 쓰기 테스트)와 `2_쓰기_테스트하기.bat`: 창 선택 → (대상이 관리자 권한이면 관리자로 다시 시작 제안) → "동의" 입력 → SendInput 시험 여부 → 탭 개수 → 시험.
+  - 시험 항목: 보안 프로그램 이름, 검사기 자신에게 SendInput(기준), 빈 입력칸 2개(settext/settext_focus/chars/uia/sendinput), 목록 2개(setcursel/알림 포함/키/sendinput, 다른 목록이 따라 바뀌는지), 날짜, 체크(화면 픽셀 비교), 탭 전환, 표 Ctrl+C(post/attach/sendinput), 돋보기 → 팝업 구조 → 닫기
+  - 안전: 등록·저장·삭제 같은 위험 글자 버튼과 툴바는 누르지 않음, 대화상자는 취소/아니요/확인만 누름, 항목마다 원래 값으로 복원, 마지막에 시작 시점과 비교한 "달라진 칸" 수 표시, 클립보드 글자 복원
+  - 결과 파일에는 원래 값·표 내용을 적지 않고 길이·O/X·개수만 적음
+- `probe.py`는 읽기 로직을 그대로 두고 버전 표시만 4.0으로 변경. `0_먼저_읽어보세요.txt`에 쓰기 테스트 안내 추가
+- `scripts/build_probe_zip.py`: 배포 zip(`dist/EasyWinProbe_v4_<날짜>.zip`, 맨 위 폴더 `EasyWinProbe_v4`, 결과·캐시 제외, 안내문/bat는 CRLF)
+- `scripts/import_writetest.py`: 받은 결과 zip 요약 + `--write`로 `input_matrix.md` "실제 Fiti" 열 채우기
+- `tests/test_writetest.py`(2개), `doc/TESTING.md` 3장(이 PC → 사내 PC → 결과 받아 오기)
+
+**결과·발견**
+- MockApp 64bit 화면 ②, 32bit 화면 ①: 모든 항목 "복원=O", 달라진 칸 0개, MockApp 내부 값 변화 없음. pytest 2개 통과(32초)
+- MockApp에서의 측정 결과는 P2 매트릭스와 같음: 날짜 settext ✗, 체크 bm_click ✗, 표 post ✗ / attach ✓, 연쇄 콤보는 setcursel만으로는 이벤트 없음
+- 배포 zip을 풀어 그 사본으로 실행해도 같은 결과(SendInput 포함). 한글 파일 이름은 UTF-8 표시로 저장되어 정상
+- v4 probe.py로 MockApp 화면 ① 읽기 통계를 다시 뽑아도 v3와 같음(차이 0~3%)
+- 시험 중 고친 것: 날짜 복원이 키 처리와 경쟁해 엉뚱한 날짜가 됨 → 복원 전 0.3초 대기 / 체크 판정이 포커스 테두리 때문에 틀림 → 캡처 전에 포커스를 다른 칸으로 / 돋보기 선택이 맨 위 검색 줄을 고름 → 머리 줄은 뒤로 / 빈 표 복사를 실패로 봄 → 클립보드 변화로 판정
+- 가져오기 스크립트는 연쇄 콤보를 "콤보 단위"로 판정해야 함(setcursel은 이벤트가 없어 일반 콤보로 잘못 분류되던 문제 수정)
+- 이 PC에도 보안 프로그램(AhnLab Safe Transaction, INISAFE 등)이 떠 있지만 MockApp 입력은 막지 않음
+
+**다음 할 일**
+- 사용자: 이 PC에서 TESTING.md 1~3-1장 확인(관리자 권한 조합 포함) → 사내 PC에서 v4 실행 → 결과 zip 전달
+- 결과를 받으면 `import_writetest.py --write`로 매트릭스 갱신, 다른 점은 MockApp 보정
+- P3 에이전트 코어 시작(Claude API 코드 전에 claude-api 스킬 확인)
+
+---
+
 ## 2026-12-11 (5) — P2 자동화 워커 완료
 
 **한 일**

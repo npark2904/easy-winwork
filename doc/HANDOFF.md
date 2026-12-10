@@ -197,6 +197,8 @@ python\python.exe probe.py   # 한 번 실행하면 comtypes\gen\ 에 생성됨
 #    이후 __pycache__ 삭제하고 폴더를 zip으로 압축하여 배포
 ```
 
+v4부터는 `uv run python scripts/build_probe_zip.py`가 결과 폴더·캐시를 빼고 `dist/EasyWinProbe_v4_<날짜>.zip`을 만든다(사용 절차: [TESTING.md](TESTING.md) 3장).
+
 참고:
 - UIA 래퍼: `comtypes.client.GetModule('UIAutomationCore.dll')` → `UIAutomationClient`
 - `CoCreateInstance(CUIAutomation, IUIAutomation)`, 캐시 요청(`CreateCacheRequest`)과 `ControlViewWalker.GetFirstChildElementBuildCache`로 트리를 빠르게 순회

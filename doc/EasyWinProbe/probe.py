@@ -3,11 +3,12 @@
 
 - 선택한 창을 '읽기만' 합니다 (클릭/입력/변경 없음).
 - 결과: 검사결과\보낼파일_검사결과_<프로그램>_<날짜시각>.zip  (분석결과_상세로그.txt + 화면캡처.png)
+- v4: 읽기 기능은 v3과 같음. 입력 방식 실측(쓰기 테스트)은 별도 파일 writetest.py(2_쓰기_테스트하기.bat)
 """
 import sys, os, time, datetime, ctypes, zlib, struct, re, zipfile, subprocess, platform, traceback, shutil
 from ctypes import wintypes as wt
 
-VERSION = '3.0 (Python)'
+VERSION = '4.0 (Python)'  # 읽기 기능은 v3과 같음. 쓰기 테스트는 writetest.py
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ------------------------------------------------------------------ WinAPI
