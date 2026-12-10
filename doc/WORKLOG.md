@@ -5,6 +5,32 @@
 
 ---
 
+## 2026-12-11 (4) — P1 MockApp 완료
+
+**한 일**
+- `doc/specs/mockapp.md` 명세 작성 후 `mockapp/` 구현(표준 라이브러리만: ctypes + sqlite3, 64/32bit 공용)
+  - MDI 프레임(`ThunderRT6MDIForm`) + ActiveBar 흉내(메뉴·툴바를 직접 그림, 자식 창 없음)
+  - VB6 컨트롤: 표준 EDIT/COMBOBOX/BUTTON을 `ThunderRT6*` 이름으로 슈퍼클래싱(VB6와 같은 방식)
+  - 직접 그리는 컨트롤: SSTab(비활성 탭 -5000px 이동), Spread 그리드(+실제 ScrollBar), DTPicker, AfxWnd40 체크
+  - 라벨은 창이 아니라 컨테이너가 그림. 돋보기 → 모달 검색창, 메시지박스, 등록/조회/지움, SQLite 저장(내부 값)
+  - 화면 ①은 실제 로그의 Win32 컨트롤 191개(클래스·ID·좌표·순서)를 그대로 재현(`general_layout.py`). 실제 고객사 이름이 들어간 필드 식별자는 비움
+  - 화면 ②는 캡처 2번 좌표 × 1.16으로 배치, 내부 값 100여 개
+  - 테스트 전용 훅: 등록 메시지 `EasyWinWork.MockApp.DumpState` → 내부 값·화면 값·컨트롤 목록을 JSON으로
+- 워커용 저수준 모듈 `automation/win32.py`(SendMessageTimeout, AttachThreadInput 포커스, SendInput, 클립보드, PrintWindow)
+- `tests/test_mockapp.py` 19개, `scripts/check_fidelity.py`·`compare_fidelity.py`(검사기 비교 자동화)
+
+**결과·발견**
+- 충실도: 검사기 판정·이름 읽힘 43%·직접 조작 100%·Win32 191개·음수 좌표 121개가 **실제 Fiti 로그와 같음**(표: mockapp.md 7장)
+- 슈퍼클래싱한 컨트롤을 UIA가 Edit/ComboBox/Button/Group으로 인식함 → VB6 컨트롤이 UIA로 "직접 조작 100%"로 보이는 이유와 일치
+- 비활성 탭 오프셋은 정확히 -5000px(= -75000 twips), 탭 안의 탭은 -10000px
+- uv 가상환경의 python.exe는 실제 Python을 **자식 프로세스로** 띄움 → PID로 창을 찾으면 안 되고 창 제목 태그로 찾아야 함
+- 테스트 32bit/64bit MockApp 모두 통과. 그리드 Ctrl+C는 메시지로는 실패(Ctrl 키 상태가 전달되지 않음), SendInput으로만 성공 → 실제 Fiti에서도 같을 가능성이 높아 P2.5에서 확인
+
+**다음 할 일**
+- P2: `doc/specs/screenmap.md`, `doc/specs/tools.md` 작성 → 워커·도구·입력 방식 매트릭스
+
+---
+
 ## 2026-12-11 (3) — P0 프로젝트 기반 구성 완료
 
 **한 일**

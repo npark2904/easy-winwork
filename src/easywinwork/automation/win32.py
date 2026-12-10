@@ -1,0 +1,562 @@
+"""워커용 저수준 Win32 도우미(ctypes). 32bit/64bit Python 모두에서 동작한다.
+
+- 대상 창에 보내는 메시지는 SendMessageTimeout을 써서, 대상이 멈춰도 워커가 멈추지 않게 한다.
+- 이 모듈은 에이전트(AI)에 직접 노출하지 않는다. 의미 단위 도구(tools.py)만 이것을 쓴다.
+"""
+from __future__ import annotations
+
+import ctypes
+import struct
+import time
+import zlib
+from contextlib import contextmanager
+from ctypes import wintypes as wt
+from dataclasses import dataclass
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+
+LRESULT = ctypes.c_ssize_t
+WPARAM = ctypes.c_size_t
+LPARAM = ctypes.c_ssize_t
+HWND = wt.HWND
+ULONG_PTR = ctypes.c_size_t
+
+WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_CLOSE = 0x000C, 0x000D, 0x000E, 0x0010
+WM_KEYDOWN, WM_KEYUP, WM_CHAR, WM_COMMAND = 0x0100, 0x0101, 0x0102, 0x0111
+WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0104, 0x0105
+WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_MOUSEMOVE = 0x0201, 0x0202, 0x0203, 0x0200
+WM_KILLFOCUS, WM_SETFOCUS = 0x0008, 0x0007
+BM_CLICK, BM_GETCHECK = 0x00F5, 0x00F0
+CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN = 0x0146, 0x0147, 0x0148, 0x0149
+CB_SETCURSEL, CB_SHOWDROPDOWN, CB_FINDSTRINGEXACT, CB_GETDROPPEDSTATE = 0x014E, 0x014F, 0x0158, 0x0157
+CBN_SELCHANGE = 1
+EM_SETSEL = 0x00B1
+MN_GETHMENU = 0x01E1
+SMTO_ABORTIFHUNG, SMTO_BLOCK = 0x0002, 0x0001
+GWL_STYLE, GWL_EXSTYLE = -16, -20
+WS_DISABLED, WS_VISIBLE, ES_PASSWORD, ES_MULTILINE = 0x08000000, 0x10000000, 0x20, 0x4
+GA_PARENT, GA_ROOT, GA_ROOTOWNER = 1, 2, 3
+GW_OWNER = 4
+VK_TAB, VK_RETURN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_ESCAPE, VK_SPACE = 9, 13, 0x10, 0x11, 0x12, 0x1B, 0x20
+VK_END, VK_HOME, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_DELETE, VK_BACK = 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E, 8
+VK_F4 = 0x73
+CF_UNICODETEXT = 13
+INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
+KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x2, 0x4
+MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_ABSOLUTE = 1, 2, 4, 0x8000
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+
+
+class RECT(ctypes.Structure):
+    _fields_ = [("left", wt.LONG), ("top", wt.LONG), ("right", wt.LONG), ("bottom", wt.LONG)]
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [("x", wt.LONG), ("y", wt.LONG)]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD), ("dwFlags", wt.DWORD),
+                ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD),
+                ("dwExtraInfo", ULONG_PTR)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wt.DWORD), ("u", _INPUTUNION)]
+
+
+def _f(dll, name, res, *args):
+    fn = getattr(dll, name)
+    fn.restype = res
+    fn.argtypes = list(args)
+    return fn
+
+
+WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, HWND, LPARAM)
+EnumWindows = _f(user32, "EnumWindows", wt.BOOL, WNDENUMPROC, LPARAM)
+EnumChildWindows = _f(user32, "EnumChildWindows", wt.BOOL, HWND, WNDENUMPROC, LPARAM)
+FindWindowW = _f(user32, "FindWindowW", HWND, wt.LPCWSTR, wt.LPCWSTR)
+GetClassNameW = _f(user32, "GetClassNameW", ctypes.c_int, HWND, wt.LPWSTR, ctypes.c_int)
+InternalGetWindowText = _f(user32, "InternalGetWindowText", ctypes.c_int, HWND, wt.LPWSTR, ctypes.c_int)
+GetWindowRect = _f(user32, "GetWindowRect", wt.BOOL, HWND, ctypes.POINTER(RECT))
+GetClientRect = _f(user32, "GetClientRect", wt.BOOL, HWND, ctypes.POINTER(RECT))
+MapWindowPoints = _f(user32, "MapWindowPoints", ctypes.c_int, HWND, HWND, ctypes.POINTER(POINT), wt.UINT)
+ClientToScreen = _f(user32, "ClientToScreen", wt.BOOL, HWND, ctypes.POINTER(POINT))
+ScreenToClient = _f(user32, "ScreenToClient", wt.BOOL, HWND, ctypes.POINTER(POINT))
+IsWindow = _f(user32, "IsWindow", wt.BOOL, HWND)
+IsWindowVisible = _f(user32, "IsWindowVisible", wt.BOOL, HWND)
+IsWindowEnabled = _f(user32, "IsWindowEnabled", wt.BOOL, HWND)
+IsIconic = _f(user32, "IsIconic", wt.BOOL, HWND)
+GetParent = _f(user32, "GetParent", HWND, HWND)
+GetAncestor = _f(user32, "GetAncestor", HWND, HWND, wt.UINT)
+GetWindow = _f(user32, "GetWindow", HWND, HWND, wt.UINT)
+GetDlgCtrlID = _f(user32, "GetDlgCtrlID", ctypes.c_int, HWND)
+GetWindowThreadProcessId = _f(user32, "GetWindowThreadProcessId", wt.DWORD, HWND, ctypes.POINTER(wt.DWORD))
+GetWindowLongW = _f(user32, "GetWindowLongW", wt.LONG, HWND, ctypes.c_int)
+SendMessageTimeoutW = _f(user32, "SendMessageTimeoutW", LRESULT, HWND, wt.UINT, WPARAM, LPARAM, wt.UINT, wt.UINT,
+                         ctypes.POINTER(ULONG_PTR))
+PostMessageW = _f(user32, "PostMessageW", wt.BOOL, HWND, wt.UINT, WPARAM, LPARAM)
+RegisterWindowMessageW = _f(user32, "RegisterWindowMessageW", wt.UINT, wt.LPCWSTR)
+AttachThreadInput = _f(user32, "AttachThreadInput", wt.BOOL, wt.DWORD, wt.DWORD, wt.BOOL)
+GetCurrentThreadId = _f(kernel32, "GetCurrentThreadId", wt.DWORD)
+GetCurrentProcessId = _f(kernel32, "GetCurrentProcessId", wt.DWORD)
+SetFocus = _f(user32, "SetFocus", HWND, HWND)
+GetFocus = _f(user32, "GetFocus", HWND)
+SetForegroundWindow = _f(user32, "SetForegroundWindow", wt.BOOL, HWND)
+GetForegroundWindow = _f(user32, "GetForegroundWindow", HWND)
+BringWindowToTop = _f(user32, "BringWindowToTop", wt.BOOL, HWND)
+ShowWindow = _f(user32, "ShowWindow", wt.BOOL, HWND, ctypes.c_int)
+SendInput = _f(user32, "SendInput", wt.UINT, wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+SetCursorPos = _f(user32, "SetCursorPos", wt.BOOL, ctypes.c_int, ctypes.c_int)
+GetCursorPos = _f(user32, "GetCursorPos", wt.BOOL, ctypes.POINTER(POINT))
+GetSystemMetrics = _f(user32, "GetSystemMetrics", ctypes.c_int, ctypes.c_int)
+VkKeyScanW = _f(user32, "VkKeyScanW", ctypes.c_short, wt.WCHAR)
+MapVirtualKeyW = _f(user32, "MapVirtualKeyW", wt.UINT, wt.UINT, wt.UINT)
+OpenClipboard = _f(user32, "OpenClipboard", wt.BOOL, HWND)
+CloseClipboard = _f(user32, "CloseClipboard", wt.BOOL)
+EmptyClipboard = _f(user32, "EmptyClipboard", wt.BOOL)
+GetClipboardData = _f(user32, "GetClipboardData", wt.HANDLE, wt.UINT)
+SetClipboardData = _f(user32, "SetClipboardData", wt.HANDLE, wt.UINT, wt.HANDLE)
+GetClipboardSequenceNumber = _f(user32, "GetClipboardSequenceNumber", wt.DWORD)
+GlobalLock = _f(kernel32, "GlobalLock", ctypes.c_void_p, wt.HGLOBAL)
+GlobalUnlock = _f(kernel32, "GlobalUnlock", wt.BOOL, wt.HGLOBAL)
+GlobalAlloc = _f(kernel32, "GlobalAlloc", wt.HGLOBAL, wt.UINT, ctypes.c_size_t)
+GetMenuItemCount = _f(user32, "GetMenuItemCount", ctypes.c_int, wt.HMENU)
+GetMenuStringW = _f(user32, "GetMenuStringW", ctypes.c_int, wt.HMENU, wt.UINT, wt.LPWSTR, ctypes.c_int, wt.UINT)
+PrintWindow = _f(user32, "PrintWindow", wt.BOOL, HWND, wt.HDC, wt.UINT)
+GetDC = _f(user32, "GetDC", wt.HDC, HWND)
+ReleaseDC = _f(user32, "ReleaseDC", ctypes.c_int, HWND, wt.HDC)
+CreateCompatibleDC = _f(gdi32, "CreateCompatibleDC", wt.HDC, wt.HDC)
+CreateCompatibleBitmap = _f(gdi32, "CreateCompatibleBitmap", wt.HBITMAP, wt.HDC, ctypes.c_int, ctypes.c_int)
+SelectObject = _f(gdi32, "SelectObject", wt.HGDIOBJ, wt.HDC, wt.HGDIOBJ)
+DeleteObject = _f(gdi32, "DeleteObject", wt.BOOL, wt.HGDIOBJ)
+DeleteDC = _f(gdi32, "DeleteDC", wt.BOOL, wt.HDC)
+BitBlt = _f(gdi32, "BitBlt", wt.BOOL, wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HDC,
+            ctypes.c_int, ctypes.c_int, wt.DWORD)
+GetDIBits = _f(gdi32, "GetDIBits", ctypes.c_int, wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p,
+               ctypes.c_void_p, wt.UINT)
+
+
+def hv(h) -> int:
+    if h is None:
+        return 0
+    if isinstance(h, int):
+        return h
+    return getattr(h, "value", None) or 0
+
+
+class TargetHung(RuntimeError):
+    """대상 프로그램이 응답하지 않음(SendMessageTimeout 시간 초과)."""
+
+
+def send(h, msg, wp=0, lp=0, timeout_ms=2000, flags=SMTO_ABORTIFHUNG) -> int:
+    res = ULONG_PTR(0)
+    ok = SendMessageTimeoutW(h, msg, wp, lp, flags, timeout_ms, ctypes.byref(res))
+    if not ok:
+        raise TargetHung("응답 없음: msg=0x%04X hwnd=0x%X (err=%d)" % (msg, hv(h), ctypes.get_last_error()))
+    return res.value
+
+
+def post(h, msg, wp=0, lp=0) -> bool:
+    return bool(PostMessageW(h, msg, wp, lp))
+
+
+def makelparam(lo, hi):
+    return ((hi & 0xFFFF) << 16) | (lo & 0xFFFF)
+
+
+# ---------------------------------------------------------------- 창 정보
+def class_name(h) -> str:
+    b = ctypes.create_unicode_buffer(256)
+    GetClassNameW(h, b, 256)
+    return b.value
+
+
+def get_text(h, timeout_ms=2000) -> str:
+    """WM_GETTEXT(SendMessageTimeout). 다른 프로세스의 Edit 내용도 읽힌다."""
+    n = send(h, WM_GETTEXTLENGTH, 0, 0, timeout_ms)
+    buf = ctypes.create_unicode_buffer(n + 2)
+    send(h, WM_GETTEXT, n + 2, ctypes.addressof(buf), timeout_ms)
+    return buf.value
+
+
+def caption(h) -> str:
+    """메시지를 보내지 않고 창 제목만 읽기(멈춘 창에도 안전)."""
+    b = ctypes.create_unicode_buffer(512)
+    InternalGetWindowText(h, b, 512)
+    return b.value
+
+
+def set_text(h, text: str, timeout_ms=2000) -> bool:
+    buf = ctypes.create_unicode_buffer(text)
+    return bool(send(h, WM_SETTEXT, 0, ctypes.addressof(buf), timeout_ms))
+
+
+def rect(h):
+    r = RECT()
+    GetWindowRect(h, ctypes.byref(r))
+    return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+
+def rect_in(h, ref):
+    """h의 창 사각형을 ref 클라이언트 좌표로."""
+    r = RECT()
+    GetWindowRect(h, ctypes.byref(r))
+    pts = (POINT * 2)(POINT(r.left, r.top), POINT(r.right, r.bottom))
+    MapWindowPoints(None, ref, pts, 2)
+    return pts[0].x, pts[0].y, pts[1].x - pts[0].x, pts[1].y - pts[0].y
+
+
+def client_size(h):
+    r = RECT()
+    GetClientRect(h, ctypes.byref(r))
+    return r.right, r.bottom
+
+
+def client_to_screen(h, x, y):
+    p = POINT(x, y)
+    ClientToScreen(h, ctypes.byref(p))
+    return p.x, p.y
+
+
+def style(h) -> int:
+    return GetWindowLongW(h, GWL_STYLE) & 0xFFFFFFFF
+
+
+def pid_of(h) -> int:
+    p = wt.DWORD(0)
+    GetWindowThreadProcessId(h, ctypes.byref(p))
+    return p.value
+
+
+def thread_of(h) -> int:
+    return GetWindowThreadProcessId(h, None)
+
+
+def children(h) -> list[int]:
+    out = []
+
+    def cb(c, _):
+        out.append(hv(c))
+        return True
+
+    EnumChildWindows(h, WNDENUMPROC(cb), 0)
+    return out
+
+
+def direct_children(h) -> list[int]:
+    return [c for c in children(h) if hv(GetParent(c)) == hv(h)]
+
+
+def top_windows(pid: int | None = None, visible_only=True) -> list[int]:
+    out = []
+
+    def cb(c, _):
+        c = hv(c)
+        if visible_only and not IsWindowVisible(c):
+            return True
+        if pid is None or pid_of(c) == pid:
+            out.append(c)
+        return True
+
+    EnumWindows(WNDENUMPROC(cb), 0)
+    return out
+
+
+@dataclass
+class WinInfo:
+    hwnd: int
+    cls: str
+    text: str
+    ctrl_id: int
+    visible: bool
+    enabled: bool
+    x: int
+    y: int
+    w: int
+    h: int
+
+
+def info(h, ref=None, read_text=True) -> WinInfo:
+    x, y, cw, ch = rect_in(h, ref) if ref else rect(h)
+    try:
+        t = get_text(h, 500) if read_text else caption(h)
+    except TargetHung:
+        t = caption(h)
+    return WinInfo(hv(h), class_name(h), t, GetDlgCtrlID(h), bool(IsWindowVisible(h)), bool(IsWindowEnabled(h)),
+                   x, y, cw, ch)
+
+
+# ---------------------------------------------------------------- 콤보
+def combo_items(h) -> list[str]:
+    n = send(h, CB_GETCOUNT)
+    out = []
+    for i in range(max(0, n)):
+        ln = send(h, CB_GETLBTEXTLEN, i)
+        if ln < 0 or ln > 10000:
+            out.append("")
+            continue
+        buf = ctypes.create_unicode_buffer(ln + 2)
+        send(h, CB_GETLBTEXT, i, ctypes.addressof(buf))
+        out.append(buf.value)
+    return out
+
+
+def combo_index(h) -> int:
+    v = send(h, CB_GETCURSEL)
+    return ctypes.c_ssize_t(v).value if v > 0x7FFFFFFF else v
+
+
+# ---------------------------------------------------------------- 포커스 (다른 스레드 창)
+@contextmanager
+def attached(target_hwnd):
+    """대상 창 스레드와 입력 상태를 공유해 SetFocus/GetFocus를 쓸 수 있게 한다."""
+    me = GetCurrentThreadId()
+    tid = thread_of(target_hwnd)
+    ok = tid and tid != me and AttachThreadInput(me, tid, True)
+    try:
+        yield
+    finally:
+        if ok:
+            AttachThreadInput(me, tid, False)
+
+
+def focus(h) -> bool:
+    with attached(h):
+        SetFocus(h)
+        return hv(GetFocus()) == hv(h)
+
+
+def focused_in(target_hwnd) -> int:
+    with attached(target_hwnd):
+        return hv(GetFocus())
+
+
+def force_foreground(h) -> bool:
+    """대상 최상위 창을 앞으로. Windows의 전경 잠금을 Alt 키 입력으로 푸는 일반적인 방법을 쓴다."""
+    root = hv(GetAncestor(h, GA_ROOT)) or h
+    if hv(GetForegroundWindow()) == root:
+        return True
+    if IsIconic(root):
+        ShowWindow(root, 9)  # SW_RESTORE
+    key(VK_MENU, up=False)
+    key(VK_MENU, up=True)
+    SetForegroundWindow(root)
+    BringWindowToTop(root)
+    for _ in range(20):
+        if hv(GetForegroundWindow()) == root:
+            return True
+        time.sleep(0.05)
+    return hv(GetForegroundWindow()) == root
+
+
+# ---------------------------------------------------------------- SendInput (실제 키보드/마우스)
+def _send_inputs(items):
+    arr = (INPUT * len(items))(*items)
+    n = SendInput(len(items), arr, ctypes.sizeof(INPUT))
+    return n == len(items)
+
+
+def _kin(vk=0, scan=0, flags=0):
+    i = INPUT(type=INPUT_KEYBOARD)
+    i.u.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
+    return i
+
+
+def key(vk, up=None):
+    """up=None: 눌렀다 떼기, False: 누르기만, True: 떼기만."""
+    items = []
+    if up in (None, False):
+        items.append(_kin(vk, MapVirtualKeyW(vk, 0), 0))
+    if up in (None, True):
+        items.append(_kin(vk, MapVirtualKeyW(vk, 0), KEYEVENTF_KEYUP))
+    return _send_inputs(items)
+
+
+def chord(*vks):
+    items = [_kin(v, MapVirtualKeyW(v, 0), 0) for v in vks]
+    items += [_kin(v, MapVirtualKeyW(v, 0), KEYEVENTF_KEYUP) for v in reversed(vks)]
+    return _send_inputs(items)
+
+
+def type_unicode(text: str, delay=0.0):
+    for ch in text:
+        if ch == "\n":
+            key(VK_RETURN)
+        else:
+            code = ord(ch)
+            _send_inputs([_kin(0, code, KEYEVENTF_UNICODE), _kin(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+        if delay:
+            time.sleep(delay)
+
+
+def mouse_click(sx, sy, double=False):
+    vx, vy = GetSystemMetrics(76), GetSystemMetrics(77)
+    vw, vh = GetSystemMetrics(78), GetSystemMetrics(79)
+    ax = int((sx - vx) * 65535 / max(1, vw - 1))
+    ay = int((sy - vy) * 65535 / max(1, vh - 1))
+    flags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+
+    def m(f):
+        i = INPUT(type=INPUT_MOUSE)
+        i.u.mi = MOUSEINPUT(ax, ay, 0, flags | f, 0, 0)
+        return i
+
+    items = [m(MOUSEEVENTF_MOVE), m(MOUSEEVENTF_LEFTDOWN), m(MOUSEEVENTF_LEFTUP)]
+    if double:
+        items += [m(MOUSEEVENTF_LEFTDOWN), m(MOUSEEVENTF_LEFTUP)]
+    return _send_inputs(items)
+
+
+# ---------------------------------------------------------------- 메시지 방식 입력 (포커스/전경 불필요)
+def post_click(h, x, y, double=False):
+    lp = makelparam(x, y)
+    post(h, WM_MOUSEMOVE, 0, lp)
+    post(h, WM_LBUTTONDOWN, 1, lp)
+    post(h, WM_LBUTTONUP, 0, lp)
+    if double:
+        post(h, WM_LBUTTONDBLCLK, 1, lp)
+        post(h, WM_LBUTTONUP, 0, lp)
+
+
+def post_key(h, vk):
+    scan = MapVirtualKeyW(vk, 0)
+    post(h, WM_KEYDOWN, vk, 1 | (scan << 16))
+    post(h, WM_KEYUP, vk, 1 | (scan << 16) | (0xC0 << 24))
+
+
+def post_chars(h, text: str):
+    for ch in text:
+        post(h, WM_CHAR, ord(ch), 1)
+
+
+# ---------------------------------------------------------------- 클립보드
+def clipboard_text(owner=None) -> str | None:
+    for _ in range(10):
+        if OpenClipboard(owner):
+            break
+        time.sleep(0.05)
+    else:
+        return None
+    try:
+        hmem = GetClipboardData(CF_UNICODETEXT)
+        if not hmem:
+            return None
+        p = GlobalLock(hmem)
+        try:
+            return ctypes.wstring_at(p)
+        finally:
+            GlobalUnlock(hmem)
+    finally:
+        CloseClipboard()
+
+
+def set_clipboard_text(text: str | None) -> bool:
+    for _ in range(10):
+        if OpenClipboard(None):
+            break
+        time.sleep(0.05)
+    else:
+        return False
+    try:
+        EmptyClipboard()
+        if text is None:
+            return True
+        data = (text + "\0").encode("utf-16-le")
+        hmem = GlobalAlloc(2, len(data))
+        p = GlobalLock(hmem)
+        ctypes.memmove(p, data, len(data))
+        GlobalUnlock(hmem)
+        return bool(SetClipboardData(CF_UNICODETEXT, hmem))
+    finally:
+        CloseClipboard()
+
+
+# ---------------------------------------------------------------- 캡처 (PrintWindow → PNG)
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG), ("biPlanes", wt.WORD),
+                ("biBitCount", wt.WORD), ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
+                ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG), ("biClrUsed", wt.DWORD),
+                ("biClrImportant", wt.DWORD)]
+
+
+def capture(h) -> tuple[int, int, bytes]:
+    """창 전체를 BGRA 바이트로(PrintWindow, 실패하면 화면 복사)."""
+    left, top, w, hgt = rect(h)
+    sdc = GetDC(None)
+    mdc = CreateCompatibleDC(sdc)
+    bmp = CreateCompatibleBitmap(sdc, w, hgt)
+    old = SelectObject(mdc, bmp)
+    try:
+        ok = PrintWindow(h, mdc, 2)
+        bmi = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -hgt, 1, 32, 0, 0, 0, 0, 0, 0)
+        buf = (ctypes.c_ubyte * (w * hgt * 4))()
+        GetDIBits(mdc, bmp, 0, hgt, buf, ctypes.byref(bmi), 0)
+        data = bytes(buf)
+        if not ok or data.count(0) == len(data):
+            BitBlt(mdc, 0, 0, w, hgt, sdc, left, top, 0x00CC0020 | 0x40000000)
+            GetDIBits(mdc, bmp, 0, hgt, buf, ctypes.byref(bmi), 0)
+            data = bytes(buf)
+        return w, hgt, data
+    finally:
+        SelectObject(mdc, old)
+        DeleteObject(bmp)
+        DeleteDC(mdc)
+        ReleaseDC(None, sdc)
+
+
+def crop(w, h, bgra: bytes, x, y, cw, ch):
+    x, y = max(0, x), max(0, y)
+    cw, ch = max(0, min(cw, w - x)), max(0, min(ch, h - y))
+    rows = [bgra[((y + r) * w + x) * 4:((y + r) * w + x + cw) * 4] for r in range(ch)]
+    return cw, ch, b"".join(rows)
+
+
+def png_bytes(w, h, bgra: bytes, scale_to: int | None = None) -> bytes:
+    if scale_to and max(w, h) > scale_to:
+        f = scale_to / max(w, h)
+        nw, nh = max(1, int(w * f)), max(1, int(h * f))
+        out = bytearray(nw * nh * 4)
+        for yy in range(nh):
+            sy = int(yy / f)
+            for xx in range(nw):
+                sx = int(xx / f)
+                si = (sy * w + sx) * 4
+                di = (yy * nw + xx) * 4
+                out[di:di + 4] = bgra[si:si + 4]
+        w, h, bgra = nw, nh, bytes(out)
+    rgb = bytearray(w * h * 3)
+    rgb[0::3] = bgra[2::4]
+    rgb[1::3] = bgra[1::4]
+    rgb[2::3] = bgra[0::4]
+    stride = w * 3
+    raw = b"".join(b"\x00" + bytes(rgb[i * stride:(i + 1) * stride]) for i in range(h))
+
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def dark_ratio(w, h, bgra: bytes, threshold=90) -> float:
+    """어두운 픽셀 비율(체크 표시 판별용)."""
+    n = w * h
+    if not n:
+        return 0.0
+    dark = 0
+    for i in range(0, len(bgra), 4):
+        if bgra[i] < threshold and bgra[i + 1] < threshold and bgra[i + 2] < threshold:
+            dark += 1
+    return dark / n
