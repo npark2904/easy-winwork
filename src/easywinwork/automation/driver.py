@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from . import inputs
 from . import win32 as w
-from .screenmap import AppMap, Field, Locate, Screen, WindowMatch, norm
+from .screenmap import AppMap, Field, Locate, Screen, WindowMatch, is_danger_text, norm
 
 SHIFTS = (0, -5000, -10000)  # SSTab 비활성 탭 이동량(바깥, 안쪽)
 POS_TOL = 4
@@ -88,6 +88,180 @@ class FormIndex:
         return best
 
 
+# ---------------------------------------------------------------- 지도에 없는 대화상자 훑기
+_DATE_CLS = ("DTPicker20WndClass", "SysDateTimePick32")
+_CONTAINER_FIELD = ("combo", "date", "grid")
+
+
+def control_kind(h: int) -> str | None:
+    """창 클래스·스타일로 컨트롤 종류 추정: text|combo|date|check|radio|afxcheck|button|static|grid|None."""
+    cls = w.class_name(h)
+    up = cls.upper()
+    if cls == "Static":
+        return "static"
+    if cls in _DATE_CLS:
+        return "date"
+    if "COMBOBOX" in up:
+        return "combo"
+    if "TEXTBOX" in up or up == "EDIT" or up.startswith("RICHEDIT") or ".EDIT." in up:
+        return "text"
+    if cls == "ThunderRT6CheckBox":
+        return "check"
+    if cls == "ThunderRT6OptionButton":
+        return "radio"
+    if cls == "ThunderRT6CommandButton":
+        return "button"
+    if cls == "Button" or ".BUTTON." in up:
+        t = w.style(h) & 0xF
+        if t in (2, 3, 5, 6):
+            return "check"
+        if t in (4, 9):
+            return "radio"
+        if t in (0, 1, 0xB):
+            return "button"
+        return None  # 그룹 상자 등
+    if cls == "AfxWnd40" and w.caption(h):
+        _, _, _, ch = w.rect(h)
+        return "afxcheck" if ch <= 30 else None
+    if cls.startswith("SPR32") or "FLEXGRID" in up:
+        return "grid"
+    return None
+
+
+@dataclass
+class DlgField:
+    no: int
+    hwnd: int
+    kind: str  # text|combo|date|check|radio|afxcheck|grid
+    label: str
+    x: int
+    y: int
+    w: int
+    h: int
+
+    @property
+    def password(self) -> bool:
+        return self.kind == "text" and w.is_password(self.hwnd)
+
+    def describe(self, ctx: inputs.Ctx) -> dict:
+        d: dict = {"no": self.no, "kind": "check" if self.kind == "afxcheck" else self.kind}
+        if self.label:
+            d["label"] = self.label
+        if not w.IsWindowEnabled(self.hwnd):
+            d["disabled"] = True
+        if self.password:
+            d["password"] = True  # 비밀번호 칸은 읽지도 넣지도 않는다
+            return d
+        try:
+            d["value"] = self.read(ctx)
+        except (w.CaptureError, inputs.InputError):
+            d["value"] = None
+        if self.kind == "combo":
+            d["options"] = [x for x in w.combo_items(self.hwnd)][:30]
+        return d
+
+    def read(self, ctx: inputs.Ctx):
+        k = self.kind
+        if self.password:
+            raise inputs.InputError("비밀번호 칸은 읽지 않습니다.")
+        if k == "text":
+            v = inputs.read_text(self.hwnd)
+            return v if len(v) <= 300 else v[:300] + "…"
+        if k == "combo":
+            return inputs.read_combo(self.hwnd)
+        if k == "date":
+            return inputs.read_date(self.hwnd)
+        if k in ("check", "radio"):
+            return w.send(self.hwnd, w.BM_GETCHECK) == 1
+        if k == "afxcheck":
+            return inputs.check_state(self.hwnd, ctx)
+        return None
+
+
+@dataclass
+class DlgButton:
+    hwnd: int
+    label: str
+
+
+@dataclass
+class DlgScan:
+    statics: list[str]
+    fields: list[DlgField]
+    buttons: list[DlgButton]
+
+
+def _row_sorted(items, key_rect):
+    """위→아래, 같은 줄(세로 중심 차 8px 이내)은 왼쪽→오른쪽."""
+    items = sorted(items, key=lambda it: (key_rect(it)[1] + key_rect(it)[3] / 2, key_rect(it)[0]))
+    rows, row_cy = [], None
+    for it in items:
+        _, y, _, ch = key_rect(it)
+        cy = y + ch / 2
+        if row_cy is None or cy - row_cy > 8:
+            rows.append([])
+            row_cy = cy
+        rows[-1].append(it)
+    return [it for r in rows for it in sorted(r, key=lambda it: key_rect(it)[0])]
+
+
+def pair_labels(fields: list[tuple[int, int, int, int]], statics: list[tuple[str, int, int, int, int]]) -> list[str]:
+    """칸 사각형마다 이름표(Static) 찾기: 같은 줄 왼쪽에서 가장 가까운 것, 없으면 바로 위."""
+    out = []
+    for fx, fy, fw, fh in fields:
+        fcy = fy + fh / 2
+        best, bd = "", 10 ** 9
+        for t, sx, sy, sw, sh in statics:
+            if not t.strip():
+                continue
+            scy = sy + sh / 2
+            gap = fx - (sx + sw)
+            if -4 <= gap <= 160 and abs(scy - fcy) <= max(fh, sh) / 2 + 2 and gap < bd:
+                best, bd = t, gap
+        if not best:
+            for t, sx, sy, sw, sh in statics:
+                gap = fy - (sy + sh)
+                if t.strip() and 0 <= gap <= 20 and sx < fx + fw and sx + sw > fx and gap < bd:
+                    best, bd = t, gap
+        out.append(button_label(best.strip().rstrip(":：").strip()))
+    return out
+
+
+def scan_dialog(h: int) -> DlgScan:
+    """대화상자의 보이는 컨트롤을 종류별로 모은다. 칸 번호는 화면 위치 순서(위→아래, 왼→오)."""
+    statics, raw_fields, buttons = [], [], []
+    for c in w.children(h):
+        if not w.IsWindowVisible(c):
+            continue
+        k = control_kind(c)
+        if k is None:
+            continue
+        parent = w.hv(w.GetParent(c))
+        if parent != h and control_kind(parent) in _CONTAINER_FIELD:
+            continue  # 콤보 안의 Edit 등
+        x, y, cw, ch = w.rect_in(c, h)
+        if k == "static":
+            t = w.caption(c)
+            if t:
+                statics.append((t, x, y, cw, ch))
+        elif k == "button":
+            t = button_label(w.caption(c))
+            if t:
+                buttons.append((DlgButton(c, t), (x, y, cw, ch)))
+        else:
+            raw_fields.append((c, k, (x, y, cw, ch)))
+    raw_fields = _row_sorted(raw_fields, lambda it: it[2])
+    pairable = [i for i, (_, k, _) in enumerate(raw_fields) if k in ("text", "combo", "date")]
+    labels = pair_labels([raw_fields[i][2] for i in pairable], statics)
+    label_of = dict(zip(pairable, labels))
+    fields = []
+    for i, (c, k, r) in enumerate(raw_fields):
+        lab = label_of.get(i, "") if k in ("text", "combo", "date") else button_label(w.caption(c))
+        fields.append(DlgField(i + 1, c, k, lab, *r))
+    ordered_statics = [s[0] for s in _row_sorted(statics, lambda s: s[1:])]
+    return DlgScan(ordered_statics, fields, [b for b, _ in _row_sorted(buttons, lambda b: b[1])])
+
+
 class Session:
     """대상 프로그램 하나에 연결된 상태."""
 
@@ -97,6 +271,9 @@ class Session:
         self.pid = 0
         self.timeout_ms = timeout_ms
         self._index: FormIndex | None = None
+        self.fg = inputs.ForegroundPolicy()  # 실제 키 입력(맨 앞으로 가져오기) 허용 여부
+        self.bound = 0  # 작업 중인 업무 화면(MDI 자식 창). 다른 화면이 활성이 되면 입력을 멈춘다.
+        self.bound_title = ""
 
     # ------------------------------------------------------------ 연결
     def attach(self, hwnd: int | None = None, title_contains: str | None = None) -> int:
@@ -111,6 +288,11 @@ class Session:
             self.frame = hits[0]
         self.pid = w.pid_of(self.frame)
         self._index = None
+        self.bind(0)
+        # 이전 워커가 투명 복원 중에 끝나 버린 경우: 메인 창과 그 팝업을 보이게 되돌린다
+        for h in [self.frame] + [x for x in w.top_windows(self.pid, visible_only=False) if w.owned_by(x, self.frame)]:
+            if w.is_ghost(h):
+                w.unghost(h)
         return self.frame
 
     def ensure(self):
@@ -137,13 +319,49 @@ class Session:
         mc = self.mdi_client()
         return [h for h in w.direct_children(mc)] if mc else []
 
-    def current(self) -> tuple[int, Screen]:
+    # ------------------------------------------------------------ 작업 화면 고정
+    def bind(self, f: int):
+        """작업 화면을 f로 정한다(0이면 해제: 다음 도구 호출 때 그때 활성인 화면으로 정함)."""
+        self.bound = f or 0
+        self.bound_title = w.caption(f) if f else ""
+        self._index = None
+
+    def check_bound(self) -> int:
+        """지금 활성 화면이 작업 화면과 같은지 확인하고 활성 화면을 돌려준다.
+
+        사용자가 대상 프로그램 안에서 다른 화면을 눌렀거나, 같은 화면을 두 개 열어 둔 경우 엉뚱한 화면에
+        입력하지 않도록 멈춘다(screen_changed). 도구 호출 도중 프로그램이 스스로 화면을 바꾼 경우는
+        Toolbox가 호출 끝에 작업 화면을 옮겨 준다.
+        """
         f = self.active_form()
+        b = self.bound
+        if b and f != b:
+            now = w.caption(f) if f else ""
+            back = self.bound_title
+            alive = bool(w.IsWindow(b))
+            hint = []
+            if alive and self.map.screen_by_title(back):
+                hint.append("원래 화면으로 돌아가려면 open_screen('%s')" % back)
+            if now and self.map.screen_by_title(now):
+                hint.append("지금 화면에서 하려면 open_screen('%s')" % now)
+            msg = ("작업하던 화면 '%s' 대신 '%s' 화면이 활성입니다." % (back, now or "없음")) if alive else \
+                ("작업하던 화면 '%s'이 닫혔습니다. 지금 활성 화면: %s." % (back, now or "없음"))
+            raise DriverError(msg + " 사용자가 바꿨을 수 있으니 확인한 뒤 계속하세요. " + ", ".join(hint),
+                              "screen_changed", working=back, working_open=alive, active=now)
+        if f and not b:
+            self.bind(f)
+        return f
+
+    def current(self) -> tuple[int, Screen]:
+        f = self.check_bound()
         if not f:
             raise DriverError("열려 있는 업무 화면이 없습니다. open_screen으로 화면을 여세요.", "no_screen")
         sc = self.map.screen_by_title(w.caption(f))
         if sc is None:
-            raise DriverError("화면 지도에 없는 화면입니다: %s" % w.caption(f), "unknown_screen")
+            known = [w.caption(h) for h in self.forms() if self.map.screen_by_title(w.caption(h))]
+            raise DriverError("화면 지도에 없는 화면입니다: %s." % w.caption(f) +
+                              (" 지도에 있는 열린 화면: %s (open_screen으로 이동)" % ", ".join(known) if known else ""),
+                              "unknown_screen", open_screens=known)
         if self._index is None or self._index.form != f:
             self._index = FormIndex(f)
         return f, sc
@@ -152,7 +370,11 @@ class Session:
         self._index = None
 
     def ctx(self, form: int) -> inputs.Ctx:
-        return inputs.Ctx(form=form, frame=self.frame)
+        return inputs.Ctx(form=form, frame=self.frame, fg=self.fg)
+
+    def workable(self):
+        """최소화돼 있으면 도구 호출 동안 투명하게 잠깐 펼친다(w.restored_hidden)."""
+        return w.restored_hidden(self.frame)
 
     def locate(self, field: Field) -> int:
         f, _ = self.current()
@@ -239,28 +461,69 @@ class Session:
         self.ensure()
         return [h for h in w.top_windows(self.pid) if h != self.frame and w.class_name(h) != "#32768"]
 
-    def dialog_info(self, h: int) -> dict:
-        text, buttons, fields = [], [], []
-        for c in w.children(h):
-            cls = w.class_name(c)
-            if not w.IsWindowVisible(c):
-                continue
-            if cls == "Static":
-                t = w.caption(c)
-                if t:
-                    text.append(t)
-            elif cls in ("Button", "ThunderRT6CommandButton"):
-                t = button_label(w.caption(c))
-                if t:
-                    buttons.append(t)
+    def pick_dialog(self, which=None) -> int:
+        """대상 대화상자 고르기. which: None(입력을 받는 맨 위 창, 메시지박스 우선) | 번호(1부터) | 제목 일부."""
+        ds = self.dialogs()
+        if not ds:
+            raise DriverError("떠 있는 대화상자가 없습니다.", "no_dialog")
+        if which is None or which == "":
+            live = [d for d in ds if w.IsWindowEnabled(d)] or ds  # 위에 다른 창이 떠 있으면 비활성
+            for d in live:
+                if w.class_name(d) == "#32770":
+                    return d
+            return live[0]
+        if isinstance(which, int) or (isinstance(which, str) and which.strip().isdigit()):
+            i = int(which) - 1
+            if 0 <= i < len(ds):
+                return ds[i]
+        else:
+            hits = [d for d in ds if norm(str(which)) in norm(w.caption(d))]
+            if len(hits) == 1:
+                return hits[0]
+        raise DriverError("대화상자 '%s'을 찾지 못했습니다." % which, "not_found",
+                          candidates=["%d. %s" % (i + 1, w.caption(d)) for i, d in enumerate(ds)])
+
+    def dialog_info(self, h: int, detail: bool = False, no: int | None = None) -> dict:
+        """대화상자 요약. detail=True면 입력 칸(번호·종류·이름·값)까지."""
+        sc = scan_dialog(h)
         kind = "message" if w.class_name(h) == "#32770" else "popup"
-        return {"title": w.caption(h), "kind": kind, "text": "\n".join(text), "buttons": buttons}
+        out = {"title": w.caption(h), "kind": kind, "text": "\n".join(sc.statics),
+               "buttons": [b.label for b in sc.buttons]}
+        if no is not None:
+            out["no"] = no
+        if not w.IsWindowEnabled(h):
+            out["blocked"] = True  # 이 창 위에 다른 대화상자가 떠 있음
+        danger = [b.label for b in sc.buttons if is_danger_text(b.label)]
+        if danger:
+            out["danger_buttons"] = danger
+        if detail and sc.fields:
+            ctx = inputs.Ctx(form=h, frame=h, fg=self.fg)
+            out["fields"] = [f.describe(ctx) for f in sc.fields]
+            if not sc.statics and any(not f.label for f in sc.fields):
+                out["note"] = ("칸 이름이 창 안에 그림으로만 있어 글자로 읽을 수 없습니다. "
+                               "screenshot(target='dialog')로 보고 칸 번호로 입력하세요.")
+        return out
+
+    def dialog_field(self, h: int, which) -> "DlgField":
+        fields = scan_dialog(h).fields
+        if isinstance(which, int) or (isinstance(which, str) and which.strip().lstrip("#").isdigit()):
+            n = int(str(which).strip().lstrip("#"))
+            for f in fields:
+                if f.no == n:
+                    return f
+        else:
+            key = norm(str(which))
+            hits = [f for f in fields if f.label and norm(f.label) == key] or \
+                   [f for f in fields if f.label and key and key in norm(f.label)]
+            if len(hits) == 1:
+                return hits[0]
+        raise DriverError("대화상자에 '%s' 칸이 없습니다." % which, "not_found",
+                          candidates=["%d(%s%s)" % (f.no, f.kind, ":" + f.label if f.label else "") for f in fields])
 
     def press_dialog_button(self, h: int, label: str) -> bool:
-        for c in w.children(h):
-            if w.class_name(c) in ("Button", "ThunderRT6CommandButton") and \
-                    norm(button_label(w.caption(c))) == norm(button_label(label)):
-                w.post(c, w.BM_CLICK)
+        for b in scan_dialog(h).buttons:
+            if norm(b.label) == norm(button_label(label)):
+                w.post(b.hwnd, w.BM_CLICK)
                 return True
         return False
 

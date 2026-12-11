@@ -9,10 +9,21 @@ from __future__ import annotations
 import ctypes
 import datetime as dt
 import time
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Callable
 
 from . import win32 as w
+
+
+@dataclass
+class ForegroundPolicy:
+    """실제 키보드·마우스 입력(SendInput)을 쓸지. 이 방식은 대상 창을 맨 앞으로 가져오므로 기본은 금지.
+
+    사용자가 허용한 경우에만(allow=True) 쓴다. 썼으면 used=True가 되고, 도구 호출이 끝나면 원래 맨 앞 창을 되돌린다.
+    """
+    allow: bool = False
+    used: bool = False
 
 
 @dataclass
@@ -20,10 +31,15 @@ class Ctx:
     form: int  # 칸이 속한 폼(포커스를 옮길 곳)
     frame: int  # 최상위 창(캡처·전경)
     settle: float = 0.15  # Post 후 대상이 처리할 시간
+    fg: ForegroundPolicy = field(default_factory=ForegroundPolicy)
 
 
 class InputError(RuntimeError):
     pass
+
+
+class ForegroundNeeded(InputError):
+    """이 방식은 대상 창을 맨 앞으로 가져와야 하는데 허용되지 않음."""
 
 
 # ---------------------------------------------------------------- 공통
@@ -38,6 +54,23 @@ def focus_away(ctx: Ctx):
 
 def select_all(h):
     w.send(h, w.EM_SETSEL, 0, -1)
+
+
+@contextmanager
+def foreground(ctx: Ctx):
+    """실제 키 입력 구간. 허용됐을 때만, 사용자가 입력을 멈춘 뒤 대상 창을 맨 앞으로 가져온다.
+
+    구간 안의 SendInput은 대상 창이 계속 맨 앞일 때만 나간다(사용자가 다른 창을 고르면 ForegroundLost로 멈춤).
+    """
+    if not ctx.fg.allow:
+        raise ForegroundNeeded("이 방식은 대상 창을 화면 맨 앞으로 가져와 실제 키 입력을 해야 합니다(사용자 허용 필요).")
+    if not w.wait_user_idle(0.7, 5.0):
+        raise InputError("사용자가 키보드·마우스를 쓰고 있어 실제 키 입력을 미뤘습니다. 잠시 뒤 다시 시도하세요.")
+    ctx.fg.used = True
+    if not w.force_foreground(ctx.frame):
+        raise InputError("대상 창을 앞으로 가져오지 못함")
+    with w.fg_guard(ctx.frame):
+        yield
 
 
 # ---------------------------------------------------------------- 글자 칸 (TextBox)
@@ -65,13 +98,12 @@ def text_chars(h, value, ctx):
 
 
 def text_sendinput(h, value, ctx):
-    """실제 키보드 입력(SendInput). 대상 창이 맨 앞에 있어야 한다."""
-    if not w.force_foreground(ctx.frame):
-        raise InputError("대상 창을 앞으로 가져오지 못함")
-    w.focus(h)
-    select_all(h)
-    w.key(w.VK_DELETE)
-    w.type_unicode(value)
+    """실제 키보드 입력(SendInput). 대상 창이 맨 앞에 있어야 한다(허용된 경우만)."""
+    with foreground(ctx):
+        w.focus(h)
+        select_all(h)
+        w.key(w.VK_DELETE)
+        w.type_unicode(value)
     _settle(ctx)
     focus_away(ctx)
     _settle(ctx)
@@ -162,12 +194,11 @@ def combo_keys(h, value, ctx):
 
 def combo_sendinput(h, value, ctx):
     idx = combo_find(h, value)
-    if not w.force_foreground(ctx.frame):
-        raise InputError("대상 창을 앞으로 가져오지 못함")
-    w.focus(h)
-    w.key(w.VK_HOME)
-    for _ in range(idx):
-        w.key(w.VK_DOWN)
+    with foreground(ctx):
+        w.focus(h)
+        w.key(w.VK_HOME)
+        for _ in range(idx):
+            w.key(w.VK_DOWN)
     _settle(ctx)
 
 
@@ -207,11 +238,10 @@ def date_keys(h, value, ctx):
 
 def date_sendinput(h, value, ctx):
     d = parse_date(value)
-    if not w.force_foreground(ctx.frame):
-        raise InputError("대상 창을 앞으로 가져오지 못함")
-    w.focus(h)
-    w.key(w.VK_HOME)
-    w.type_unicode(d.strftime("%Y%m%d"))
+    with foreground(ctx):
+        w.focus(h)
+        w.key(w.VK_HOME)
+        w.type_unicode(d.strftime("%Y%m%d"))
     _settle(ctx)
 
 
@@ -258,10 +288,9 @@ def check_space(h, on, ctx):
 
 def check_sendinput(h, on, ctx):
     if check_state(h, ctx) != on:
-        if not w.force_foreground(ctx.frame):
-            raise InputError("대상 창을 앞으로 가져오지 못함")
-        x, y, _, ch = w.rect(h)
-        w.mouse_click(x + 5, y + ch // 2)
+        with foreground(ctx):
+            x, y, _, ch = w.rect(h)
+            w.mouse_click(x + 5, y + ch // 2)
         _settle(ctx)
 
 
@@ -275,14 +304,13 @@ def click_msg(h, x, y, ctx):
 
 
 def click_sendinput(h, x, y, ctx):
-    if not w.force_foreground(ctx.frame):
-        raise InputError("대상 창을 앞으로 가져오지 못함")
-    sx, sy = w.client_to_screen(h, x, y)
-    old = w.POINT()
-    w.GetCursorPos(ctypes.byref(old))
-    w.mouse_click(sx, sy)
-    time.sleep(0.05)
-    w.SetCursorPos(old.x, old.y)
+    with foreground(ctx):
+        sx, sy = w.client_to_screen(h, x, y)
+        old = w.POINT()
+        w.GetCursorPos(ctypes.byref(old))
+        w.mouse_click(sx, sy)
+        time.sleep(0.05)
+        w.SetCursorPos(old.x, old.y)
 
 
 # ---------------------------------------------------------------- 그리드 읽기 (Ctrl+C → 클립보드)
@@ -292,7 +320,13 @@ def _ctrl_c_post(h, ctx):
 
 
 def _ctrl_c_attach(h, ctx):
-    """대상 스레드와 입력 상태를 공유한 채 Ctrl 상태를 눌림으로 바꾸고 C 키 메시지를 보낸다."""
+    """대상 스레드와 입력 상태를 공유한 채 Ctrl 상태를 눌림으로 바꾸고 C 키 메시지를 보낸다.
+
+    바뀌는 키 상태는 대상 프로그램 스레드의 것뿐이다. 대상이 뒤에 있으면 사용자의 키 입력과 섞이지 않는다.
+    대상이 맨 앞이면 사용자가 그 창에 치는 키와 섞일 수 있으므로, 사용자가 입력을 멈출 때까지 기다린다.
+    """
+    if w.pid_of(w.fg()) == w.pid_of(h) and not w.wait_user_idle(0.5, 5.0):
+        raise InputError("사용자가 대상 프로그램에 입력하는 중이라 표 복사를 미뤘습니다. 잠시 뒤 다시 시도하세요.")
     with w.attached(h):
         w.SetFocus(h)
         time.sleep(0.05)  # AttachThreadInput 직후에는 키 상태가 초기화되므로 잠시 기다린다
@@ -309,10 +343,9 @@ def _ctrl_c_attach(h, ctx):
 
 
 def _ctrl_c_sendinput(h, ctx):
-    if not w.force_foreground(ctx.frame):
-        raise InputError("대상 창을 앞으로 가져오지 못함")
-    w.focus(h)
-    w.chord(w.VK_CONTROL, ord("C"))
+    with foreground(ctx):
+        w.focus(h)
+        w.chord(w.VK_CONTROL, ord("C"))
 
 
 GRID_COPY = {"ctrl_c_post": _ctrl_c_post, "ctrl_c_attach": _ctrl_c_attach, "ctrl_c_sendinput": _ctrl_c_sendinput}

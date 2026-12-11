@@ -40,7 +40,8 @@ class Worker:
         return {"attached": bool(s.frame and w.IsWindow(s.frame)), "frame": s.frame, "pid": s.pid,
                 "title": w.caption(s.frame) if s.frame else "", "stopped": self.stop.stopped,
                 "hotkey": self.hotkey, "admin": bool(w.IsUserAnAdmin()), "bits": 64 if sys.maxsize > 2 ** 32 else 32,
-                "python": platform.python_version(), "worker_pid": os.getpid()}
+                "python": platform.python_version(), "worker_pid": os.getpid(),
+                "allow_foreground": self.tools.allow_foreground}
 
     def m_attach(self, hwnd=None, title_contains=None, screenmap=None):
         if screenmap:
@@ -77,6 +78,14 @@ class Worker:
             except Exception:  # noqa: BLE001
                 screen = ""
         return {"token": self.tools.approvals.issue(action, screen), "ttl": self.tools.approvals.ttl}
+
+    def m_set_allow_foreground(self, allow: bool):
+        """사용자 설정: 메시지 방식이 안 통할 때 대상 창을 맨 앞으로 가져와 실제 키 입력을 써도 되는지.
+
+        GUI/콘솔만 부르는 특권 메서드(에이전트 도구 목록에는 없음). 기본은 금지.
+        """
+        self.tools.allow_foreground = bool(allow)
+        return {"allow_foreground": self.tools.allow_foreground}
 
     def m_stop(self, reason="요청"):
         self.stop.stop(reason)

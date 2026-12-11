@@ -60,8 +60,9 @@ class FormBase(core.Container):
         return obj
 
     def text(self, parent, x, y, cx, cy=20, key=None, label="", cid=0, tab=None, visible=True, enabled=True,
-             number=False, decimals=None, multiline=False, vscroll=False, value="", lookup=None, right=False):
-        style = w.WS_TABSTOP
+             number=False, decimals=None, multiline=False, vscroll=False, value="", lookup=None, right=False,
+             password=False):
+        style = w.WS_TABSTOP | (w.ES_PASSWORD if password else 0)
         if multiline:
             style |= w.ES_MULTILINE | w.ES_AUTOVSCROLL | w.ES_WANTRETURN
         else:
@@ -258,6 +259,82 @@ class SearchPopup(FormBase):
         if 0 <= row < len(self.grid_res.rows):
             self.result = tuple(self.grid_res.rows[row])
             self.done = True
+
+    def cancel(self):
+        self.done = True
+
+    def wndproc(self, msg, wp, lp):
+        if msg == w.WM_CLOSE:
+            self.cancel()
+            return 0
+        if msg == w.WM_PAINT:
+            with w.Paint(self.hwnd) as (hdc, ps):
+                self.draw_labels(hdc)
+            return 0
+        return self.forward(msg, wp, lp)
+
+
+class SettingsPopup(FormBase):
+    """화면 지도에 없는 모달 설정 창(툴바 'QR'). 라벨은 VB6처럼 창 없이 그린다.
+
+    저장을 누르면 '저장되었습니다.' 메시지박스(이 창이 주인)가 뜨고, 확인하면 닫힌다.
+    """
+
+    TITLE = "QR 출력 설정"
+    PAPERS = ["A4", "라벨 40x20", "라벨 60x40"]
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.done = False
+
+    def run(self):
+        st = self.app.qr_settings
+        owner = self.app.frame.hwnd
+        fx, fy, fcx, fcy = w.window_rect(owner)
+        cw, ch = 380, 230
+        r = w.RECT(0, 0, cw, ch)
+        style = w.WS_POPUP | w.WS_CAPTION | w.WS_SYSMENU | w.WS_CLIPCHILDREN
+        w.AdjustWindowRectEx(ctypes.byref(r), style, False, w.WS_EX_DLGMODALFRAME)
+        ww, wh = r.right - r.left, r.bottom - r.top
+        core.create(self, "ThunderRT6FormDC", self.TITLE, style, fx + (fcx - ww) // 2, fy + (fcy - wh) // 2, ww, wh,
+                    owner, 0, w.WS_EX_DLGMODALFRAME | w.WS_EX_CONTROLPARENT)
+        self.label(self, 10, 13, "출력 매수")
+        self.copies = self.text(self, 90, 10, 60, key="copies", number=True, value=st["copies"])
+        self.label(self, 10, 43, "용지")
+        self.paper = self.combo(self, 90, 40, 170, key="paper", options=self.PAPERS, default=st["paper"])
+        self.preview = self.check(self, 90, 70, 120, 20, "미리보기", key="preview", checked=st["preview"])
+        self.label(self, 10, 103, "머리글")
+        self.header = self.text(self, 90, 100, 270, key="header", value=st["header"])
+        self.label(self, 10, 133, "관리 암호")
+        self.pw = self.text(self, 90, 130, 120, key="password", password=True)
+        cls = "ThunderRT6CommandButton"
+        self.button(self, 10, 190, 75, 26, "기본값", on_click=self.reset, cls=cls)
+        self.button(self, cw - 170, 190, 75, 26, "저장", on_click=self.save, cls=cls, danger=True)
+        self.button(self, cw - 85, 190, 75, 26, "취소", on_click=self.cancel, cls=cls)
+        self.building = False
+        w.EnableWindow(owner, False)
+        w.ShowWindow(self.hwnd, w.SW_SHOW)
+        w.SetFocus(self.copies.hwnd)
+        try:
+            self.app.loop(lambda: self.done)
+        finally:
+            w.EnableWindow(owner, True)
+            w.SetForegroundWindow(owner)
+            if self.hwnd and w.IsWindow(self.hwnd):
+                w.DestroyWindow(self.hwnd)
+
+    def reset(self):
+        w.SetWindowTextW(self.copies.hwnd, "1")
+        self.paper.select_text("A4")
+        self.preview.set_checked(False)
+        w.SetWindowTextW(self.header.hwnd, "")
+
+    def save(self):
+        self.app.qr_settings = {"copies": self.copies.text(), "paper": self.paper.current(),
+                                "preview": self.preview.checked, "header": self.header.text(),
+                                "password_set": bool(self.pw.text()), "saves": self.app.qr_settings["saves"] + 1}
+        w.MessageBoxW(self.hwnd, "저장되었습니다.", self.TITLE, w.MB_OK | w.MB_ICONINFORMATION)
+        self.done = True
 
     def cancel(self):
         self.done = True
@@ -536,3 +613,16 @@ class Form(FormBase):
             return None
         r = self.forward(msg, wp, lp)
         return r
+
+
+class QrStatusForm(Form):
+    """툴바 'QR현황'이 여는 업무 화면(화면 지도에 없음): 동작 결과로 새 MDI 화면이 열리는 경우를 재현."""
+
+    screen = "qr_status"
+    title = "QR현황"
+    size = (520, 200)
+
+    def build(self):
+        self.label(None, 10, 13, "QR 발행 현황(모의)")
+        self.label(None, 10, 43, "검색어")
+        self.text(None, 90, 40, 200, key="keyword")

@@ -29,6 +29,7 @@ class Options:
     state_file: str = ""
     title_suffix: str = ""
     owner_appwindow: bool = True  # False: 본 창에 WS_EX_APPWINDOW도 없음(목록 규칙 시험용)
+    show: str = "normal"  # normal | noactivate(앞으로 나오지 않음) | minimized(화면을 연 뒤 최소화)
 
 
 class MDIFrame(core.Win):
@@ -72,6 +73,8 @@ class App:
         self.bars = {}
         self.dump_msg = 0
         self._next_pos = 0
+        self.qr_settings = {"copies": "1", "paper": "A4", "preview": False, "header": "", "password_set": False,
+                            "saves": 0}
 
     # ------------------------------------------------------------ 시작
     def run(self):
@@ -113,10 +116,13 @@ class App:
                                                 0, 0, 10, 10, fh, ctypes.c_void_p(3244), core.HINST,
                                                 ctypes.addressof(ccs)))
         self.layout()
-        w.ShowWindow(fh, w.SW_SHOWNORMAL)
+        show = self.options.show
+        w.ShowWindow(fh, w.SW_SHOWNORMAL if show == "normal" else 4)  # 4 = SW_SHOWNOACTIVATE
         w.UpdateWindow(fh)
         if self.options.screen and self.options.screen != "none":
             self.open_screen(self.options.screen)
+        if show == "minimized":  # 사용자가 화면을 열어 둔 채 최소화한 상태
+            w.ShowWindow(fh, 7)  # SW_SHOWMINNOACTIVE: 다른 창의 활성 상태를 건드리지 않음
         self.loop(lambda: False)
         return 0
 
@@ -188,6 +194,19 @@ class App:
             f.query()
         elif label == "지움":
             f.clear()
+        elif label == "QR":  # 화면 지도에 없는 모달 설정 창
+            from .form import SettingsPopup
+
+            SettingsPopup(self).run()
+        elif label == "QR현황":  # 동작 결과로 새 업무 화면(지도에 없음)이 열림
+            from .form import QrStatusForm
+
+            g = next((x for x in self.forms if isinstance(x, QrStatusForm)), None)
+            if g is None:
+                g = QrStatusForm(self)
+                self.forms.append(g)
+                g.open()
+            self.activate_form(g)
         else:
             w.MessageBoxW(self.frame.hwnd, "'%s' 기능은 모의 프로그램에서 지원하지 않습니다." % label, "시험관리시스템",
                           w.MB_OK | w.MB_ICONINFORMATION)
@@ -198,6 +217,7 @@ class App:
         st = f.dump() if f else {"screen": None}
         st["forms"] = [x.screen for x in self.forms]
         st["bars"] = {n: [list(it[1:7]) for it in b.items] for n, b in self.bars.items()}
+        st["qr_settings"] = dict(self.qr_settings)
         st["db"] = self.db.path
         tmp = self.state_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fp:
@@ -225,7 +245,9 @@ class App:
             if msg.wParam == w.VK_ESCAPE:
                 from .form import SearchPopup
 
-                if isinstance(form, SearchPopup):
+                from .form import SettingsPopup
+
+                if isinstance(form, (SearchPopup, SettingsPopup)):
                     form.cancel()
                     return True
                 return False
@@ -271,9 +293,11 @@ def parse_args(argv=None) -> Options:
     p.add_argument("--state-file", default="")
     p.add_argument("--title-suffix", default="")
     p.add_argument("--no-appwindow", action="store_true", help="본 창에 WS_EX_APPWINDOW를 주지 않음(시험용)")
+    p.add_argument("--show", default="normal", choices=["normal", "noactivate", "minimized"],
+                   help="시작 창 상태(시험용): 보통 / 앞으로 나오지 않음 / 화면을 연 뒤 최소화")
     a = p.parse_args(argv)
     return Options(a.screen, a.db, not a.no_grid_copy, a.strict_hittest, a.state_file, a.title_suffix,
-                   not a.no_appwindow)
+                   not a.no_appwindow, a.show)
 
 
 def main(argv=None):

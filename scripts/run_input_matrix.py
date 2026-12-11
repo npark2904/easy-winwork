@@ -33,7 +33,8 @@ def ctl(d, key):
 
 
 def ctx_for(app):
-    return inputs.Ctx(form=app.form(), frame=app.frame)
+    # 매트릭스는 실제 키 입력(sendinput) 방식도 측정하므로 맨 앞으로 가져오기를 허용한다
+    return inputs.Ctx(form=app.form(), frame=app.frame, fg=inputs.ForegroundPolicy(allow=True))
 
 
 # 각 사례: (칸 종류 설명, 화면, 칸 key, 값, 방식들, 확인 함수)

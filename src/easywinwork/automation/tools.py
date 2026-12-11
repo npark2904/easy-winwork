@@ -7,9 +7,9 @@ import traceback
 
 from . import inputs
 from . import win32 as w
-from .driver import DriverError, Session
+from .driver import DriverError, Session, button_label
 from .safety import ActionLog, Approvals, StopSwitch
-from .screenmap import AppMap, Field, UnknownName, norm
+from .screenmap import AppMap, Field, UnknownName, is_danger_text, norm
 
 
 class ToolError(DriverError):
@@ -68,55 +68,156 @@ TOOL_SPECS = [
     ("click", "버튼·도구 모음 클릭. 위험 동작(등록 등)은 사용자 승인 후 받은 approval 토큰이 필요.",
      _obj({"button": S, "approval": S}, ["button"])),
     ("read_grid", "표(그리드) 읽기.", _obj({"grid": S, "max_rows": {"type": "integer"}}, ["grid"])),
-    ("read_dialog", "떠 있는 메시지박스·팝업 읽기.", _obj({})),
-    ("answer_dialog", "메시지박스 버튼 누르기(예: 확인, 예, 아니요).", _obj({"button": S}, ["button"])),
+    ("read_dialog", "떠 있는 메시지박스·팝업 읽기. 팝업의 입력 칸(번호, 종류, 이름, 값)과 위험 버튼 포함.",
+     _obj({})),
+    ("set_dialog_field", "지도에 없는 팝업의 칸에 값 넣기(다시 읽어 검증). field는 read_dialog의 칸 번호 또는 이름. "
+     "dialog는 여러 창이 떠 있을 때 번호나 제목.",
+     _obj({"field": {"type": ["integer", "string"]}, "value": {}, "dialog": {"type": ["integer", "string"]}},
+          ["field", "value"])),
+    ("answer_dialog", "메시지박스·팝업 버튼 누르기(예: 확인, 예, 아니요, 취소). 저장·삭제 같은 위험 버튼은 사용자 승인 "
+     "후 받은 approval 토큰이 필요.",
+     _obj({"button": S, "approval": S, "dialog": {"type": ["integer", "string"]}}, ["button"])),
     ("wait_for", "조건 대기: dialog | no_dialog | field_value.",
      _obj({"what": S, "field": S, "value": {}, "timeout": {"type": "number"}}, ["what"])),
-    ("screenshot", "필요한 영역만 캡처(form 또는 칸 이름).",
-     _obj({"target": S, "margin": {"type": "integer"}, "max_side": {"type": "integer"}})),
+    ("screenshot", "필요한 영역만 캡처(form, dialog 또는 칸 이름).",
+     _obj({"target": S, "margin": {"type": "integer"}, "max_side": {"type": "integer"},
+           "dialog": {"type": ["integer", "string"]}})),
 ]
 TOOL_NAMES = [t[0] for t in TOOL_SPECS]
-# 확인 대화상자에서 누르면 곧바로 위험 동작이 실행되는 버튼(승인 토큰 필요): 지금은 없음.
+# 같은 인자로 다시 불러도 결과가 같은 도구. 호출 도중 사용자가 대상 창을 최소화해 실패하면 한 번 다시 한다.
+# click·lookup·answer_dialog·open_screen은 두 번 실행되면 안 되므로 넣지 않는다.
+RETRY_SAFE = {"get_state", "read_field", "set_field", "set_fields", "select_option", "list_options", "toggle",
+              "set_date", "switch_tab", "read_grid", "read_dialog", "wait_for", "screenshot", "set_dialog_field"}
+# 대화상자 버튼은 글자에 위험 단어(저장·삭제·등록 등, screenmap.DANGER_WORDS)가 있으면 승인 토큰이 필요하다.
 # 등록 확인창의 "예"는 등록 버튼을 승인받아 누른 뒤에만 나타나므로 따로 막지 않는다.
 
 
 class Toolbox:
     def __init__(self, appmap: AppMap, log: ActionLog | None = None, approvals: Approvals | None = None,
-                 stop: StopSwitch | None = None):
+                 stop: StopSwitch | None = None, allow_foreground: bool = False):
         self.map = appmap
         self.s = Session(appmap)
+        self.s.fg.allow = allow_foreground
         self.log = log or ActionLog(None)
         self.approvals = approvals or Approvals()
         self.stop = stop or StopSwitch()
+        self._depth = 0
+        self._tin = 0  # 바깥 호출을 시작할 때의 마지막 사용자 입력 시각
+
+    @property
+    def allow_foreground(self) -> bool:
+        return self.s.fg.allow
+
+    @allow_foreground.setter
+    def allow_foreground(self, v: bool):
+        self.s.fg.allow = bool(v)
 
     # ------------------------------------------------------------ 호출 입구
     def call(self, name: str, args: dict | None = None) -> dict:
+        """도구 호출. 대상 창이 최소화·비활성·가려진 상태여도 사용자 화면을 건드리지 않게 한다.
+
+        - 최소화돼 있으면 호출 동안만 투명하게 펼쳤다가 다시 최소화한다(Session.workable).
+        - 호출 중 대상 프로그램이 맨 앞으로 나오면(메시지박스, 팝업, 포커스 이동) 사용자가 그 사이 입력하지 않은 경우
+          원래 맨 앞 창을 되돌린다. 실제 키 입력을 허용해 썼을 때도 끝나면 되돌린다.
+        """
         args = dict(args or {})
         t0 = time.time()
-        if name not in TOOL_NAMES:
-            res = _err("unsupported", "알 수 없는 도구: %s" % name)
-        elif self.stop.stopped:
-            res = _err("stopped", "비상정지 상태입니다. 사용자가 재개해야 합니다.")
-        else:
-            try:
-                res = getattr(self, "t_" + name)(**args)
-                res = {"ok": True, **res} if "ok" not in res else res
-            except UnknownName as e:
-                res = _err("not_found", str(e), candidates=e.candidates)
-            except DriverError as e:
-                res = _err(e.code, str(e), **e.extra)
-            except inputs.InputError as e:
-                res = _err("invalid_value", str(e))
-            except w.AccessDenied as e:
-                res = _err("access_denied", str(e))
-            except w.TargetHung as e:
-                res = _err("target_hung", "대상 프로그램이 응답하지 않습니다: %s" % e)
-            except TypeError as e:
-                res = _err("bad_args", "인자 오류: %s" % e)
-            except Exception as e:  # noqa: BLE001
-                res = _err("internal", "%s: %s" % (type(e).__name__, e), trace=traceback.format_exc(limit=3))
+        outer = self._depth == 0
+        fg0, tin = (w.fg(), w.last_input_tick()) if outer else (0, 0)
+        if outer:
+            self.s.fg.used = False
+            self._tin = tin
+        self._depth += 1
+        try:
+            iconic0 = bool(self.s.frame and w.IsIconic(self.s.frame))
+            res = self._call_once(name, args)
+            if (res.get("ok") is False and name in RETRY_SAFE and not iconic0 and self.s.frame
+                    and w.IsWindow(self.s.frame) and w.IsIconic(self.s.frame)):
+                res = self._call_once(name, args)  # 호출 도중 최소화됨: 펼친 상태로 다시
+                res["retried"] = "minimized"
+        finally:
+            self._depth -= 1
+            if outer:
+                self._restore_foreground(fg0, tin)
         self.log.write(name, args, res, time.time() - t0)
         return res
+
+    def _restore_foreground(self, fg0: int, tin: int):
+        cur = w.fg()
+        if not fg0 or cur == fg0 or not w.IsWindow(fg0) or not self.s.pid:
+            return
+        if w.pid_of(fg0) == self.s.pid:
+            return  # 사용자가 원래 대상 프로그램을 쓰고 있었음
+        took = self.s.fg.used
+        if not took and (w.pid_of(cur) != self.s.pid or w.last_input_tick() != tin):
+            return  # 다른 프로그램이 나왔거나 사용자가 그 사이 직접 창을 바꿈
+        w.give_foreground(fg0)
+
+    def _call_once(self, name: str, args: dict) -> dict:
+        if name not in TOOL_NAMES:
+            return _err("unsupported", "알 수 없는 도구: %s" % name)
+        if self.stop.stopped:
+            return _err("stopped", "비상정지 상태입니다. 사용자가 재개해야 합니다.")
+        try:
+            with self.s.workable():
+                top = self._depth == 1  # set_fields 안의 set_field 같은 안쪽 호출은 제외
+                snap = self._snapshot() if top else None
+                res = getattr(self, "t_" + name)(**args)
+                res = {"ok": True, **res} if "ok" not in res else res
+                if snap:
+                    self._after_call(snap, res)
+            return res
+        except UnknownName as e:
+            return _err("not_found", str(e), candidates=e.candidates)
+        except DriverError as e:
+            return _err(e.code, str(e), **e.extra)
+        except inputs.ForegroundNeeded as e:
+            return _err("needs_foreground", str(e))
+        except inputs.InputError as e:
+            return _err("invalid_value", str(e))
+        except w.ForegroundLost as e:
+            return _err("foreground_lost", str(e))
+        except w.CaptureError as e:
+            return _err("capture_failed", str(e))
+        except w.AccessDenied as e:
+            return _err("access_denied", str(e))
+        except w.TargetHung as e:
+            return _err("target_hung", "대상 프로그램이 응답하지 않습니다: %s" % e)
+        except TypeError as e:
+            return _err("bad_args", "인자 오류: %s" % e)
+        except Exception as e:  # noqa: BLE001
+            return _err("internal", "%s: %s" % (type(e).__name__, e), trace=traceback.format_exc(limit=3))
+
+    # ------------------------------------------------------------ 호출 전후 비교(새 창, 화면 바뀜)
+    def _snapshot(self):
+        if not self.s.frame or not w.IsWindow(self.s.frame):
+            return None
+        try:
+            return self.s.active_form(), set(self.s.dialogs()), self.s.bound
+        except (DriverError, w.TargetHung):
+            return None
+
+    def _after_call(self, snap, res: dict):
+        """호출 동안 생긴 대화상자를 알리고, 프로그램이 스스로 업무 화면을 바꿨으면 작업 화면을 옮긴다."""
+        act0, dl0, bound0 = snap
+        try:
+            act1 = self.s.active_form()
+            new = [h for h in self.s.dialogs() if h not in dl0]
+        except (DriverError, w.TargetHung):
+            return
+        if new and "dialogs" not in res:
+            res["new_dialogs"] = [self.s.dialog_info(h) for h in new]
+        if act1 == act0 or self.s.bound != bound0 or bound0 not in (0, act0):
+            return  # 바뀌지 않았거나, 도구가 직접 작업 화면을 정함(open_screen), 또는 원래 다른 화면이었음
+        old = w.caption(act0) if act0 and w.IsWindow(act0) else self.s.bound_title
+        now = w.caption(act1) if act1 else ""
+        user = w.last_input_tick() != self._tin and not self.s.fg.used
+        if user:  # 호출 중 사용자가 키보드·마우스를 썼다: 누가 바꿨는지 모르므로 다음 호출에서 멈춘다
+            res["warning"] = "호출 도중 활성 화면이 '%s'(으)로 바뀌었습니다(사용자 조작일 수 있음)." % (now or "없음")
+            return
+        self.s.bind(act1)
+        res["screen_changed"] = {"from": old, "to": now or None,
+                                 "mapped": bool(now and self.map.screen_by_title(now))}
 
     # ------------------------------------------------------------ 도우미
     def field(self, name: str) -> Field:
@@ -126,7 +227,8 @@ class Toolbox:
     def _no_dialog(self):
         ds = self.s.dialogs()
         if ds:
-            raise DriverError("대화상자가 떠 있습니다. 먼저 read_dialog/answer_dialog로 처리하세요.", "dialog_open",
+            raise DriverError("대화상자가 떠 있습니다. 먼저 read_dialog로 보고 set_dialog_field/answer_dialog로 "
+                              "처리하세요.", "dialog_open",
                               dialogs=[self.s.dialog_info(h) for h in ds])
 
     def _prepare(self, f: Field) -> int:
@@ -153,6 +255,32 @@ class Toolbox:
             m = f.input["method"]
             return [m] if isinstance(m, str) else list(m)
         return inputs.DEFAULT[f.kind]
+
+    def _try_methods(self, f: Field, kind: str, h: int, value, ctx, verify, describe) -> tuple[str | None, list, bool]:
+        return self._try(self._methods(f), kind, h, value, ctx, verify, describe)
+
+    @staticmethod
+    def _try(methods, kind: str, h: int, value, ctx, verify, describe) -> tuple[str | None, list, bool]:
+        """입력 방식을 차례로 시도하고 검증한다. (성공한 방식, 실패 메모, 맨 앞 필요로 건너뛴 방식이 있었는지)"""
+        notes, need_fg = [], False
+        for m in methods:
+            try:
+                inputs.METHODS[kind][m](h, value, ctx)
+            except inputs.ForegroundNeeded:
+                need_fg = True
+                notes.append("%s 방식: 화면 맨 앞이 필요해 건너뜀" % m)
+                continue
+            if w.wait(verify, 1.0):
+                return m, notes, need_fg
+            notes.append("%s 방식 검증 실패(읽은 값 %r)" % (m, describe()))
+        return None, notes, need_fg
+
+    @staticmethod
+    def _fail(name: str, what: str, notes, need_fg, value):
+        if need_fg:
+            return _err("needs_foreground", "'%s' %s: 메시지 방식이 통하지 않아 실제 키 입력이 필요합니다. 사용자가 "
+                        "'화면 사용'을 허용해야 합니다." % (name, what), notes=notes, value=value)
+        return _err("verify_failed", "'%s' %s 검증 실패" % (name, what), notes=notes, value=value)
 
     # ------------------------------------------------------------ 도구
     def t_get_state(self, all_tabs: bool = False) -> dict:
@@ -218,12 +346,18 @@ class Toolbox:
     def t_open_screen(self, screen: str) -> dict:
         self.s.ensure()
         sc = self.map.screen(screen)
-        for h in self.s.forms():
-            if w.caption(h) == sc.match.title:
-                mc = self.s.mdi_client()
-                w.send(mc, 0x0222, h, 0)  # WM_MDIACTIVATE
-                self.s.refresh()
-                return {"screen": sc.title, "opened": False}
+        same = [h for h in self.s.forms() if w.caption(h) == sc.match.title]
+        if same:
+            h = self.s.bound if self.s.bound in same else same[0]  # 같은 화면이 여럿이면 작업하던 것
+            if self.s.active_form() != h:
+                w.send(self.s.mdi_client(), 0x0222, h, 0)  # WM_MDIACTIVATE
+                if not w.wait(lambda: self.s.active_form() == h, 2.0):
+                    raise DriverError("화면을 앞으로 가져오지 못했습니다: %s" % sc.title, "open_failed")
+            self.s.bind(h)
+            res = {"screen": sc.title, "opened": False}
+            if len(same) > 1:
+                res["note"] = "같은 화면이 %d개 열려 있습니다. 작업 화면으로 고정한 것에만 입력합니다." % len(same)
+            return res
         self._no_dialog()
         if not sc.open or not sc.open.menu:
             raise DriverError("이 화면을 여는 방법이 지도에 없습니다.", "unsupported")
@@ -231,7 +365,7 @@ class Toolbox:
         ok = w.wait(lambda: w.caption(self.s.active_form()) == sc.match.title, 5.0)
         if not ok:
             raise DriverError("화면이 열리지 않았습니다: %s" % sc.title, "open_failed")
-        self.s.refresh()
+        self.s.bind(self.s.active_form())
         return {"screen": sc.title, "opened": True}
 
     def t_read_field(self, field: str) -> dict:
@@ -257,17 +391,15 @@ class Toolbox:
         value = "" if value is None else str(value)
         h = self._prepare(f)
         ctx = self.s.ctx(self.s.active_form())
-        notes = []
-        for m in self._methods(f):
-            inputs.METHODS[f.kind][m](h, value, ctx)
-            got = w.wait(lambda: (lambda g: g if same_value(f.kind, value, g) else None)(self.read(f, h)), 1.0)
-            if got is not None:
-                res = {"field": f.name, "value": self.read(f, h), "verified": True, "method": m}
-                if f.kind == "lookup":
-                    return self._after_lookup_text(f, value, res)
-                return res
-            notes.append("%s 방식 검증 실패(읽은 값 %r)" % (m, self.read(f, h)))
-        return _err("verify_failed", "'%s' 입력 검증 실패" % f.name, notes=notes, value=self.read(f, h))
+        m, notes, need_fg = self._try_methods(f, f.kind, h, value, ctx,
+                                              lambda: same_value(f.kind, value, self.read(f, h)),
+                                              lambda: self.read(f, h))
+        if m is None:
+            return self._fail(f.name, "입력", notes, need_fg, self.read(f, h))
+        res = {"field": f.name, "value": self.read(f, h), "verified": True, "method": m}
+        if f.kind == "lookup":
+            return self._after_lookup_text(f, value, res)
+        return res
 
     def _code_field(self, f: Field) -> Field | None:
         if f.lookup and f.lookup.code:
@@ -298,11 +430,11 @@ class Toolbox:
         idx = inputs.combo_find(h, option)
         want = w.combo_items(h)[idx]
         ctx = self.s.ctx(self.s.active_form())
-        for m in self._methods(f):
-            inputs.METHODS["combo"][m](h, option, ctx)
-            if w.wait(lambda: inputs.read_combo(h) == want, 1.0):
-                return {"field": f.name, "value": want, "verified": True, "method": m}
-        return _err("verify_failed", "'%s' 선택 검증 실패" % f.name, value=inputs.read_combo(h))
+        m, notes, need_fg = self._try_methods(f, "combo", h, option, ctx, lambda: inputs.read_combo(h) == want,
+                                              lambda: inputs.read_combo(h))
+        if m is None:
+            return self._fail(f.name, "선택", notes, need_fg, inputs.read_combo(h))
+        return {"field": f.name, "value": want, "verified": True, "method": m}
 
     def t_list_options(self, field: str) -> dict:
         f = self.field(field)
@@ -317,11 +449,12 @@ class Toolbox:
             raise DriverError("'%s'은 체크 칸이 아닙니다." % f.name, "unsupported")
         h = self._prepare(f)
         ctx = self.s.ctx(self.s.active_form())
-        for m in self._methods(f):
-            inputs.METHODS["check"][m](h, bool(on), ctx)
-            if w.wait(lambda: inputs.read_check(h, ctx) == bool(on), 1.0):
-                return {"field": f.name, "value": bool(on), "verified": True, "method": m}
-        return _err("verify_failed", "'%s' 체크 검증 실패" % f.name, value=inputs.read_check(h, ctx))
+        m, notes, need_fg = self._try_methods(f, "check", h, bool(on), ctx,
+                                              lambda: inputs.read_check(h, ctx) == bool(on),
+                                              lambda: inputs.read_check(h, ctx))
+        if m is None:
+            return self._fail(f.name, "체크", notes, need_fg, inputs.read_check(h, ctx))
+        return {"field": f.name, "value": bool(on), "verified": True, "method": m}
 
     def t_set_date(self, field: str, date: str) -> dict:
         f = self.field(field)
@@ -330,12 +463,13 @@ class Toolbox:
         d = inputs.parse_date(date)
         h = self._prepare(f)
         ctx = self.s.ctx(self.s.active_form())
-        for m in self._methods(f):
-            inputs.METHODS["date"][m](h, d, ctx)
-            if w.wait(lambda: same_value("date", d.isoformat(), inputs.read_date(h)), 1.0):
-                w.focus(ctx.form)
-                return {"field": f.name, "value": inputs.read_date(h), "verified": True, "method": m}
-        return _err("verify_failed", "'%s' 날짜 검증 실패" % f.name, value=inputs.read_date(h))
+        m, notes, need_fg = self._try_methods(f, "date", h, d, ctx,
+                                              lambda: same_value("date", d.isoformat(), inputs.read_date(h)),
+                                              lambda: inputs.read_date(h))
+        if m is None:
+            return self._fail(f.name, "날짜", notes, need_fg, inputs.read_date(h))
+        w.focus(ctx.form)
+        return {"field": f.name, "value": inputs.read_date(h), "verified": True, "method": m}
 
     def t_set_fields(self, items: list) -> dict:
         results, failed = [], []
@@ -396,10 +530,10 @@ class Toolbox:
             w.post(idx.find(lp.search), w.BM_CLICK)
             time.sleep(0.3)
             grid = idx.find(lp.grid)
-            ctx = inputs.Ctx(form=pop, frame=pop)
+            ctx = inputs.Ctx(form=pop, frame=pop, fg=self.s.fg)
             rows = inputs.read_grid(grid, ctx, "ctrl_c_attach")
             if rows is None:
-                rows = inputs.read_grid(grid, ctx, "ctrl_c_sendinput")
+                rows = inputs.read_grid(grid, ctx, "ctrl_c_sendinput")  # 허용 안 됐으면 ForegroundNeeded
             if rows is None:
                 raise DriverError("검색 결과를 읽지 못했습니다(그리드 복사 차단). screenshot으로 확인하세요.",
                                   "unsupported")
@@ -451,6 +585,7 @@ class Toolbox:
     # ------------------------------------------------------------ 클릭·대화상자
     def t_click(self, button: str, approval: str | None = None) -> dict:
         self.s.ensure()
+        self.s.check_bound()  # 도구 모음 버튼은 활성 화면에 작용하므로, 다른 화면이 활성이면 누르지 않는다
         tb = self.map.toolbar
         f = None
         try:
@@ -491,22 +626,94 @@ class Toolbox:
 
     def t_read_dialog(self) -> dict:
         self.s.ensure()
-        return {"dialogs": [self.s.dialog_info(h) for h in self.s.dialogs()]}
-
-    def t_answer_dialog(self, button: str) -> dict:
         ds = self.s.dialogs()
-        if not ds:
-            raise DriverError("떠 있는 대화상자가 없습니다.", "no_dialog")
-        h = ds[-1]
-        for d in reversed(ds):  # 메시지박스 우선
-            if w.class_name(d) == "#32770":
-                h = d
-                break
-        if not self.s.press_dialog_button(h, button):
-            raise UnknownName(button, self.s.dialog_info(h)["buttons"])
-        w.wait(lambda: not w.IsWindow(h), 3.0)
+        return {"dialogs": [self.s.dialog_info(h, detail=True, no=i + 1) for i, h in enumerate(ds)]}
+
+    def _live_dialog(self, dialog=None) -> int:
+        h = self.s.pick_dialog(dialog)
+        if not w.IsWindowEnabled(h):
+            raise DriverError("'%s' 위에 다른 대화상자가 떠 있습니다. 위의 창부터 처리하세요." % w.caption(h),
+                              "dialog_blocked", dialogs=[self.s.dialog_info(x) for x in self.s.dialogs()])
+        return h
+
+    def t_answer_dialog(self, button: str, approval: str | None = None, dialog=None) -> dict:
+        h = self._live_dialog(dialog)
+        info = self.s.dialog_info(h)
+        hit = [b for b in info["buttons"] if norm(b) == norm(button_label(button))]
+        if not hit:
+            raise UnknownName(button, info["buttons"])
+        label = hit[0]
+        if is_danger_text(label):
+            action = "dialog:%s:%s" % (info["title"], label)
+            if not self.approvals.consume(approval, action, ""):
+                return _err("needs_approval", "'%s' 창의 '%s' 버튼은 위험 동작입니다. 사용자 승인(토큰)이 필요합니다."
+                            % (info["title"], label), action=action)
+        if not self.s.press_dialog_button(h, label):
+            raise UnknownName(button, info["buttons"])
+        w.wait(lambda: not w.IsWindow(h) or not w.IsWindowVisible(h) or not w.IsWindowEnabled(h), 3.0)
         time.sleep(0.15)
-        return {"closed": not w.IsWindow(h), "dialogs": [self.s.dialog_info(x) for x in self.s.dialogs()]}
+        return {"pressed": label, "closed": not (w.IsWindow(h) and w.IsWindowVisible(h)),
+                "dialogs": [self.s.dialog_info(x) for x in self.s.dialogs()]}
+
+    def t_set_dialog_field(self, field, value, dialog=None) -> dict:
+        h = self._live_dialog(dialog)
+        f = self.s.dialog_field(h, field)
+        name = f.label or "칸 %d" % f.no
+        if f.password:
+            raise DriverError("'%s'은 비밀번호 칸이라 다루지 않습니다. 사용자가 직접 입력해야 합니다." % name,
+                              "unsupported")
+        if f.kind == "grid":
+            raise DriverError("표에는 값을 넣을 수 없습니다.", "unsupported")
+        if not w.IsWindowEnabled(f.hwnd):
+            raise DriverError("'%s' 칸이 비활성입니다." % name, "disabled")
+        ctx = inputs.Ctx(form=h, frame=h, fg=self.s.fg)
+        if f.kind in ("check", "radio", "afxcheck"):
+            on = value if isinstance(value, bool) else str(value).strip().lower() in (
+                "1", "true", "y", "yes", "on", "켜기", "예", "체크", "선택", "v")
+            if f.kind == "radio" and not on:
+                raise DriverError("선택 단추는 끌 수 없습니다. 같은 묶음의 다른 단추를 고르세요.", "invalid_value")
+            if f.kind == "afxcheck":
+                kind, methods, value = "check", inputs.DEFAULT["check"], on
+            else:
+                kind, value = "button_check", on
+                methods = ["bm_click"]
+        elif f.kind == "combo":
+            kind, methods = "combo", inputs.DEFAULT["combo"]
+            value = w.combo_items(f.hwnd)[inputs.combo_find(f.hwnd, str(value))]
+        elif f.kind == "date":
+            kind, methods = "date", inputs.DEFAULT["date"]
+            value = inputs.parse_date(value)
+        else:
+            kind, methods = "text", inputs.DEFAULT["text"]
+            value = "" if value is None else str(value)
+        if kind == "button_check":
+            def setter(hh, on, c):
+                if (w.send(hh, w.BM_GETCHECK) == 1) != on:
+                    w.post(hh, w.BM_CLICK)
+                    time.sleep(c.settle)
+            m, notes, need_fg = self._try_setters([("bm_click", setter)], f.hwnd, value, ctx,
+                                                  lambda: f.read(ctx) == value, lambda: f.read(ctx))
+        else:
+            want = value.isoformat() if kind == "date" else value
+            m, notes, need_fg = self._try(methods, kind, f.hwnd, value, ctx,
+                                          lambda: same_value("check" if kind == "check" else kind, want, f.read(ctx)),
+                                          lambda: f.read(ctx))
+        if m is None:
+            return self._fail(name, "입력", notes, need_fg, f.read(ctx))
+        res = {"dialog": w.caption(h), "field": f.no, "value": f.read(ctx), "verified": True, "method": m}
+        if f.label:
+            res["label"] = f.label
+        return res
+
+    @staticmethod
+    def _try_setters(setters, h, value, ctx, verify, describe):
+        notes = []
+        for m, fn in setters:
+            fn(h, value, ctx)
+            if w.wait(verify, 1.0):
+                return m, notes, False
+            notes.append("%s 방식 검증 실패(읽은 값 %r)" % (m, describe()))
+        return None, notes, False
 
     def t_wait_for(self, what: str, field: str | None = None, value=None, timeout: float = 5.0) -> dict:
         timeout = min(float(timeout), 60.0)
@@ -529,21 +736,34 @@ class Toolbox:
         h = self._prepare(f)
         ctx = self.s.ctx(self.s.active_form())
         method = (f.input or {}).get("method")
-        rows = None
+        rows, need_fg = None, False
         for m in ([method] if method else ["ctrl_c_attach", "ctrl_c_sendinput"]):
-            rows = inputs.read_grid(h, ctx, m)
+            try:
+                rows = inputs.read_grid(h, ctx, m)
+            except inputs.ForegroundNeeded:
+                need_fg = True
+                continue
             if rows is not None:
                 break
         if rows is None:
+            if need_fg:
+                raise inputs.ForegroundNeeded("메시지 방식 표 복사가 통하지 않아 실제 키 입력(Ctrl+C)이 필요합니다. "
+                                              "사용자가 '화면 사용'을 허용해야 합니다.")
             raise DriverError("표를 읽지 못했습니다(복사 차단). screenshot으로 확인하세요.", "unsupported")
         return {"grid": f.name, "columns": f.columns or [], "rows": rows[:max_rows], "total": len(rows), "method": m}
 
-    def t_screenshot(self, target: str = "form", margin: int = 8, max_side: int = 800) -> dict:
+    def t_screenshot(self, target: str = "form", margin: int = 8, max_side: int = 800, dialog=None) -> dict:
         self.s.ensure()
+        if target == "dialog" or dialog is not None:  # 대화상자는 그 창만 캡처(가려져 있어도 됨)
+            h = self.s.pick_dialog(dialog)
+            cw2, ch2, part = w.capture(h)
+            png = w.png_bytes(cw2, ch2, part, max_side)
+            return {"png_base64": base64.b64encode(png).decode("ascii"), "w": cw2, "h": ch2, "bytes": len(png),
+                    "dialog": w.caption(h)}
         fw, fh, img = w.capture(self.s.frame)
         fx, fy, _, _ = w.rect(self.s.frame)
         if target in ("form", "", None):
-            h = self.s.active_form() or self.s.frame
+            h = self.s.check_bound() or self.s.frame
         elif target == "window":
             h = self.s.frame
         else:

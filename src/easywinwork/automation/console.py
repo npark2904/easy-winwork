@@ -27,7 +27,8 @@ HELP = """명령 (칸 이름에 공백이 있어도 됩니다)
   검색 <칸> <검색어> [번호]  돋보기 검색 팝업으로 선택
   클릭 <버튼>                위험 버튼(등록 등)은 승인(y/n)을 물어봄
   그리드 <표 이름>
-  대화상자 | 응답 <버튼>
+  대화상자 | 응답 <버튼>      대화상자 읽기(팝업 칸 포함) / 버튼 누르기(저장 등 위험 버튼은 승인)
+  팝업칸 <번호|이름> <값>    지도에 없는 팝업의 칸에 입력
   화면 [칸]                  캡처를 data/screens/에 저장
   기다리기 대화상자|대화상자없음 [초]
   정지 | 재개 | 상태정보 | 도움말 | 끝
@@ -167,6 +168,14 @@ class Console:
                     self.out("떠 있는 대화상자가 없습니다.")
                 for d in ds:
                     self.out("[%s] %s  버튼: %s" % (d["title"], d["text"], " / ".join(d["buttons"])))
+                    for f in d.get("fields", []):
+                        v = "(비밀번호 칸)" if f.get("password") else f.get("value")
+                        self.out("   칸 %d %s%s = %r" % (f["no"], f["kind"], " " + f["label"] if f.get("label") else "", v))
+                    if d.get("note"):
+                        self.out("   ※ " + d["note"])
+            elif cmd == "팝업칸":
+                parts = rest.split(" ", 1)
+                self.tool("set_dialog_field", field=parts[0], value=parts[1] if len(parts) > 1 else "")
             elif cmd == "응답":
                 self.tool("answer_dialog", button=rest)
             elif cmd == "화면":

@@ -11,6 +11,7 @@
 ```
 python -m mockapp [--screen general|il_general|none] [--db 경로] [--no-grid-copy]
                   [--strict-hittest] [--state-file 경로] [--title-suffix 글자]
+                  [--show normal|noactivate|minimized]
 ```
 
 | 옵션 | 기본값 | 설명 |
@@ -20,6 +21,7 @@ python -m mockapp [--screen general|il_general|none] [--db 경로] [--no-grid-co
 | `--no-grid-copy` | (복사 켜짐) | Spread 그리드의 Ctrl+C(TSV 복사)를 끈다. 실제 Fiti에서 복사가 막힌 경우를 재현 |
 | `--strict-hittest` | 꺼짐 | ActiveBar 툴바가 **실제 마우스 커서 위치**로 버튼을 판정. 메시지 클릭(PostMessage)이 실패하는 경우를 재현 |
 | `--state-file` | `%TEMP%\mockapp_state_<pid>.json` | 테스트 전용 내부 상태 덤프 파일 |
+| `--show` | `normal` | 시작 창 상태(시험용). `noactivate`: 맨 앞으로 나오지 않음, `minimized`: 화면을 연 뒤 최소화. 가려짐·비활성·최소화 상태 동작 시험(`tests/test_background.py`)에 씀 |
 
 - 표준 라이브러리(ctypes, sqlite3)만 쓴다 → **32bit Python으로도 실행**된다(`MockApp_실행.bat`에서 선택).
 - DPI 인식을 켜지 않는다(VB6 프로그램과 같은 DPI-unaware).
@@ -64,9 +66,17 @@ MockApp은 화면 값과 별도로 **내부 값(모델)**을 가진다. 등록�
 - "지움": 화면을 처음 상태로
 - "수정"/"삭제": 회색(비활성). 눌러도 동작 없음
 
+### 2.2.1 프로그램 안의 여러 창 (툴바 "QR", "QR현황", 2026-12-11)
+실제 Fiti에서 동작 중에 뜨는 **화면 지도에 없는 창**을 재현한다(내용은 가상).
+- **"QR" → `QR 출력 설정` 모달 팝업**(최상위 `ThunderRT6FormDC`, 주인 = 프레임). 이름표는 VB6처럼 창 없이 그린다(글자로 못 읽음).
+  - 칸(위치 순서): 출력 매수(숫자 TextBox), 용지(콤보: A4 / 라벨 40x20 / 라벨 60x40), 미리보기(AfxWnd40 체크), 머리글(TextBox), 관리 암호(ES_PASSWORD TextBox)
+  - 버튼: 기본값, **저장(위험 단어)**, 취소. 저장하면 이 팝업이 주인인 메시지박스 "저장되었습니다."가 팝업 위에 뜨고(팝업은 비활성), 확인하면 팝업이 닫힌다.
+  - 저장한 값은 덤프 JSON의 `qr_settings`(`copies, paper, preview, header, password_set, saves`)로 확인한다. 암호 글자는 덤프하지 않는다.
+- **"QR현황" → `QR현황` 업무 화면**(MDI 자식, 지도에 없음): 동작 결과로 새 화면이 열려 활성 화면이 바뀌는 경우.
+
 ### 2.3 테스트 전용 훅 (실제 Fiti에는 없음)
 - 등록 메시지 `EasyWinWork.MockApp.DumpState`를 프레임 창에 보내면 활성 폼의 **내부 값 + 화면 값**을 `--state-file`에 JSON으로 쓴다.
-- JSON 항목: `model`(내부 값), `screen_values`(화면 값), `tabs`(활성 탭), `controls`(컨트롤 목록: key, 라벨, 종류, 클래스, ID, 폼 기준 위치, 탭 경로, 검색 연동, danger, 콤보 항목, SSTab 탭 이름, 그리드 열 이름, 숫자 칸 여부), `required`(필수 내부 값), `forms`, `bars`(툴바·메뉴 위치), `db`.
+- JSON 항목: `qr_settings`(QR 출력 설정 팝업에 저장된 값), `model`(내부 값), `screen_values`(화면 값), `tabs`(활성 탭), `controls`(컨트롤 목록: key, 라벨, 종류, 클래스, ID, 폼 기준 위치, 탭 경로, 검색 연동, danger, 콤보 항목, SSTab 탭 이름, 그리드 열 이름, 숫자 칸 여부), `required`(필수 내부 값), `forms`, `bars`(툴바·메뉴 위치), `db`.
 - 워커와 에이전트는 이 훅을 쓰지 않는다. 테스트, 입력 방식 매트릭스 측정, MockApp 화면 지도 생성(`scripts/gen_mock_screenmap.py`)에만 쓴다.
 
 ## 3. 프레임(ThunderRT6MDIForm)
@@ -207,6 +217,7 @@ P1 완료 기준: 검사기로 MockApp 화면 ①을 검사한 통계가 실제 
 | `test_register_rejects_missing_buyer_code` | 이름만 넣고 코드가 없으면 "접수바이어을(를) 입력하세요." |
 | `test_search_popup_selects_buyer` | 돋보기 → 모달 검색창 → 선택 → 코드 채움 |
 | `test_strict_hittest_blocks_message_click` | `--strict-hittest`: 커서가 없으면 툴바 메시지 클릭 무시 |
+| `tests/test_popups.py` | 지도에 없는 팝업 읽기·입력·위험 버튼 승인·겹친 메시지박스, 새 화면 열림, 사용자가 화면을 바꾸거나 닫으면 멈춤 |
 | `test_grid_ctrl_c_needs_real_keyboard` (desktop) | 그리드 Ctrl+C: 메시지로는 Ctrl 상태가 안 전해져 실패, SendInput은 성공 |
 
 ## 8. 알려진 차이 (재현하지 않는 것)

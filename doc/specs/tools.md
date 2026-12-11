@@ -17,6 +17,28 @@
 - 비밀번호 칸(ES_PASSWORD)은 읽지 않는다(`value: "(비밀번호 칸)"`).
 - 모든 호출은 동작 로그(`data/logs/actions-YYYYMMDD.jsonl`)에 남는다(마스킹 옵션).
 
+### 사용자 화면을 건드리지 않기 (2026-12-11)
+작업 중에도 사용자는 PC를 계속 쓸 수 있어야 한다. 대상 창이 **다른 창에 가려져 있거나, 비활성이거나, 최소화돼 있어도** 도구가 동작한다.
+- **기본 입력은 모두 창 메시지 방식**이다(대상 창을 맨 앞으로 가져오지 않음).
+- **최소화돼 있으면** 도구 호출 동안만 창을 *투명·클릭 통과* 상태로 펼쳤다가 끝나면 다시 최소화한다(`win32.restored_hidden`). 최소화 상태에서는 칸 사이 포커스 이동(LostFocus)과 창 캡처(체크 상태 판별)가 안 되기 때문이다. 사용자에게는 보이지 않는다. 그 사이 사용자가 직접 창을 열면 다시 최소화하지 않는다.
+- 호출 **도중** 사용자가 최소화해서 실패하면, 다시 해도 되는 도구(읽기·입력·체크·탭 등)는 펼친 상태로 한 번 다시 한다(`retried: "minimized"`). `click`·`lookup`·`answer_dialog`·`open_screen`은 두 번 실행되면 안 되므로 다시 하지 않는다.
+- 호출 중 **대상 프로그램이 맨 앞으로 나오면**(메시지박스, 검색 팝업, 포커스 이동 등) 사용자가 그 사이 키보드·마우스를 쓰지 않았을 때 원래 맨 앞 창을 되돌린다. Windows는 사용자가 한동안(이 PC는 200초) 입력하지 않으면 아무 프로그램이나 맨 앞으로 나오게 허용하므로 이 처리가 필요하다.
+- **실제 키보드·마우스 입력(SendInput)** 방식은 대상 창을 맨 앞으로 가져와야 하므로 **기본 금지**다. 메시지 방식이 모두 실패해 이 방식만 남으면 `needs_foreground`를 돌려준다. 사용자가 허용하면(워커 특권 메서드 `set_allow_foreground`) 쓰되, 사용자가 입력을 멈출 때까지 기다리고, 입력 도중 맨 앞 창이 바뀌면 즉시 멈추며(`foreground_lost`), 끝나면 원래 맨 앞 창을 되돌린다.
+- 창 캡처는 `PrintWindow`만 쓴다. 실패하면 `capture_failed`. 화면 복사로 대신하지 않는다(가려진 창이면 위에 덮인 다른 창이 찍힘).
+- 표 복사(`ctrl_c_attach`)는 대상 프로그램의 키 상태만 잠깐 바꾼다. 대상이 맨 앞이면 사용자가 입력을 멈출 때까지 기다린다.
+- 최소화 상태에서는 **메인 창이 주인인 팝업·메시지박스도 함께 투명하게** 한다(주인 창을 펼치면 같이 다시 나타나기 때문). 호출 도중 새로 뜨는 팝업은 8ms 주기로 찾아 투명하게 하므로, 처음 뜨는 순간 한 번(10ms 안팎) 보일 수 있다.
+- 남은 제약: 표 읽기가 클립보드를 잠깐 쓴다(나중에 개선, PLAN 위험 표 참고).
+
+### 프로그램 안에서 뜨는 여러 창 (2026-12-11)
+대상 프로그램 **안에서** 생기는 창만 다룬다(다른 프로그램 창은 다루지 않음).
+- **작업 화면 고정**: 처음 도구를 부를 때(또는 `open_screen`) 그때 활성인 업무 화면(MDI 자식 창)을 작업 화면으로 기억한다. 그 뒤 다른 화면이 활성이면 입력·클릭을 하지 않고 `screen_changed`를 돌려준다(사용자가 Fiti 안에서 다른 화면을 눌렀거나, 같은 화면을 두 개 열어 둔 경우 엉뚱한 화면에 입력하지 않기 위해). 원래 화면으로 돌아가거나 지금 화면으로 옮기려면 `open_screen`을 부른다. 같은 화면이 여럿이면 `open_screen`은 작업 화면으로 고정한 것을 고른다.
+- **동작 결과로 새 화면이 열림**: 도구 호출 도중 활성 화면이 바뀌었고 그 사이 사용자 입력이 없었으면 프로그램이 연 것으로 보고 작업 화면을 옮긴다. 결과에 `screen_changed: {from, to, mapped}`를 붙인다. 지도에 없는 화면이면(`mapped:false`) 다음 도구는 `unknown_screen`(+ 열린 지도 화면 목록 `open_screens`)을 돌려준다. 호출 도중 사용자 입력이 있었으면 옮기지 않고 `warning`만 붙인다(다음 호출에서 `screen_changed`로 멈춤).
+- **새 대화상자 알림**: 도구 호출 도중 새로 뜬 메시지박스·팝업은 결과의 `new_dialogs`로 알린다(결과에 이미 `dialogs`가 있는 도구는 제외).
+- **지도에 없는 팝업**: `read_dialog`가 팝업의 입력 칸을 위치 순서(위→아래, 왼→오른쪽)로 번호를 매겨 `fields[]`(`no, kind, label?, value, options?, disabled?, password?`)로 돌려준다. 이름표가 창(Static)이면 같은 줄 왼쪽·바로 위의 것을 `label`로 붙인다. VB6 팝업처럼 이름표가 그림이면 `label`이 없고 `note`로 `screenshot(target='dialog')`를 안내한다. 값은 `set_dialog_field`로 넣고 다시 읽어 검증한다(글자·콤보·날짜·체크·선택 단추).
+- **비밀번호 칸**은 읽지도 넣지도 않는다(`password:true`, 넣으려 하면 `unsupported`).
+- **겹친 창**: 팝업 위에 메시지박스가 뜨면 팝업은 `blocked:true`. 대상을 고르지 않으면 입력을 받는 맨 위 창(메시지박스 우선)을 쓴다. 막힌 창을 직접 고르면 `dialog_blocked`.
+- **위험 버튼**: 대화상자 버튼 글자에 위험 단어(등록·저장·삭제·수정·전송·확정·승인·출력·인쇄 등)가 있으면 `answer_dialog`도 승인 토큰이 필요하다(`action = dialog:<창 제목>:<버튼>`). `read_dialog`가 `danger_buttons`로 미리 알려 준다.
+
 ### 오류 코드
 | code | 뜻 |
 |---|---|
@@ -29,10 +51,16 @@
 | `needs_approval` | danger 동작에 승인 토큰이 없거나 틀림 |
 | `ambiguous` | 검색 결과가 여러 개(후보 목록 포함) |
 | `dialog_open` | 메시지박스/팝업이 떠 있어 먼저 처리해야 함 |
+| `dialog_blocked` | 고른 대화상자 위에 다른 대화상자가 떠 있음(위의 것부터) |
+| `no_dialog` | 떠 있는 대화상자가 없음 |
+| `screen_changed` | 작업 화면이 아닌 다른 화면이 활성이거나 작업 화면이 닫힘(`working, working_open, active`). `open_screen`으로 정한 뒤 계속 |
 | `access_denied` | 권한 차이(대상이 관리자 권한, 워커는 일반 권한) → 관리자 워커 필요 |
 | `no_screen`, `unknown_screen` | 열린 업무 화면이 없음 / 화면 지도에 없는 화면 |
 | `no_result` | 검색 팝업 결과 없음 |
 | `tab_failed`, `lookup_failed`, `open_failed`, `menu_failed` | 탭 전환·검색 팝업·화면 열기·메뉴 조작 실패 |
+| `needs_foreground` | 메시지 방식이 안 통해 실제 키 입력이 필요한데 사용자가 '화면 사용'을 허용하지 않음 |
+| `foreground_lost` | 실제 키 입력 도중 사용자가 다른 창을 골라 멈춤(일부만 입력됐을 수 있으니 다시 읽어 확인) |
+| `capture_failed` | 창 그림을 얻지 못함(체크 상태 판별·스크린샷 불가) |
 | `target_hung`, `stopped`, `unsupported`, `bad_args`, `internal` | 위 설명 참고 / 인자 오류 / 예상 못 한 오류 |
 
 ## 2. 도구 목록
@@ -52,21 +80,22 @@
 | `lookup` | `field, keyword, choose?: int\|str` | `value, code, candidates?` | 돋보기 검색 팝업으로 선택. 결과가 여럿이고 `choose`가 없으면 `ambiguous` + 후보 |
 | `click` | `button, approval?: str` | `clicked` | 버튼/툴바 클릭. danger면 승인 토큰 필요 |
 | `read_grid` | `grid, max_rows?` | `rows[][]` | 그리드 읽기(Ctrl+C → 클립보드, 원래 클립보드 복원). 막히면 `unsupported` + 캡처 권장 |
-| `read_dialog` | — | `dialogs[]` (`title, text, buttons`) | 떠 있는 메시지박스/팝업 |
-| `answer_dialog` | `button` | `closed` | 메시지박스 버튼 누르기("예", "확인" 등) |
+| `read_dialog` | — | `dialogs[]` (`no, title, kind, text, buttons, danger_buttons?, blocked?, fields?, note?`) | 떠 있는 메시지박스/팝업. 팝업은 입력 칸까지 |
+| `set_dialog_field` | `field: 번호\|이름, value, dialog?: 번호\|제목` | `field, label?, value, verified, method` | 지도에 없는 팝업의 칸 입력 후 검증 |
+| `answer_dialog` | `button, approval?, dialog?` | `pressed, closed, dialogs` | 대화상자 버튼 누르기("예", "확인", "취소" 등). 위험 단어 버튼은 승인 토큰 필요 |
 | `wait_for` | `what: dialog\|no_dialog\|field_value, field?, value?, timeout?` | `ok` | 조건이 될 때까지 대기 |
-| `screenshot` | `target?: form\|<칸 이름>, margin?, max_side?` | `png_base64, w, h` | 필요한 영역만 캡처(토큰 절약). 기본 긴 변 800px |
+| `screenshot` | `target?: form\|dialog\|<칸 이름>, margin?, max_side?, dialog?` | `png_base64, w, h` | 필요한 영역만 캡처(토큰 절약). 기본 긴 변 800px. `dialog`는 그 대화상자 창만 |
 
 ### 승인(안전)
 - 승인 토큰은 **에이전트 도구가 아니다**. GUI/콘솔이 사용자 승인 후 워커의 특권 메서드 `issue_approval(action)`으로 받는다.
-- 토큰은 `action`(예: `click:등록`)과 화면에 묶이고, 한 번만 쓸 수 있으며 120초 뒤 만료된다.
+- 토큰은 `action`(예: `click:등록`, `dialog:QR 출력 설정:저장`)과 화면에 묶이고, 한 번만 쓸 수 있으며 120초 뒤 만료된다.
 - 워커 코드가 검사하므로 AI가 토큰을 지어내도 실행되지 않는다.
 
 ## 3. IPC (Named Pipe JSON-RPC)
 
 - 주소: `\\.\pipe\easywinwork-<랜덤>`, `multiprocessing.connection`(authkey 인증). authkey는 사용자만 읽을 수 있는 임시 파일로 전달하고 워커가 읽은 뒤 지운다.
 - 요청: `{"jsonrpc": "2.0", "id": 1, "method": "call_tool", "params": {"name": "set_field", "args": {...}}}`
-- 메서드: `ping`, `status`(연결·권한·비트수), `attach{title_contains?, hwnd?, screenmap?}`(대상이 관리자 권한이면 `warning`), `call_tool{name, args}`, `list_tools`(에이전트용 정의: 이름·설명·입력 스키마), `field_names`(콘솔용), `issue_approval{action}`, `stop`, `resume`, `shutdown`
+- 메서드: `ping`, `status`(연결·권한·비트수), `attach{title_contains?, hwnd?, screenmap?}`(대상이 관리자 권한이면 `warning`), `call_tool{name, args}`, `list_tools`(에이전트용 정의: 이름·설명·입력 스키마), `field_names`(콘솔용), `issue_approval{action}`, `set_allow_foreground{allow}`(실제 키 입력 허용, 기본 금지), `stop`, `resume`, `shutdown`
 - 구현: `automation/worker.py`(서버), `automation/client.py`(`WorkerClient`, `launch_worker(mode)`)
 - 워커 실행기(`launcher.py`): 일반 권한 / 관리자 권한(ShellExecuteEx `runas`) / 32bit Python 선택
 
@@ -88,6 +117,7 @@ AI 없이 도구를 한글 명령으로 직접 부른다.
 | `클릭 <버튼>` | click (danger면 콘솔이 y/n 승인 후 토큰 발급) |
 | `그리드 <이름>` | read_grid |
 | `대화상자` / `응답 <버튼>` | read_dialog / answer_dialog |
+| `팝업칸 <번호|이름> <값>` | set_dialog_field |
 | `화면 [칸]` | screenshot (파일로 저장) |
 | `칸목록` | 화면 지도의 칸 이름 |
 | `도움말`, `끝` | |

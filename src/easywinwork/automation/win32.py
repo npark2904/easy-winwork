@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 import struct
+import threading
 import time
 import zlib
 from contextlib import contextmanager
@@ -39,6 +40,9 @@ MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x1, 0x2, 0x4000
 MF_BYPOSITION, MF_SEPARATOR = 0x400, 0x800
 SMTO_ABORTIFHUNG, SMTO_BLOCK = 0x0002, 0x0001
 GWL_STYLE, GWL_EXSTYLE = -16, -20
+WS_EX_LAYERED, WS_EX_TRANSPARENT, LWA_ALPHA = 0x00080000, 0x00000020, 0x2
+SW_SHOWNOACTIVATE, SW_SHOWMINNOACTIVE = 4, 7
+RDW_INVALIDATE, RDW_ERASE, RDW_FRAME, RDW_ALLCHILDREN = 0x1, 0x4, 0x400, 0x80
 WS_DISABLED, WS_VISIBLE, ES_PASSWORD, ES_MULTILINE = 0x08000000, 0x10000000, 0x20, 0x4
 GA_PARENT, GA_ROOT, GA_ROOTOWNER = 1, 2, 3
 GW_OWNER = 4
@@ -78,6 +82,15 @@ class INPUT(ctypes.Structure):
     _fields_ = [("type", wt.DWORD), ("u", _INPUTUNION)]
 
 
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+
+
+class WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [("length", wt.UINT), ("flags", wt.UINT), ("showCmd", wt.UINT), ("ptMinPosition", POINT),
+                ("ptMaxPosition", POINT), ("rcNormalPosition", RECT)]
+
+
 def _f(dll, name, res, *args):
     fn = getattr(dll, name)
     fn.restype = res
@@ -106,6 +119,16 @@ GetWindow = _f(user32, "GetWindow", HWND, HWND, wt.UINT)
 GetDlgCtrlID = _f(user32, "GetDlgCtrlID", ctypes.c_int, HWND)
 GetWindowThreadProcessId = _f(user32, "GetWindowThreadProcessId", wt.DWORD, HWND, ctypes.POINTER(wt.DWORD))
 GetWindowLongW = _f(user32, "GetWindowLongW", wt.LONG, HWND, ctypes.c_int)
+SetWindowLongW = _f(user32, "SetWindowLongW", wt.LONG, HWND, ctypes.c_int, wt.LONG)
+SetLayeredWindowAttributes = _f(user32, "SetLayeredWindowAttributes", wt.BOOL, HWND, wt.DWORD, ctypes.c_ubyte,
+                                wt.DWORD)
+GetLayeredWindowAttributes = _f(user32, "GetLayeredWindowAttributes", wt.BOOL, HWND, ctypes.POINTER(wt.DWORD),
+                                ctypes.POINTER(ctypes.c_ubyte), ctypes.POINTER(wt.DWORD))
+GetWindowPlacement = _f(user32, "GetWindowPlacement", wt.BOOL, HWND, ctypes.POINTER(WINDOWPLACEMENT))
+SetWindowPlacement = _f(user32, "SetWindowPlacement", wt.BOOL, HWND, ctypes.POINTER(WINDOWPLACEMENT))
+RedrawWindow = _f(user32, "RedrawWindow", wt.BOOL, HWND, ctypes.c_void_p, ctypes.c_void_p, wt.UINT)
+GetLastInputInfo = _f(user32, "GetLastInputInfo", wt.BOOL, ctypes.POINTER(LASTINPUTINFO))
+GetTickCount = _f(kernel32, "GetTickCount", wt.DWORD)
 SendMessageTimeoutW = _f(user32, "SendMessageTimeoutW", LRESULT, HWND, wt.UINT, WPARAM, LPARAM, wt.UINT, wt.UINT,
                          ctypes.POINTER(ULONG_PTR))
 PostMessageW = _f(user32, "PostMessageW", wt.BOOL, HWND, wt.UINT, WPARAM, LPARAM)
@@ -175,6 +198,14 @@ class TargetHung(RuntimeError):
 
 class AccessDenied(RuntimeError):
     """권한 차이로 메시지가 막힘(UIPI: 대상이 관리자 권한이고 워커는 일반 권한)."""
+
+
+class CaptureError(RuntimeError):
+    """창 그림을 얻지 못함(최소화, 캡처 차단 등). 화면 복사로 대신하지 않는다(위에 덮인 다른 창이 찍히므로)."""
+
+
+class ForegroundLost(RuntimeError):
+    """실제 키 입력(SendInput) 도중 맨 앞 창이 바뀜(사용자가 다른 창을 고름). 남은 입력은 보내지 않는다."""
 
 
 def send(h, msg, wp=0, lp=0, timeout_ms=2000, flags=SMTO_ABORTIFHUNG) -> int:
@@ -402,8 +433,208 @@ def force_foreground(h) -> bool:
     return hv(GetForegroundWindow()) == root
 
 
+def fg() -> int:
+    return hv(GetForegroundWindow())
+
+
+def root_of(h) -> int:
+    return hv(GetAncestor(h, GA_ROOT)) or hv(h)
+
+
+def give_foreground(h) -> bool:
+    """사용자가 쓰던 창을 다시 맨 앞으로(키 입력 없이). 지금 맨 앞 창의 스레드에 잠깐 연결해 권한을 얻는다."""
+    h = hv(h)
+    if not h or not IsWindow(h):
+        return False
+    if fg() == h:
+        return True
+    SetForegroundWindow(h)
+    if fg() == h:
+        return True
+    cur = fg()
+    me, tid = GetCurrentThreadId(), thread_of(cur) if cur else 0
+    ok = tid and tid != me and AttachThreadInput(me, tid, True)
+    try:
+        SetForegroundWindow(h)
+        BringWindowToTop(h)
+    finally:
+        if ok:
+            AttachThreadInput(me, tid, False)
+    return fg() == h
+
+
+# ---------------------------------------------------------------- 사용자 입력 감지
+def last_input_tick() -> int:
+    """마지막 키보드·마우스 입력 시각(GetTickCount 기준 ms)."""
+    li = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    GetLastInputInfo(ctypes.byref(li))
+    return li.dwTime
+
+
+def idle_ms() -> int:
+    return (GetTickCount() - last_input_tick()) & 0xFFFFFFFF
+
+
+def wait_user_idle(idle=0.5, timeout=5.0) -> bool:
+    """사용자가 idle초 동안 입력하지 않을 때까지 기다린다. timeout 안에 조용해지지 않으면 False."""
+    return bool(wait(lambda: idle_ms() >= idle * 1000, timeout, 0.05))
+
+
+# ---------------------------------------------------------------- 최소화된 창 잠깐 펼치기
+GHOST_ALPHA = 1  # 투명도(0~255). 0이면 DWM이 그리지 않을 수 있어 1을 쓴다
+
+
+def exstyle(h) -> int:
+    return GetWindowLongW(h, GWL_EXSTYLE) & 0xFFFFFFFF
+
+
+def _set_exstyle(h, v):
+    SetWindowLongW(h, GWL_EXSTYLE, ctypes.c_long(v & 0xFFFFFFFF).value)
+
+
+def is_ghost(h) -> bool:
+    """restored_hidden이 끝나지 못하고 남긴 '투명·클릭 통과' 상태인지."""
+    ex = exstyle(h)
+    if (ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) != (WS_EX_LAYERED | WS_EX_TRANSPARENT):
+        return False
+    a, flags = ctypes.c_ubyte(255), wt.DWORD(0)
+    if not GetLayeredWindowAttributes(h, None, ctypes.byref(a), ctypes.byref(flags)):
+        return False
+    return bool(flags.value & LWA_ALPHA) and a.value == GHOST_ALPHA
+
+
+def unghost(h):
+    """투명·클릭 통과 상태를 풀고 다시 그린다(워커가 중간에 죽었을 때 복구용)."""
+    _set_exstyle(h, exstyle(h) & ~(WS_EX_LAYERED | WS_EX_TRANSPARENT))
+    RedrawWindow(h, None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN)
+
+
+def owned_by(x, h, depth=8) -> bool:
+    """x의 주인(owner) 사슬에 h가 있는지(대화상자 → 메인 창)."""
+    o = owner(x)
+    for _ in range(depth):
+        if not o:
+            return False
+        if o == h:
+            return True
+        o = owner(o)
+    return False
+
+
+class _PopupGhosts:
+    """h가 주인인 팝업(메시지박스, 모달 폼)도 투명하게: 주인 창이 펼쳐지면 같이 다시 나타나기 때문.
+
+    펼치기 전에 숨어 있는 것을 먼저 투명하게 하고, 호출 도중 새로 뜨는 것은 짧은 주기로 찾아 투명하게 한다.
+    """
+
+    def __init__(self, h):
+        self.h = h
+        self.pid = pid_of(h)
+        self.saved: dict[int, int] = {}
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._t: threading.Thread | None = None
+
+    def sweep(self, visible_only=False):
+        for x in top_windows(self.pid, visible_only=visible_only):
+            if x == self.h or x in self.saved or not owned_by(x, self.h):
+                continue
+            ex = exstyle(x)
+            if ex & WS_EX_LAYERED:
+                continue  # 원래 레이어드 창이면 건드리지 않는다
+            with self._lock:
+                self.saved[x] = ex
+            _set_exstyle(x, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT)
+            SetLayeredWindowAttributes(x, 0, GHOST_ALPHA, LWA_ALPHA)
+
+    def start(self):
+        self.sweep(visible_only=False)
+
+        def run():
+            while not self._stop.wait(0.008):
+                try:
+                    self.sweep(visible_only=True)
+                except Exception:  # noqa: BLE001 - 창이 사라지는 중 등
+                    pass
+
+        self._t = threading.Thread(target=run, daemon=True)
+        self._t.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._t:
+            self._t.join(1.0)
+
+    def restore(self, redraw=False):
+        with self._lock:
+            items = list(self.saved.items())
+            self.saved.clear()
+        for x, ex in items:
+            if IsWindow(x):
+                _set_exstyle(x, ex)
+                if redraw:
+                    RedrawWindow(x, None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN)
+
+
+@contextmanager
+def restored_hidden(h):
+    """최소화된 창을 '투명·클릭 통과' 상태로 잠깐 복원한다(활성화하지 않음).
+
+    최소화된 창에서는 칸 사이 포커스 이동(LostFocus)과 창 그림 캡처가 되지 않는다. 복원해 두면 가려진 창과
+    똑같이 다룰 수 있다. 사용자에게는 보이지 않고 클릭도 뒤 창으로 지나간다. 끝나면 원래 배치(최소화)와 스타일로
+    돌린다. 그 사이 사용자가 직접 창을 열었으면(입력이 있었고 그 창이 맨 앞) 다시 최소화하지 않는다.
+    최소화 상태가 아니면 아무것도 하지 않는다. 결과: 펼쳤으면 True.
+    """
+    h = hv(h)
+    if not h or not IsWindow(h) or not IsIconic(h):
+        yield False
+        return
+    pl = WINDOWPLACEMENT()
+    pl.length = ctypes.sizeof(WINDOWPLACEMENT)
+    GetWindowPlacement(h, ctypes.byref(pl))
+    ex = exstyle(h)
+    t_in = last_input_tick()
+    popups = _PopupGhosts(h)
+    _set_exstyle(h, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT)
+    SetLayeredWindowAttributes(h, 0, GHOST_ALPHA, LWA_ALPHA)
+    try:
+        popups.start()
+        ShowWindow(h, SW_SHOWNOACTIVATE)
+        wait(lambda: not IsIconic(h), 1.0, 0.02)
+        time.sleep(0.12)  # 대상이 크기 변경을 처리하고 다시 그릴 시간
+        yield True
+    finally:
+        popups.stop()
+        user_opened = last_input_tick() != t_in and root_of(fg()) in (h, *popups.saved)
+        if IsWindow(h):
+            if not user_opened and not IsIconic(h):
+                pl.showCmd = SW_SHOWMINNOACTIVE
+                SetWindowPlacement(h, ctypes.byref(pl))  # 주인 창이 최소화되면 팝업도 같이 숨는다
+            _set_exstyle(h, ex)
+            if user_opened:
+                RedrawWindow(h, None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN)
+        popups.restore(redraw=user_opened)
+
+
 # ---------------------------------------------------------------- SendInput (실제 키보드/마우스)
+_guard = threading.local()
+
+
+@contextmanager
+def fg_guard(h):
+    """이 안에서 보내는 실제 입력은 h의 최상위 창이 맨 앞일 때만 보낸다(아니면 ForegroundLost)."""
+    old = getattr(_guard, "root", 0)
+    _guard.root = root_of(h)
+    try:
+        yield
+    finally:
+        _guard.root = old
+
+
 def _send_inputs(items):
+    root = getattr(_guard, "root", 0)
+    if root and root_of(fg()) != root:
+        raise ForegroundLost("맨 앞 창이 바뀌어 실제 키 입력을 멈췄습니다(사용자가 다른 창을 선택함).")
     arr = (INPUT * len(items))(*items)
     n = SendInput(len(items), arr, ctypes.sizeof(INPUT))
     return n == len(items)
@@ -533,8 +764,16 @@ class BITMAPINFOHEADER(ctypes.Structure):
 
 
 def capture(h) -> tuple[int, int, bytes]:
-    """창 전체를 BGRA 바이트로(PrintWindow, 실패하면 화면 복사)."""
-    left, top, w, hgt = rect(h)
+    """창 전체를 BGRA 바이트로(PrintWindow). 가려진 창도 찍힌다.
+
+    실패하면 CaptureError. 화면 복사(BitBlt)로 대신하지 않는다: 창이 가려져 있으면 위에 덮인 다른 창이 찍혀
+    엉뚱한 화면을 대상으로 착각하게 된다. 최소화된 창은 restored_hidden 안에서 찍는다.
+    """
+    if IsIconic(root_of(h)):
+        raise CaptureError("창이 최소화되어 있어 캡처할 수 없습니다.")
+    _, _, w, hgt = rect(h)
+    if w <= 0 or hgt <= 0:
+        raise CaptureError("창 크기가 0이라 캡처할 수 없습니다.")
     sdc = GetDC(None)
     mdc = CreateCompatibleDC(sdc)
     bmp = CreateCompatibleBitmap(sdc, w, hgt)
@@ -546,9 +785,7 @@ def capture(h) -> tuple[int, int, bytes]:
         GetDIBits(mdc, bmp, 0, hgt, buf, ctypes.byref(bmi), 0)
         data = bytes(buf)
         if not ok or data.count(0) == len(data):
-            BitBlt(mdc, 0, 0, w, hgt, sdc, left, top, 0x00CC0020 | 0x40000000)
-            GetDIBits(mdc, bmp, 0, hgt, buf, ctypes.byref(bmi), 0)
-            data = bytes(buf)
+            raise CaptureError("창 그림을 얻지 못했습니다(PrintWindow 실패).")
         return w, hgt, data
     finally:
         SelectObject(mdc, old)
