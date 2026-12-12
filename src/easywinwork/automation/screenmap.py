@@ -61,6 +61,7 @@ class Field(BaseModel):
     columns: list[str] | None = None
     test_key: str | None = None
     temp: bool = False  # 사용자가 화면에서 지정한 임시 칸(이 세션에서만 유효, 파일에 저장하지 않음)
+    learned: bool = False  # 사용자가 "다음에도 쓰게 저장"한 칸(screenmaps/<앱>/learned/에 보관, 지도 파일은 건드리지 않음)
 
 
 class TabParent(BaseModel):
@@ -152,6 +153,7 @@ class ToolButton(BaseModel):
     danger: bool = False
     enabled: bool = True
     temp: bool = False  # 사용자가 붙인 임시 이름(세션 한정)
+    learned: bool = False  # 저장된 이름(learned/_app.yaml)
 
 
 class Toolbar(BaseModel):
@@ -193,6 +195,7 @@ class AppMap(BaseModel):
     dialog_title: str | None = None
     screens: list[str] = []
     loaded: dict[str, Screen] = {}
+    base_dir: str | None = None  # 이 지도를 읽어 온 폴더(학습 결과를 쓸 곳)
 
     def screen(self, name_or_title: str) -> Screen:
         for s in self.loaded.values():
@@ -240,10 +243,47 @@ def is_danger_text(text: str) -> bool:
 def load_app(app: str | Path) -> AppMap:
     d = Path(app) if (Path(app) / "app.yaml").is_file() else MAPS_DIR / str(app)
     am = AppMap.model_validate(yaml.safe_load((d / "app.yaml").read_text(encoding="utf-8")))
+    am.base_dir = str(d)
     for s in am.screens:
         sc = Screen.model_validate(yaml.safe_load((d / f"{s}.yaml").read_text(encoding="utf-8")))
         am.loaded[sc.screen] = sc
+    _merge_learned(am, d)
     return am
+
+
+LEARNED_DIR = "learned"
+
+
+def _merge_learned(am: AppMap, d: Path) -> None:
+    """screenmaps/<앱>/learned/에 저장된 사용자 학습 결과(칸·도구 모음 이름)를 지도에 더한다. 지도에 있는 이름과 겹치면 무시."""
+    ld = d / LEARNED_DIR
+    if not ld.is_dir():
+        return
+    for sc in am.loaded.values():
+        f = ld / f"{sc.screen}.yaml"
+        if not f.is_file():
+            continue
+        try:
+            raw = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+            taken = {norm(n) for x in sc.fields for n in [x.name, *x.aliases]}
+            for item in raw.get("fields") or []:
+                fld = Field.model_validate({**item, "learned": True, "temp": False})
+                if norm(fld.name) in taken:
+                    continue
+                sc.fields.append(fld)
+                taken.add(norm(fld.name))
+            sc._reindex()
+        except Exception:  # noqa: BLE001 - 깨진 학습 파일 때문에 지도 전체가 안 열리면 안 된다
+            continue
+    fa = ld / "_app.yaml"
+    if fa.is_file() and am.toolbar:
+        try:
+            raw = yaml.safe_load(fa.read_text(encoding="utf-8")) or {}
+            for name, b in (raw.get("toolbar") or {}).items():
+                if name not in am.toolbar.buttons:
+                    am.toolbar.buttons[name] = ToolButton.model_validate({**b, "learned": True, "temp": False})
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class _NoAliasDumper(yaml.SafeDumper):

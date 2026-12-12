@@ -120,6 +120,13 @@ fields:
 - `danger: true` 칸(버튼·툴바·메뉴)은 워커가 **승인 토큰** 없이는 실행하지 않는다(프롬프트가 아니라 코드에서 검사).
 - 기본 danger: 등록·수정·삭제·저장·복사등록·지움·전송·확정·종료 글자가 들어간 버튼과 툴바.
 
+## 4-1. 학습한 이름(`learned/`, 2026-12-12)
+사용자가 대화 중 "다음에도 쓰게 저장"을 켜고 칸을 지정하거나 화면 지도 편집기에서 이름을 붙이면, 원래 지도 파일은 **건드리지 않고** `screenmaps/<앱>/learned/<화면>.yaml`(도구 모음 버튼은 `learned/_app.yaml`)에 따로 쌓는다.
+- 불러올 때 원래 지도 뒤에 합친다. **원래 지도의 이름이 우선**이고, 겹치는 학습 이름·깨진 파일은 무시한다.
+- 비밀번호 칸은 저장하지 않는다. 버튼은 위험 표시를 사용자가 정한다(기본은 이름 글자로 판정한 값). 위험 버튼은 학습한 뒤에도 승인 토큰이 필요하다.
+- `learned/`는 사람 PC마다 다르므로 `.gitignore` 대상이다(공유하려면 사용자가 골라 원래 지도에 옮긴다).
+- 코드: `knowledge/learned.py`(저장·삭제·목록), 워커 RPC `persist_temp`/`forget_learned`/`list_learned`(AI 도구 아님).
+
 ## 5. MockApp 지도 만들기
 ```
 uv run python scripts/gen_mock_screenmap.py      # MockApp을 띄워 컨트롤 목록을 읽고 screenmaps/mockapp/*.yaml 생성

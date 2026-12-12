@@ -50,7 +50,7 @@ ApplicationWindow {
     RowLayout {
         anchors.fill: parent
         spacing: 0
-        Sidebar { Layout.preferredWidth: 230; Layout.fillHeight: true; onOpenSettings: settings.open() }
+        Sidebar { Layout.preferredWidth: 230; Layout.fillHeight: true; onOpenSettings: settings.open(); onOpenRules: rulesDlg.open(); onOpenMapEditor: learn.openEditor() }
         Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border }
 
         ColumnLayout {
@@ -110,6 +110,8 @@ ApplicationWindow {
     }
 
     SettingsDialog { id: settings }
+    RulesDialog { id: rulesDlg; objectName: "rulesDlg" }
+    MapEditorDialog { id: mapEditor; objectName: "mapEditor" }
     PreviewPopup { id: preview }
 
     Dialog {

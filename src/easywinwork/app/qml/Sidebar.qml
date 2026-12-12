@@ -6,6 +6,8 @@ Rectangle {
     id: root
     color: Theme.side
     signal openSettings()
+    signal openRules()
+    signal openMapEditor()
     ColumnLayout {
         anchors.fill: parent; anchors.margins: 12; spacing: 10
         AppButton { Layout.fillWidth: true; text: "＋ 새 대화"; primary: true; onClicked: controller.newChat() }
@@ -38,6 +40,8 @@ Rectangle {
                    text: controller.settingsMap.history_enabled ? "저장된 대화가 없습니다." : "대화 기록 저장이 꺼져 있습니다."
                    color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
         }
+        AppButton { Layout.fillWidth: true; text: "🗺 화면 지도 편집"; plain: true; enabled: controller.targetTitle !== ""; onClicked: root.openMapEditor() }
+        AppButton { Layout.fillWidth: true; text: "📖 규칙 사전"; plain: true; onClicked: root.openRules() }
         AppButton { Layout.fillWidth: true; text: "⚙ 설정"; plain: true; onClicked: root.openSettings() }
     }
 }

@@ -26,6 +26,8 @@ from ..agent.history import HistoryRecorder, HistoryStore
 from ..agent.session import AgentSession, find_app_for_window
 from ..agent.settings import Settings
 from ..agent.types import Event
+from ..knowledge.rules import RuleStore
+from .learn import LearnController
 from .models import BlockModel, CHAT_ROLES, DictModel, ImageStore
 
 TOOL_LABEL = {
@@ -121,7 +123,8 @@ class ChatController(QObject):
     quitRequested = Signal()
 
     def __init__(self, settings: Settings | None = None, store: HistoryStore | None = None,
-                 images: ImageStore | None = None, core: AsyncCore | None = None, settings_path: Path | None = None):
+                 images: ImageStore | None = None, core: AsyncCore | None = None, settings_path: Path | None = None,
+                 rules_path: Path | None = None):
         super().__init__()
         self.settings = settings or Settings.load()
         self._settings_path = settings_path
@@ -133,6 +136,9 @@ class ChatController(QObject):
         self.io = GuiIO(self._emit)
         self.session = AgentSession(self.io, self.settings)
         self.core = core or AsyncCore()
+        self.learn = LearnController(self, RuleStore(rules_path) if rules_path else RuleStore())
+        self.learn.toast.connect(self.toast)
+        self.session.rules = self.learn.store
         self._store = store
         self._recorder = HistoryRecorder(None, None, enabled=False)
         self._conv_id: str | None = None
@@ -328,7 +334,7 @@ class ChatController(QObject):
     # --- 도구 호출(진행 줄 + 실행 기록)
     def _on_tool_start(self, d: dict) -> None:
         name = d.get("name", "")
-        if name in ("ask_user", "propose_plan", "pick_target"):  # 카드가 따로 나오므로 진행 줄에는 안 넣음
+        if name in ("ask_user", "propose_plan", "pick_target", "save_rule"):  # 카드가 따로 나오므로 진행 줄에는 안 넣음
             return
         self._request_focus(d.get("focus"))
         step = {"label": _label(name), "name": name, "done": False, "ok": True, "elapsed": 0.0}
@@ -381,7 +387,7 @@ class ChatController(QObject):
         name = d.get("name", "")
         tok = self._focus_token
         QTimer.singleShot(700, lambda: self._hide_focus() if tok == self._focus_token else None)
-        if name in ("ask_user", "propose_plan", "pick_target"):
+        if name in ("ask_user", "propose_plan", "pick_target", "save_rule"):
             return
         if self._progress_row is not None:
             steps = [dict(s) for s in self.chat.items[self._progress_row]["steps"]]
@@ -428,6 +434,7 @@ class ChatController(QObject):
         if self._title == "새 대화":
             self._title = (text or ready[0].att.name)[:30]
             self.titleChanged.emit()
+        self.session.conversation_name = self._title  # 규칙 사전 출처에 남길 대화 이름
         req, imgs = A.build_request(text or "(첨부 파일을 확인해 주세요)", ready)
         self._set("_busy", True, self.busyChanged)
         self._set("_status", "", self.statusChanged)

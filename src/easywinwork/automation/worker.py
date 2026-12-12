@@ -102,10 +102,10 @@ class Worker:
         if not self.lock.acquire(timeout=2.0):
             raise RuntimeError("워커가 다른 작업 중입니다. 잠시 뒤 다시 시도하세요.")
 
-    def m_pick_candidates(self, query=None, kind="any", with_image=False, max_side=900):
+    def m_pick_candidates(self, query=None, kind="any", with_image=False, max_side=900, limit=None):
         self._busy_lock()
         try:
-            return self.picker.candidates(query, kind, bool(with_image), int(max_side))
+            return self.picker.candidates(query, kind, bool(with_image), int(max_side), limit)
         finally:
             self.lock.release()
 
@@ -122,6 +122,57 @@ class Worker:
             return self.picker.register_temp(id, name, kind)
         finally:
             self.lock.release()
+
+    # ---- 화면 지도 학습(S6): 지정한 이름 저장·삭제·목록. GUI/실행층만 부른다(AI 도구 아님)
+    def m_persist_temp(self, name, target="field", danger=None):
+        """임시로 지정한 칸(또는 도구 모음 이름)을 learned 파일에 저장한다. 위험 표시(danger)도 바꿀 수 있다."""
+        from ..knowledge import learned as L
+
+        self._busy_lock()
+        try:
+            if target == "toolbar":
+                p = L.persist_toolbar(self.tools.map, name, danger)
+            else:
+                _, sc = self.tools.s.current()
+                p = L.persist_field(self.tools.map, sc, name, danger)
+            return {"ok": True, "name": name, "path": str(p)}
+        except L.LearnError as e:
+            return {"ok": False, "error": e.code, "message": str(e)}
+        finally:
+            self.lock.release()
+
+    def m_forget_learned(self, name, target="field"):
+        from ..knowledge import learned as L
+
+        self._busy_lock()
+        try:
+            if target == "toolbar":
+                tbar = self.tools.map.toolbar
+                b = tbar.buttons.get(name) if tbar else None
+                if b is None or not (b.learned or b.temp):
+                    return {"ok": False, "error": "not_learned", "message": "원래 있던 도구 모음 이름이라 지울 수 없습니다."}
+                del tbar.buttons[name]
+                ap = Path(self.tools.map.base_dir or "") / "learned" / "_app.yaml"
+                if ap.is_file():
+                    import yaml
+                    from .screenmap import dump_yaml
+
+                    doc = yaml.safe_load(ap.read_text(encoding="utf-8")) or {}
+                    (doc.get("toolbar") or {}).pop(name, None)
+                    ap.write_text(dump_yaml(doc), encoding="utf-8")
+                return {"ok": True, "name": name}
+            _, sc = self.tools.s.current()
+            L.forget_field(self.tools.map, sc, name)
+            return {"ok": True, "name": name}
+        except L.LearnError as e:
+            return {"ok": False, "error": e.code, "message": str(e)}
+        finally:
+            self.lock.release()
+
+    def m_list_learned(self):
+        from ..knowledge import learned as L
+
+        return {"items": L.list_learned(self.tools.map)}
 
     def m_clear_temp(self):
         self._busy_lock()

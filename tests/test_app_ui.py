@@ -53,3 +53,11 @@ def test_focus_marker_real_window_is_click_through_and_not_self_occluding():
 @pytest.mark.mockapp
 def test_live_overlay_highlight_click_does_not_leak():
     run("overlay", 240)
+
+
+def test_rules_dialog_add_edit_delete_search():
+    run("rules_ui")
+
+
+def test_map_editor_saves_learned_name_with_real_worker():
+    run("map_editor", 240)

@@ -111,6 +111,7 @@ class ClaudeCliRunner:
     async def send(self, text: str, images: list[tuple[str, str]] | None = None) -> Usage:
         """사용자 요청 하나를 처리한다. images는 (mime, base64) 목록(첨부 이미지)."""
         assert self.client, "start()를 먼저 부르세요"
+        text = self.execu.augment_request(text)  # 규칙 사전 중 관련 항목만 요청 뒤에 붙인다
         if images:
             content = [{"type": "text", "text": text}] + [
                 {"type": "image", "source": {"type": "base64", "media_type": m, "data": d}} for m, d in images]

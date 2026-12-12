@@ -26,7 +26,7 @@ PREAPPROVAL_TTL = 600.0
 READ_ONLY = {"get_state", "read_field", "list_options", "read_grid", "read_dialog", "wait_for", "screenshot",
              "switch_tab", "win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window"}
 SCREENSHOT_TOOLS = {"screenshot", "win_screenshot"}
-INTERACTIVE = {"ask_user", "propose_plan", "pick_target"}
+INTERACTIVE = {"ask_user", "propose_plan", "pick_target", "save_rule", "find_rules"}
 # 프로그램(대상)을 고르는 인자 이름. 워커 도구의 `target`(screenshot의 캡처 영역)과 겹치지 않게 다른 이름을 쓴다.
 PROGRAM = "program"
 
@@ -89,6 +89,24 @@ INTERACTIVE_SPECS = [
 ]
 
 
+RULE_SPECS = [
+    ToolSpec("find_rules",
+             "규칙 사전(사용자가 가르쳐 준 동의어·값 변환·예외 메모)에서 검색한다. 요청에 이미 '규칙 사전' 블록이 붙어 있으면 "
+             "그것을 먼저 따르고, 모르는 표현이 나왔을 때 사용자에게 묻기 전에 먼저 찾아본다.",
+             {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}),
+    ToolSpec("save_rule",
+             "사용자가 알려 준 말·값을 규칙 사전에 저장하자고 제안한다(사용자가 승인 카드에서 확인해야 저장됨). 사용자가 답해서 "
+             "알게 된 동의어나 값 변환처럼 **다음에도 같은 질문을 하지 않게** 할 때 쓴다. kind: synonym(여러 표현 → 정식 값), "
+             "value(칸별 값 변환, field 필수), note(예외 메모). match는 이런 말이 나오면 이 규칙을 보라는 표현들.",
+             {"type": "object", "properties": {
+                 "kind": {"type": "string", "enum": ["synonym", "value", "note"]},
+                 "match": {"type": "array", "items": {"type": "string"}},
+                 "to": {"type": "string"}, "field": {"type": "string"}, "note": {"type": "string"},
+                 "program": {"type": "string"}},
+              "required": ["kind", "match"]}),
+]
+
+
 class ToolExecutor:
     def __init__(self, targets: list[Target], io: UserIO, worker_specs: list[dict] | None = None):
         if not targets:
@@ -100,6 +118,8 @@ class ToolExecutor:
         self._pre: dict | None = None  # 계획 승인으로 미리 허락된 위험 동작
         self.allow_screenshots = True  # 설정: 화면 캡처를 AI에게 보내도 되는가
         self.preapprove_plan = True  # 설정: 계획 승인 후 그 버튼은 다시 묻지 않는가
+        self.rules = None  # RuleStore(규칙 사전). 있으면 find_rules·save_rule 도구와 요청 앞 주입을 쓴다
+        self.conversation = ""  # 규칙 출처에 남길 대화 이름
         # 대상마다 워커가 주는 도구가 다르다(화면 지도 방식은 get_state 등, 일반 모드는 win_*). 합쳐서 AI에게 보여 준다.
         self.target_tools: dict[str, set[str]] = {}
         merged: dict[str, ToolSpec] = {}
@@ -116,18 +136,29 @@ class ToolExecutor:
         multi = len(self.targets) > 1
         out = []
         all_generic = all(t.generic for t in self.targets.values())
-        for t in self.worker_tools + INTERACTIVE_SPECS:
+        for t in self.worker_tools + INTERACTIVE_SPECS + (RULE_SPECS if self.rules is not None else []):
             if all_generic and t.name in ("propose_plan", "pick_target"):
                 continue  # 칸 이름 기반 도구는 일반 모드에서 쓸 수 없다
             schema = json.loads(json.dumps(t.input_schema))
             props = schema.setdefault("properties", {})
-            if multi and t.name != "ask_user":
+            if multi and t.name not in ("ask_user", "find_rules"):
                 props[PROGRAM] = {"type": "string", "enum": list(self.targets),
                                   "description": "조작할 프로그램(생략하면 %s)" % self.default}
             elif not multi:
                 props.pop(PROGRAM, None)
             out.append(ToolSpec(t.name, t.description, schema))
         return out
+
+    def augment_request(self, text: str) -> str:
+        """요청 글에 관련된 규칙 사전 항목만 붙인다(토큰 절약). 규칙 사전이 없거나 관련 규칙이 없으면 그대로."""
+        if self.rules is None:
+            return text
+        try:
+            from ..knowledge.rules import render_block
+
+            return text + render_block(self.rules.relevant(text, list(self.targets)))
+        except Exception:  # noqa: BLE001 - 규칙 사전 문제로 요청이 막히면 안 된다
+            return text
 
     def describe_targets(self) -> str:
         return "\n".join("- %s: %s" % (t.name, t.description or "(설명 없음)") for t in self.targets.values())
@@ -151,6 +182,8 @@ class ToolExecutor:
         if name == "ask_user":
             ans = self.io.ask(str(args.get("question", "")), [str(o) for o in args.get("options") or []])
             return _ok_out({"answer": ans})
+        if name in ("find_rules", "save_rule"):
+            return self._rules_tool(name, args)
         target = self._target(args.pop(PROGRAM, None))
         if name == "propose_plan":
             return self._propose_plan(target, args)
@@ -204,6 +237,36 @@ class ToolExecutor:
         res = target.client.call_tool(name, **args, approval=tok)
         res["user_approved"] = True
         return res
+
+    def _rules_tool(self, name: str, args: dict) -> ToolOutput:
+        from ..knowledge.rules import KIND_LABEL, RuleError
+
+        if self.rules is None:
+            return _err_out("unavailable", "규칙 사전을 쓸 수 없습니다.")
+        if name == "find_rules":
+            found = self.rules.search(str(args.get("query") or ""))[:20]
+            return _ok_out({"rules": [{"kind": r.kind, "match": r.match, "to": r.to, "field": r.field, "note": r.note}
+                                      for r in found], "count": len(found)})
+        kind = str(args.get("kind") or "")
+        app = args.get(PROGRAM) or (self.default if len(self.targets) > 1 else "")
+        try:
+            from ..knowledge.rules import Rule, _clean
+
+            d = _clean(kind, args.get("match"), args.get("to"), args.get("field"), app, args.get("note"))
+        except RuleError as e:
+            return _err_out("bad_rule", str(e))
+        preview = Rule(id="-", **d)
+        lines = ["종류: %s" % KIND_LABEL[kind], "내용: %s" % preview.summary(),
+                 "저장하면 비슷한 요청을 할 때 AI가 이 규칙을 먼저 참고합니다. [설정 > 규칙 사전]에서 고치거나 지울 수 있습니다."]
+        ok, feedback = self.io.approve("이 규칙을 규칙 사전에 저장할까요?", lines)
+        if not ok:
+            return _ok_out({"saved": False, "feedback": feedback, "message": "사용자가 저장하지 않기로 했습니다. 다시 제안하지 마세요."})
+        try:
+            r = self.rules.add(by="ai_approved", conversation=self.conversation, **d)
+        except RuleError as e:
+            return _err_out("bad_rule", str(e))
+        self.io.event(Event("notice", {"text": "규칙을 저장했습니다: %s" % r.summary()}))
+        return _ok_out({"saved": True, "id": r.id})
 
     def _propose_plan(self, target: Target, args: dict) -> ToolOutput:
         items = args.get("items") or []
@@ -284,8 +347,19 @@ class ToolExecutor:
             if not reg.get("ok"):
                 return _err_out("register_failed", "칸을 등록하지 못했습니다: %s" % reg.get("error"))
             out = {"status": "picked", "field": reg["name"], "kind": control.get("kind"), "temporary": True}
-        if resp.remember:
-            self.io.event(Event("notice", {"text": "지정한 내용을 저장하는 기능은 아직 준비 중이라 이번 대화에서만 쓰입니다."}))
+        if resp.remember and out.get("temporary"):  # 다음에도 쓰게 저장(화면 지도 learned 파일)
+            try:
+                kw = {"target": "toolbar"} if str(control.get("id", "")).startswith("m:toolbar:") else {}
+                saved = target.client.request("persist_temp", name=out["field"], **kw)
+            except Exception as e:  # noqa: BLE001
+                saved = {"ok": False, "message": str(e)}
+            if saved.get("ok"):
+                out["saved"] = True
+                self.io.event(Event("notice", {"text": "'%s' 칸 이름을 저장했습니다. 다음에도 이 이름으로 쓸 수 있습니다." % out["field"]}))
+            else:
+                self.io.event(Event("notice", {"text": "칸 이름을 저장하지 못했습니다(이번 대화에서만 쓰임): %s" % saved.get("message")}))
+        elif resp.remember and control.get("mapped"):
+            pass  # 지도에 이미 있는 칸이라 저장할 것이 없다
         return _ok_out(out)
 
 # ------------------------------------------------------------ 보조

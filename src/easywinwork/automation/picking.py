@@ -111,7 +111,7 @@ class Picker:
 
     # ================================================================== 후보 제시
     def candidates(self, query: str | None = None, kind: str = "any", with_image: bool = False,
-                   max_side: int = 900) -> dict:
+                   max_side: int = 900, limit: int | None = None) -> dict:
         s = self.s
         s.ensure()
         with s.workable():
@@ -131,7 +131,7 @@ class Picker:
                 items.sort(key=lambda c: -c["score"])  # 파이썬 정렬은 안정적: 동점이면 읽는 순서 그대로
                 items = self._with_unmapped_slots(items)
             else:
-                items = items[:MAX_ALL]
+                items = items[:int(limit or MAX_ALL)]
             items = [self._strip(c) for c in items]
             res: dict[str, Any] = {"window_rect": _rect_box(root), "candidates": items,
                                    "scale": self._scale(root), "scope": "dialog" if root != s.frame else "window"}

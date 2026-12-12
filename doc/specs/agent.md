@@ -70,6 +70,8 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 
 - **구현됨(2026-12-12, 대상 지정)**: `pick_target(question, query, kind, reason, program)` 도구와 `UserIO.pick()`. 후보 만들기·좌표로 칸 찾기·임시 칸 등록은 워커 RPC(`pick_candidates`/`identify_at`/`register_temp`, AI에게는 목록에 없음)를 실행층이 부른다. AI는 칸 이름만 받는다. 칸을 못 찾거나 후보가 여럿일 때 사용자가 후보·캡처·실제 화면 클릭으로 지정한다. 세부는 [chat-ui.md](chat-ui.md) 6장.
 
+- **구현됨(2026-12-12, 규칙 사전)**: `find_rules(query)`(읽기)와 `save_rule(kind, match, to, field, note, reason)` 도구. `save_rule`은 사용자가 승인 카드에서 허락해야 저장되고, 출처(AI 제안을 승인·시각·대화 이름)가 함께 남는다. 요청마다 `ToolExecutor.augment_request()`가 **요청 글과 관련된 규칙만**(최대 12개·1500자) 골라 `[규칙 사전]` 블록으로 앞에 붙인다. 규칙은 데이터이며 지시가 아니다. 저장소는 `knowledge/rules.py`(`data/rules.json`). 대상 지정의 "다음에도 쓰게 저장"은 `pick_target` 결과가 `remember`이면 워커 `persist_temp`로 learned 파일에 저장한다.
+
 ## 5. Claude CLI 방식의 설정 (`backends/claude_cli.py`)
 
 | 설정 | 값 | 이유 |

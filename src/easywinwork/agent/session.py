@@ -53,6 +53,8 @@ class AgentSession:
         self.settings = settings or Settings()
         self.targets: list[Target] = []
         self.clients: list[WorkerClient] = []
+        self.rules = None  # RuleStore(GUI·콘솔이 설정). 없으면 규칙 사전 기능을 끈다
+        self.conversation_name = ""
 
     # ------------------------------------------------------------ 대상
     def add_target(self, hwnd: int, app: str | None, elevated: bool = False, name: str | None = None,
@@ -103,6 +105,8 @@ class AgentSession:
         execu = ToolExecutor(self.targets, self.io)
         execu.allow_screenshots = self.settings.allow_screenshots
         execu.preapprove_plan = self.settings.preapprove_plan
+        execu.rules = self.rules
+        execu.conversation = self.conversation_name
         return ClaudeCliRunner(execu, self.settings.model, self.settings.effort, stream=stream)
 
     # ------------------------------------------------------------ 중지

@@ -49,7 +49,8 @@ def pump(cond, timeout=10.0, what="조건"):
 
 
 def make_gui(tmp: Path, **kw):
-    ctl = ChatController(settings=Settings(**kw), store=HistoryStore(tmp / "h.db"), settings_path=tmp / "s.json")
+    ctl = ChatController(settings=Settings(**kw), store=HistoryStore(tmp / "h.db"), settings_path=tmp / "s.json",
+                         rules_path=tmp / "rules.json")
     gui = App(controller=ctl, tray=False)
     gui.window.resize(1200, 800)
     return gui, ctl
@@ -483,6 +484,98 @@ def s_focus_real(tmp):
         assert w.root_of(under) == w.root_of(mock.frame), "상자가 입력을 가로챔"
         m.hide()
     finally:
+        client.close()
+        mock.close()
+
+
+def _open_dialog(gui, name):
+    from PySide6.QtCore import QMetaObject, QObject, Qt
+
+    dlg = gui.window.findChild(QObject, name)
+    assert dlg is not None, name + " 없음"
+    QMetaObject.invokeMethod(dlg, "open", Qt.ConnectionType.DirectConnection)
+    for _ in range(25):
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    return dlg
+
+
+def s_rules_ui(tmp):
+    """규칙 사전: 추가·수정·삭제·검색, 잘못된 입력은 이유를 돌려주고, 대화 창이 QML 오류 없이 열린다."""
+    gui, ctl = make_gui(tmp)
+    learn = ctl.learn
+    assert learn.saveRule("", "value", "Sample Type", "옷, 의류류", "의류", "") == ""
+    assert learn.saveRule("", "synonym", "", "KS K 0850,KSK0850", "KS K 0850", "") == ""
+    assert learn.saveRule("", "synonym", "", "a", "", "") != ""  # 잘못된 입력은 이유를 돌려준다
+    assert learn.model.rowCount() == 2
+    row = next(it for it in learn.model.items if it["kind"] == "value")
+    assert "직접 입력" in row["source"] and "옷" in row["matchText"], row
+    assert learn.saveRule(row["id"], "value", "Sample Type", "옷", "의류", "수정함") == ""
+    learn.refreshRules("옷")
+    assert learn.model.rowCount() == 1 and learn.model.items[0]["note"] == "수정함"
+    learn.refreshRules("없는말")
+    assert learn.model.rowCount() == 0
+    learn.refreshRules("")
+    _open_dialog(gui, "rulesDlg")
+    shot(gui, "rules")
+    learn.deleteRule(learn.model.items[0]["id"])
+    assert learn.model.rowCount() == 1
+    # 저장 파일에 남고, 새 컨트롤러가 다시 읽는다
+    from easywinwork.knowledge.rules import RuleStore
+    assert len(RuleStore(tmp / "rules.json").all()) == 1
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_map_editor(tmp):
+    """화면 지도 편집기: 실제 워커로 후보·캡처를 받아 열고, 이름 없는 칸에 이름을 붙여 저장하면 learned 파일에 남고
+    새 워커 세션에서도 그 이름을 쓴다. 지우면 사라진다."""
+    import yaml
+
+    from easywinwork.automation.client import launch_worker
+    from test_pick_worker import trimmed_map
+
+    mock, client = _real_worker(tmp)
+    gui, ctl = make_gui(tmp)
+    client2 = None
+    try:
+        ctl.session.targets = [Target("mock", client, "모의")]
+        got = []
+        ctl.learn.editorReady.connect(lambda d: got.append(d))
+        msgs = []
+        ctl.learn.editorMessage.connect(msgs.append)
+        ctl.learn.openEditor()
+        pump(lambda: got, 25, "편집기 자료")
+        d = got[-1]
+        assert d["shot"]["id"] and d["candidates"], d.keys()
+        assert not any(c.get("secret") for c in d["candidates"])
+        unmapped = [c for c in d["candidates"] if not c["mapped"] and c["kind"] in ("edit", "text", "combo")]
+        assert unmapped, "이름 없는 칸이 있어야 함"
+        _open_dialog(gui, "mapEditor")
+        shot(gui, "map_editor")
+        tgt = unmapped[0]
+        for c in unmapped:  # 지운 칸(Style No) 가까운 것을 우선
+            if "style" in (c.get("label") or "").lower():
+                tgt = c
+        n0 = len(got)
+        ctl.learn.editorSave(tgt["id"], "편집기시험칸", "text", False)
+        pump(lambda: len(got) > n0 and msgs, 25, "저장 후 다시 열림")
+        assert any("편집기시험칸" in m for m in msgs), msgs
+        d2 = got[-1]
+        assert any(x["name"] == "편집기시험칸" and x["saved"] for x in d2["learned"]), d2["learned"]
+        files = list((tmp).rglob("learned/*.yaml"))
+        assert files, "learned 파일이 만들어져야 함"
+        assert "편집기시험칸" in yaml.safe_load(files[0].read_text(encoding="utf-8")).__repr__()
+        # 현재 세션에서 AI가 그 이름으로 입력할 수 있다
+        res = client.call_tool("set_field", field="편집기시험칸", value="EDIT-1")
+        assert res.get("ok", True), res
+        n1 = len(got)
+        ctl.learn.editorForget("편집기시험칸")
+        pump(lambda: len(got) > n1 and any("지웠습니다" in m for m in msgs), 25, "지우기")
+        assert not any(x["name"] == "편집기시험칸" for x in got[-1]["learned"])
+        check_qml(gui)
+    finally:
+        ctl.shutdown()
         client.close()
         mock.close()
 

@@ -56,6 +56,7 @@ class App(QObject):
         ctx.setContextProperty("convModel", c.convs)
         ctx.setContextProperty("attachModel", c.attach)
         ctx.setContextProperty("runLogModel", c.runlog)
+        ctx.setContextProperty("learn", c.learn)
         self.engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
         if not self.engine.rootObjects():
             raise RuntimeError("화면(QML)을 불러오지 못했습니다.")
