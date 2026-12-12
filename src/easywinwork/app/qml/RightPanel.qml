@@ -24,8 +24,8 @@ Rectangle {
         TabBar {
             id: tabs; Layout.fillWidth: true
             background: null
-            TabButton { text: "사용 창"; font.family: Theme.fontFamily }
-            TabButton { text: "실행 기록"; font.family: Theme.fontFamily }
+            AppTabButton { text: "사용 창"; font.family: Theme.fontFamily }
+            AppTabButton { text: "실행 기록"; font.family: Theme.fontFamily }
         }
         StackLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
@@ -65,7 +65,7 @@ Rectangle {
                     Layout.fillWidth: true; spacing: 6
                     AppTextField { Layout.fillWidth: true; placeholderText: "찾기"; onTextChanged: root.filterText = text
                                 font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 }
-                    ComboBox { model: ["전체", "실패만", "바꾼 동작만"]; onCurrentIndexChanged: root.filterMode = currentIndex
+                    AppComboBox { model: ["전체", "실패만", "바꾼 동작만"]; onCurrentIndexChanged: root.filterMode = currentIndex
                                font.family: Theme.fontFamily; implicitWidth: 110 }
                 }
                 ListView {

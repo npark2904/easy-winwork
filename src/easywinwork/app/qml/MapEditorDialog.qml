@@ -70,7 +70,7 @@ Dialog {
                    text: dlg.sel ? ("선택: " + (dlg.sel.label || "이름 없음") + " (" + dlg.sel.kind + ")" + (dlg.sel.value ? " = " + dlg.sel.value : "")) : "" }
             AppTextField { id: nameF; objectName: "editorName"; Layout.fillWidth: true; enabled: dlg.sel !== null
                         placeholderText: "이 칸을 부를 이름"; font.family: Theme.fontFamily }
-            ComboBox { id: kindBox; Layout.fillWidth: true; enabled: dlg.sel !== null; model: dlg.data.kinds || []; textRole: "label"
+            AppComboBox { id: kindBox; Layout.fillWidth: true; enabled: dlg.sel !== null; model: dlg.data.kinds || []; textRole: "label"
                        font.family: Theme.fontFamily }
             AppCheckBox { id: dangerBox; enabled: dlg.sel !== null; text: "위험 동작(누르면 사용자 승인 필요)"; font.family: Theme.fontFamily }
             AppButton { text: "이름 저장"; primary: true; enabled: dlg.sel !== null && nameF.text.trim().length > 0

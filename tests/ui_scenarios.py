@@ -121,12 +121,23 @@ def s_render(tmp):
         QCoreApplication.processEvents()
         time.sleep(0.02)
     shot(gui, "demo_top")
+    ctl.setSetting("theme", "fluent")
+    for _ in range(20):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    shot(gui, "demo_top_fluent")
+    ctl.togglePanel()
+    for _ in range(20):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    shot(gui, "panel_fluent")
+    ctl.togglePanel()
     ctl.setSetting("theme", "dark")
     for _ in range(20):
         QCoreApplication.processEvents()
         time.sleep(0.02)
     shot(gui, "demo_dark")
-    for th in ("dark", "quiet"):  # 설정 창(입력칸·스위치·콤보)을 두 테마로
+    for th in ("dark", "fluent", "quiet"):  # 설정 창(입력칸·스위치·콤보)을 두 테마로
         ctl.setSetting("theme", th)
         dlg = gui.window.findChild(QObject, "settingsDlg")
         QMetaObject.invokeMethod(dlg, "open", _Qt.ConnectionType.DirectConnection)

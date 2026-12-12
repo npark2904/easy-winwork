@@ -25,8 +25,8 @@ Item {
                 readOnly: true; selectByMouse: true
                 wrapMode: TextEdit.Wrap
                 color: Theme.userText
-                selectionColor: Theme.accent
-                selectedTextColor: Theme.accentInk
+                selectionColor: Theme.userText
+                selectedTextColor: Theme.userBubble
                 font.family: Theme.fontFamily; font.pixelSize: Theme.fs
             }
             Flow {
@@ -40,7 +40,7 @@ Item {
                         width: chipRow.implicitWidth + 14; height: 24
                         RowLayout {
                             id: chipRow; anchors.centerIn: parent; spacing: 4
-                            Icon { name: "clip"; size: 12; color: Theme.sub }
+                            Icon { name: "clip"; size: 12; color: Theme.userText }
                             Text { text: modelData; color: Theme.userText; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
                         }
                     }

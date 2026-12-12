@@ -6,8 +6,8 @@ import QtQuick
 QtObject {
     id: root
     property string name: "quiet"                       // 설정 theme 값
-    readonly property var names: ["quiet", "dark"]
-    readonly property var labels: ({ quiet: "조용한 밝은 화면", dark: "어두운 화면" })
+    readonly property var names: ["quiet", "fluent", "dark"]
+    readonly property var labels: ({ quiet: "조용한 밝은 화면", fluent: "Windows 11 풍 (파랑)", dark: "어두운 화면" })
 
     readonly property var palettes: ({
         quiet: {
@@ -17,7 +17,16 @@ QtObject {
             me: "#efefeb", meText: "#1c1c1a", meChip: "#e2e2dc",
             ok: "#138a4a", warn: "#a15c00", warnBg: "#fff6e0",
             danger: "#c4321f", dangerHover: "#d4432f", dangerDown: "#a82a19", dangerBg: "#fdecea", dangerInk: "#ffffff",
-            r: 8, rc: 12, rb: 14, stepMono: false, toast: "#2b2b28"
+            r: 8, rc: 12, rb: 14, stepMono: false, aiCard: false, avBg: "#0d7a6b", avFg: "#ffffff", toast: "#2b2b28"
+        },
+        fluent: {
+            bg: "#f3f3f3", panel: "#ffffff", side: "#eaeaea", border: "#e3e3e3", line2: "#cfcfcf",
+            text: "#1a1a1a", sub: "#5f5f5f", hover: "#dcdcdc", toolBg: "#f7f7f7", codeBg: "#f3f3f3",
+            accent: "#0f6cbd", accentHover: "#0c5da5", accentDown: "#0a4f8d", accentInk: "#ffffff", accentWeak: "#e3effa",
+            me: "#0f6cbd", meText: "#ffffff", meChip: "#0a5aa8",
+            ok: "#107c10", warn: "#9d5d00", warnBg: "#fff4ce",
+            danger: "#c42b1c", dangerHover: "#d43c2d", dangerDown: "#a82418", dangerBg: "#fde7e9", dangerInk: "#ffffff",
+            r: 6, rc: 8, rb: 8, stepMono: false, aiCard: true, avBg: "#ffffff", avFg: "#0f6cbd", toast: "#2b2b2b"
         },
         dark: {
             bg: "#0e1116", panel: "#151a21", side: "#0b0e12", border: "#232a33", line2: "#2f3945",
@@ -26,7 +35,7 @@ QtObject {
             me: "#1b222b", meText: "#e6e9ee", meChip: "#27303b",
             ok: "#3dd6a5", warn: "#e0b04a", warnBg: "#2e2812",
             danger: "#ff6b5e", dangerHover: "#ff8277", dangerDown: "#e0564a", dangerBg: "#3a1a18", dangerInk: "#1a0805",
-            r: 7, rc: 10, rb: 12, stepMono: true, toast: "#2b3440"
+            r: 7, rc: 10, rb: 12, stepMono: true, aiCard: false, avBg: "#133a2f", avFg: "#3dd6a5", toast: "#2b3440"
         }
     })
     readonly property var p: palettes[name] || palettes.quiet
@@ -66,6 +75,9 @@ QtObject {
     readonly property color errBg: p.dangerBg
     readonly property color dangerInk: p.dangerInk
     readonly property color toastBg: p.toast
+    readonly property color avatarBg: p.avBg
+    readonly property color avatarFg: p.avFg
+    readonly property bool aiCard: p.aiCard    // AI 답변을 카드로 감쌀지(false면 본문 그대로)
     readonly property int radius: p.r          // 버튼·작은 요소
     readonly property int radiusCard: p.rc     // 카드·입력창
     readonly property int radiusBubble: p.rb   // 말풍선

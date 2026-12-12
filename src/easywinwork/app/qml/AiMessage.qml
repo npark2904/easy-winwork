@@ -8,21 +8,29 @@ Item {
     property var blocksModel: null
     property string fullText: ""
     property bool streaming: false
-    implicitHeight: Math.max(col.implicitHeight, 28)
+    implicitHeight: Math.max(col.implicitHeight + (Theme.aiCard ? 28 : 0), 28)
+    readonly property int pad: Theme.aiCard ? 14 : 0
+    Rectangle {   // 카드형 테마(Windows 풍)에서만 답변 뒤에 카드를 깐다
+        visible: Theme.aiCard
+        x: 40; width: root.width - 40; height: col.implicitHeight + 28
+        radius: Theme.radiusBubble; color: Theme.panel; border.color: Theme.border
+    }
 
     Rectangle {
         id: avatar
         x: 0; y: 1
         width: 26; height: 26; radius: 13
-        color: Theme.accent
-        Text { anchors.centerIn: parent; text: "E"; color: Theme.accentInk; font.bold: true
+        color: Theme.avatarBg
+        border.width: Theme.aiCard ? 1 : 0; border.color: Theme.border
+        Text { anchors.centerIn: parent; text: "E"; color: Theme.avatarFg; font.bold: true
                font.family: Theme.fontFamily; font.pixelSize: 13 }
     }
     HoverHandler { id: hov }
     ColumnLayout {
         id: col
-        x: 40
-        width: root.width - 40
+        x: 40 + root.pad
+        y: root.pad
+        width: root.width - 40 - 2 * root.pad
         spacing: 8
         Text {
             visible: root.streaming && (!root.blocksModel || root.blocksModel.rowCount() === 0)

@@ -58,7 +58,7 @@ Dialog {
         GridLayout {
             columns: 4; columnSpacing: 8; rowSpacing: 6; Layout.fillWidth: true
             Text { text: "종류"; color: Theme.text; font.family: Theme.fontFamily }
-            ComboBox { id: kindBox; Layout.fillWidth: true; model: learn.ruleKinds(); textRole: "label"; font.family: Theme.fontFamily }
+            AppComboBox { id: kindBox; Layout.fillWidth: true; model: learn.ruleKinds(); textRole: "label"; font.family: Theme.fontFamily }
             Text { text: "칸 이름"; color: Theme.text; font.family: Theme.fontFamily }
             AppTextField { id: fieldF; Layout.fillWidth: true; placeholderText: "(비우면 모든 칸)"; font.family: Theme.fontFamily }
             Text { text: "이런 말이 나오면"; color: Theme.text; font.family: Theme.fontFamily }

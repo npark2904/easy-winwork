@@ -12,3 +12,14 @@ def test_roundtrip_and_bad_values(tmp_path):
     assert u.retention_days == 30 and u.model == "claude-haiku-5-5"  # 잘못된 값은 기본값 유지
     p.write_text("깨진 파일", encoding="utf-8")
     assert Settings.load(p).retention_days == 30
+
+
+def test_legacy_dark_setting_becomes_theme(tmp_path):
+    import json
+
+    p = tmp_path / "s.json"
+    p.write_text(json.dumps({"dark": True, "model": "x"}), encoding="utf-8")
+    assert Settings.load(p).theme == "dark"
+    p.write_text(json.dumps({"dark": True, "theme": "fluent"}), encoding="utf-8")
+    assert Settings.load(p).theme == "fluent"
+    assert Settings.load(tmp_path / "none.json").theme == "quiet"

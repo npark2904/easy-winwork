@@ -28,7 +28,7 @@ Dialog {
         GridLayout {
             columns: 2; columnSpacing: 12; rowSpacing: 8; Layout.fillWidth: true
             Text { text: "모델"; color: Theme.text; font.family: Theme.fontFamily }
-            ComboBox {
+            AppComboBox {
                 Layout.fillWidth: true; editable: true
                 model: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
                 onEditTextChanged: controller.setSetting("model", editText)
@@ -36,7 +36,7 @@ Dialog {
                 font.family: Theme.fontFamily
             }
             Text { text: "생각 깊이(effort)"; color: Theme.text; font.family: Theme.fontFamily }
-            ComboBox {
+            AppComboBox {
                 Layout.fillWidth: true
                 model: ["low", "medium", "high", "xhigh", "max"]
                 currentIndex: Math.max(0, model.indexOf(dlg.s.effort))
@@ -47,7 +47,7 @@ Dialog {
             AppSwitch { checked: dlg.s.history_enabled; onToggled: controller.setSetting("history_enabled", checked)
                      text: checked ? "저장(암호화)" : "저장 안 함"; font.family: Theme.fontFamily }
             Text { text: "보관 기간(일)"; color: Theme.text; font.family: Theme.fontFamily }
-            SpinBox { from: 1; to: 365; value: dlg.s.retention_days; editable: true
+            AppSpinBox { from: 1; to: 365; value: dlg.s.retention_days; editable: true
                       onValueModified: controller.setSetting("retention_days", value) }
             Text { text: "화면 캡처를 AI에 전송"; color: Theme.text; font.family: Theme.fontFamily }
             AppSwitch { checked: dlg.s.allow_screenshots; onToggled: controller.setSetting("allow_screenshots", checked)
@@ -68,7 +68,7 @@ Dialog {
             AppSwitch { checked: dlg.s.hide_to_tray; onToggled: controller.setSetting("hide_to_tray", checked)
                      text: checked ? "트레이로 숨김" : "프로그램 종료"; font.family: Theme.fontFamily }
             Text { text: "화면 테마"; color: Theme.text; font.family: Theme.fontFamily }
-            ComboBox {
+            AppComboBox {
                 Layout.fillWidth: true
                 model: Theme.names.map(function (n) { return Theme.labels[n] })
                 currentIndex: Math.max(0, Theme.names.indexOf(dlg.s.theme))

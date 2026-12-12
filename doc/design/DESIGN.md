@@ -46,9 +46,9 @@
 - 한계: 레이아웃 자체(사이드바 위치 등)를 바꾸는 테마는 토큰으로 안 되고 화면 코드를 고쳐야 한다.
 
 ### 구현 현황 (2026-12-12)
-- `app/qml/Theme.qml`: 팔레트 `quiet`(A)·`dark`(C), 설정 키 `theme`(옛 `dark` 값은 읽을 때 변환). **새 테마 추가법**: `palettes`에 항목 하나 + `names`·`labels`에 이름 추가 → 설정의 "화면 테마"에 나타남. 모서리(`r`·`rc`·`rb`)·단계 글꼴(`stepMono`)도 팔레트에 포함.
+- `app/qml/Theme.qml`: 팔레트 `quiet`(A)·`fluent`(B, 파랑·AI 답변 카드형)·`dark`(C), 설정 키 `theme`(옛 `dark` 값은 읽을 때 변환). **새 테마 추가법**: `palettes`에 항목 하나 + `names`·`labels`에 이름 추가 → 설정의 "화면 테마"에 나타남. 모서리(`r`·`rc`·`rb`)·단계 글꼴(`stepMono`)·AI 답변 카드 여부(`aiCard`)·아바타 색(`avBg`·`avFg`)도 팔레트에 포함.
 - 아이콘: `app/icons.py`의 `PATHS`(SVG 경로 사전)와 `IconProvider`(`image://icon/<이름>/<색>/<굵기>`), QML에서는 `Icon { name: "check"; color: ...; size: 16 }`. 아이콘을 더할 때는 `PATHS`에 추가. 이모지는 쓰지 않는다.
-- 공통 부품: `AppButton`(`iconName`, `primary`/`danger`/`plain`), `AppTextField`, `AppCheckBox`, `AppSwitch`, `Card`. 새 화면에서는 기본 `TextField`·`CheckBox`·`Switch`·`Button`을 직접 쓰지 말고 이것들을 쓴다. (ComboBox·SpinBox·TabBar는 아직 기본 모양.)
+- 공통 부품: `AppButton`(`iconName`, `primary`/`danger`/`plain`), `AppTextField`, `AppCheckBox`, `AppSwitch`, `AppComboBox`, `AppSpinBox`, `AppTabButton`, `Card`. 새 화면에서는 Qt 기본 `TextField`·`CheckBox`·`Switch`·`ComboBox`·`SpinBox`·`TabButton`·`Button`을 직접 쓰지 말고 이것들을 쓴다.
 - 마크다운 링크 색은 `docStyler`(`app/icons.py`)가 테마 포인트 색으로 칠한다(TextEdit에 링크 색 속성이 없어서).
 - **QML 함정**: 속성 이름을 `on` + 대문자로 시작하면(예: `onAccent`) 신호 처리기로 취급돼 값이 검은색이 된다 → 글자색은 `accentInk`·`dangerInk`처럼 짓는다.
 - 눈으로 확인: `EWW_SHOT_DIR=폴더 python tests/ui_scenarios.py render`(밝은/어두운 두 테마와 설정 창 캡처), `multi_window` 등.
