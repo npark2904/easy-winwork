@@ -32,6 +32,10 @@ def test_attachments_flow():
     run("attach")
 
 
+def test_scanned_pdf_attachment_sends_page_images():
+    run("attach_pdf")
+
+
 @pytest.mark.mockapp
 def test_pick_flow_with_real_worker():
     run("pick", 240)

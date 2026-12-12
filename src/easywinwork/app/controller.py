@@ -60,6 +60,19 @@ def _qimage_loader(path: str) -> tuple[str, bytes]:
     return "image/png", bytes(ba.data())
 
 
+def _qimage_shrink(mime: str, data: bytes) -> tuple[str, bytes]:
+    """스캔 PDF 쪽 그림을 AI에 보내기 좋게 줄인다(긴 변 1568px 이하). 이미 작으면 그대로."""
+    img = QImage.fromData(data)
+    if img.isNull() or max(img.width(), img.height()) <= MAX_IMG_SIDE:
+        return mime, data
+    img = img.scaled(MAX_IMG_SIDE, MAX_IMG_SIDE, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "JPEG", 85)
+    return "image/jpeg", bytes(ba.data())
+
+
 class AsyncCore:
     """코어(Runner)를 돌리는 asyncio 스레드. Runner 연결·해제는 항상 같은 태스크(펌프)에서 한다."""
 
@@ -687,7 +700,7 @@ class ChatController(QObject):
 
         def work():
             try:
-                pr = A.prepare(att, _qimage_loader)
+                pr = A.prepare(att, _qimage_loader, _qimage_shrink)
                 self._attReady.emit(key, pr, "")
             except Exception as e:  # noqa: BLE001
                 self._attReady.emit(key, None, str(e))
@@ -751,6 +764,10 @@ class ChatController(QObject):
                                "text": pr.preview_text, "imageId": "", "notes": pr.notes}
         if pr.att.kind == "image":
             out["imageId"] = self.images.put(QImage(pr.att.path))
+        elif pr.preview_image:  # 스캔 PDF 첫 쪽 그림
+            qi = QImage.fromData(pr.preview_image[1])
+            if not qi.isNull():
+                out["imageId"] = self.images.put(qi)
         self.previewReady.emit(out)
 
     # ----------------------------------------------------------------- 패널·기록 내보내기

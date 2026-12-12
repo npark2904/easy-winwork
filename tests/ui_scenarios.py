@@ -241,6 +241,44 @@ def s_attach(tmp):
     ctl.shutdown()
 
 
+def s_attach_pdf(tmp):
+    """스캔 PDF를 첨부하면 쪽 그림이 AI 요청에 실리고 미리보기에 첫 쪽 그림이 나온다."""
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    from pdf_builder import build_pdf
+
+    gui, ctl = make_gui(tmp)
+    seen = {}
+
+    async def script(r, text, images):
+        seen["text"], seen["images"] = text, images
+
+    install(ctl, FakeRunner(script))
+    img = QImage(2400, 3200, QImage.Format.Format_RGB888)  # 큰 스캔: 줄여서 보내야 함
+    img.fill(QColor(240, 240, 255))
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "JPEG")
+    pdf = tmp / "스캔.pdf"
+    pdf.write_bytes(build_pdf([{"image": ("jpeg", 2400, 3200, bytes(buf.data()))}]))
+    ctl.addFiles([str(pdf)])
+    pump(lambda: all(a["state"] == "준비됨" for a in ctl.attach.items) and ctl.attach.rowCount() == 1, what="첨부 읽기")
+    previews = []
+    ctl.previewReady.connect(previews.append)
+    ctl.previewAttachment(0)
+    pump(lambda: previews, 3, "미리보기")
+    assert previews[0]["imageId"], "스캔 PDF 첫 쪽 그림이 미리보기에 없음"
+    assert any("스캔본" in n for n in previews[0]["notes"])
+    ctl.send("이 접수요청서를 읽어 줘")
+    pump(lambda: not ctl.busy, what="요청 끝")
+    assert len(seen["images"]) == 1 and "1쪽" in seen["text"]
+    sent = QImage.fromData(__import__("base64").b64decode(seen["images"][0][1]))
+    assert max(sent.width(), sent.height()) <= 1568, "큰 스캔 그림을 줄이지 않고 보냄"
+    check_qml(gui)
+    ctl.shutdown()
+
+
 def _real_worker(tmp, drop=("Style No",)):
     """MockApp + 워커(지도에서 칸 하나를 지운 화면 지도). (mock, client, appmap 경로)"""
     from conftest import MockApp

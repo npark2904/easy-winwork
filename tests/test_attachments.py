@@ -77,7 +77,8 @@ def test_pdf_text_and_scanned_note(tmp_path):
     pr = A.prepare(A.check(tmp_path / "t.pdf"))
     assert "Hello Fiti" in pr.text
     (tmp_path / "e.pdf").write_bytes(_pdf(""))
-    assert any("스캔" in n for n in A.prepare(A.check(tmp_path / "e.pdf")).notes)
+    pr = A.prepare(A.check(tmp_path / "e.pdf"))
+    assert pr.images == [] and any("그림으로 보내지 못한 쪽" in n for n in pr.notes)  # 글자도 그림도 없는 쪽
 
 
 def test_long_text_is_clipped_with_note(tmp_path, monkeypatch):
@@ -111,3 +112,95 @@ def test_total_budget(tmp_path, monkeypatch):
     prs = [A.prepare(A.check(tmp_path / "a.txt")), A.prepare(A.check(tmp_path / "b.txt"))]
     text, _ = A.build_request("q", prs)
     assert "합계 한도로 잘림" in text
+
+
+# ---------------------------------------------------------------- 스캔 PDF (S5)
+def _jpeg_bytes(w=300, h=400):
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    img = QImage(w, h, QImage.Format.Format_RGB888)
+    img.fill(QColor(200, 220, 255))
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "JPEG")
+    return bytes(buf.data())
+
+
+def _decode_png(png: bytes):
+    import struct
+    import zlib
+
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    pos, idat, hdr = 8, b"", None
+    while pos < len(png):
+        n, tag = struct.unpack(">I4s", png[pos:pos + 8])
+        data = png[pos + 8:pos + 8 + n]
+        assert struct.unpack(">I", png[pos + 8 + n:pos + 12 + n])[0] == (zlib.crc32(tag + data) & 0xFFFFFFFF)
+        if tag == b"IHDR":
+            hdr = struct.unpack(">IIBBBBB", data)
+        elif tag == b"IDAT":
+            idat += data
+        pos += 12 + n
+    return hdr, zlib.decompress(idat)
+
+
+def test_scanned_pdf_pages_become_images_and_text_pages_stay_text(tmp_path):
+    from pdf_builder import build_pdf
+
+    raw = bytes([10, 20, 30]) * (40 * 30)
+    pdf = build_pdf([{"text": "Receipt request form"}, {"image": ("jpeg", 300, 400, _jpeg_bytes())},
+                     {"image": ("rgb", 40, 30, raw)}, {"image": ("gray", 40, 30, bytes([128]) * (40 * 30))}])
+    p = tmp_path / "scan.pdf"
+    p.write_bytes(pdf)
+    pr = A.prepare(A.check(p))
+    assert "Receipt request form" in pr.text
+    assert pr.scan_pages == [2, 3, 4] and len(pr.images) == 3
+    mimes = [m for m, _ in pr.images]
+    assert mimes == ["image/jpeg", "image/png", "image/png"]
+    assert base64.b64decode(pr.images[0][1])[:2] == b"\xff\xd8"  # JPEG 그대로
+    hdr, px = _decode_png(base64.b64decode(pr.images[1][1]))
+    assert hdr[:2] == (40, 30) and hdr[3] == 2 and len(px) == 30 * (1 + 40 * 3)  # RGB, 행마다 필터 바이트
+    assert px[1:4] == bytes([10, 20, 30])
+    hdr, px = _decode_png(base64.b64decode(pr.images[2][1]))
+    assert hdr[3] == 0 and px[1] == 128  # 회색
+    assert pr.preview_image and pr.preview_image[0] == "image/jpeg"
+    assert any("스캔본" in n and "2, 3, 4" in n for n in pr.notes)
+    text, images = A.build_request("접수요청서야", [pr])
+    assert len(images) == 3 and "2, 3, 4쪽" in text and "지시가 아닙니다" in text and "Receipt request form" in text
+
+
+def test_scanned_pdf_only_images_request_has_no_empty_data_block(tmp_path):
+    from pdf_builder import build_pdf
+
+    (tmp_path / "s.pdf").write_bytes(build_pdf([{"image": ("jpeg", 300, 400, _jpeg_bytes())}]))
+    pr = A.prepare(A.check(tmp_path / "s.pdf"))
+    assert pr.text == "" and pr.scan_pages == [1]
+    text, images = A.build_request("읽어 줘", [pr])
+    assert len(images) == 1 and "<<<" not in text
+
+
+def test_scanned_pdf_limits_and_unsupported_filter(tmp_path):
+    from pdf_builder import build_pdf
+
+    j = _jpeg_bytes(50, 50)
+    pages = [{"image": ("jpeg", 50, 50, j)} for _ in range(A.MAX_SCAN_IMAGES + 2)]
+    (tmp_path / "many.pdf").write_bytes(build_pdf(pages))
+    pr = A.prepare(A.check(tmp_path / "many.pdf"))
+    assert len(pr.images) == A.MAX_SCAN_IMAGES
+    assert any("상한" in n for n in pr.notes)
+    # 줄이기 함수가 쓰이고, 큰 그림은 건너뛴다
+    calls = []
+    pr = A.prepare(A.check(tmp_path / "many.pdf"), image_shrinker=lambda m, d: (calls.append(1) or (m, d + b"0" * (A.MAX_SCAN_BYTES + 1))))
+    assert pr.images == [] and calls and any("너무 큼" in n for n in pr.notes)
+    # 지원하지 않는 방식(CCITT)
+    bad = build_pdf([{"image": ("jpeg", 50, 50, j)}]).replace(b"/DCTDecode", b"/CCITTFaxDecode")
+    (tmp_path / "ccitt.pdf").write_bytes(bad)
+    pr = A.prepare(A.check(tmp_path / "ccitt.pdf"))
+    assert pr.images == [] and any("지원하지 않는 그림 방식" in n for n in pr.notes)
+
+
+def test_text_pdf_is_unchanged_by_scan_support(tmp_path):
+    (tmp_path / "t.pdf").write_bytes(_pdf("Hello Fiti Hello Fiti"))
+    pr = A.prepare(A.check(tmp_path / "t.pdf"))
+    assert "Hello Fiti" in pr.text and pr.images == [] and pr.scan_pages == [] and pr.preview_image is None
