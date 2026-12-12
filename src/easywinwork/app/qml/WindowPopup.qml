@@ -12,8 +12,8 @@ Dialog {
     height: Math.min(560, parent.height - 40)
     standardButtons: Dialog.NoButton
     signal openWeb()
-    background: Rectangle { radius: 12; color: Theme.panel; border.color: Theme.border }
-    header: Text { text: "＋ 사용할 창 추가"; padding: 16; font.bold: true; font.pixelSize: Theme.fs + 2
+    background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
+    header: Text { text: "사용할 창 추가"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle
                    color: Theme.text; font.family: Theme.fontFamily }
     onAboutToShow: { search.text = ""; controller.refreshWindows() }
     onOpened: search.forceActiveFocus()
@@ -27,7 +27,7 @@ Dialog {
         spacing: 8
         Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                text: "지금 열려 있는 창입니다. AI는 여기서 고른 창만 볼 수 있습니다. '참조'는 읽기만, '조작'은 입력·클릭까지 허용합니다(위험 동작은 항상 승인)." }
-        TextField { id: search; Layout.fillWidth: true; placeholderText: "창 이름·프로그램 찾기"; font.family: Theme.fontFamily }
+        AppTextField { id: search; Layout.fillWidth: true; placeholderText: "창 이름·프로그램 찾기"; font.family: Theme.fontFamily }
         ListView {
             id: list
             objectName: "winList"
@@ -38,7 +38,7 @@ Dialog {
                 id: row
                 readonly property bool shown: dlg.matches(title, exe, mapped)
                 visible: shown
-                width: list.width - 10; height: shown ? 54 : 0; radius: 8
+                width: list.width - 10; height: shown ? 54 : 0; radius: Theme.radius
                 color: rowMouse.containsMouse ? Theme.hover : Theme.toolBg
                 MouseArea { id: rowMouse; anchors.fill: parent; hoverEnabled: true
                             onDoubleClicked: { controller.useWindow(hwnd, "write"); dlg.close() } }
@@ -49,10 +49,10 @@ Dialog {
                         Text { Layout.fillWidth: true; text: title; elide: Text.ElideRight; color: Theme.text; font.bold: true
                                font.pixelSize: Theme.fs; font.family: Theme.fontFamily }
                         Text { Layout.fillWidth: true; elide: Text.ElideRight; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
-                               text: exe + (mapped.length > 0 ? "  ·  ✅ 화면 지도: " + mapped : "") + (badges.length > 0 ? "  ·  " + badges : "") }
+                               text: exe + (mapped.length > 0 ? "  ·  화면 지도: " + mapped : "") + (badges.length > 0 ? "  ·  " + badges : "") }
                     }
-                    AppButton { text: "📖 참조"; onClicked: { controller.useWindow(hwnd, "read"); dlg.close() } }
-                    AppButton { text: "✋ 조작"; primary: true; onClicked: { controller.useWindow(hwnd, "write"); dlg.close() } }
+                    AppButton { text: "참조"; iconName: "eye"; onClicked: { controller.useWindow(hwnd, "read"); dlg.close() } }
+                    AppButton { text: "조작"; iconName: "pointer"; primary: true; onClicked: { controller.useWindow(hwnd, "write"); dlg.close() } }
                 }
             }
             Text { anchors.centerIn: parent; visible: list.count === 0; color: Theme.sub; font.family: Theme.fontFamily
@@ -60,8 +60,8 @@ Dialog {
         }
         RowLayout {
             Layout.fillWidth: true; spacing: 8
-            AppButton { text: "🌐 웹 브라우저 열기…"; onClicked: { dlg.close(); dlg.openWeb() } }
-            AppButton { text: "🎯 화면에서 직접 찍기…"; onClicked: { dlg.close(); controller.chooseTarget() } }
+            AppButton { text: "웹 브라우저 열기…"; iconName: "globe"; onClicked: { dlg.close(); dlg.openWeb() } }
+            AppButton { text: "화면에서 직접 찍기…"; iconName: "target"; onClicked: { dlg.close(); controller.chooseTarget() } }
             Item { Layout.fillWidth: true }
             AppButton { text: "닫기"; onClicked: dlg.close() }
         }

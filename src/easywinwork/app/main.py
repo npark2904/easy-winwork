@@ -13,6 +13,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .controller import ChatController
+from .icons import DocStyler, IconProvider
 from .models import ImageStore
 
 QML_DIR = Path(__file__).resolve().parent / "qml"
@@ -48,10 +49,13 @@ class App(QObject):
         self.qml_warnings: list[str] = []
         self.engine.warnings.connect(self._on_warnings)
         self.engine.addImageProvider("eww", self.images)
+        self.engine.addImageProvider("icon", IconProvider())
         self.engine.addImportPath(str(QML_DIR.parent))
         ctx = self.engine.rootContext()
         c = self.controller
         ctx.setContextProperty("controller", c)
+        self.styler = DocStyler()
+        ctx.setContextProperty("docStyler", self.styler)
         ctx.setContextProperty("chatModel", c.chat)
         ctx.setContextProperty("convModel", c.convs)
         ctx.setContextProperty("attachModel", c.attach)

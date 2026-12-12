@@ -21,10 +21,13 @@ Item {
         width: root.width
         height: col.implicitHeight + 28
         edge: root.active ? Theme.accent : Theme.border
+        edgeWidth: root.active ? 2 : 1
         ColumnLayout {
             id: col
             x: 16; y: 14; width: card.width - 32; spacing: 10
-            Text { text: "📍 어느 칸인가요?"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
+            RowLayout { spacing: 6
+                Icon { name: "pin"; size: 16; color: Theme.accent }
+                Text { text: "어느 칸인가요?"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fs } }
             Text { Layout.fillWidth: true; text: root.payload.question || ""; wrapMode: Text.Wrap
                    color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs }
 
@@ -70,7 +73,7 @@ Item {
                             y: (modelData.rect[1] - root.shot.origin[1]) * s
                             width: (modelData.rect[2] - modelData.rect[0]) * s
                             height: (modelData.rect[3] - modelData.rect[1]) * s
-                            color: root.hoverId === modelData.id || ma.containsMouse ? "#552f6fed" : "transparent"
+                            color: root.hoverId === modelData.id || ma.containsMouse ? Qt.alpha(Theme.accent, 0.3) : "transparent"
                             border.color: modelData.mapped ? Theme.accent : Theme.warn
                             border.width: root.hoverId === modelData.id || ma.containsMouse ? 3 : 1
                             MouseArea {
@@ -85,7 +88,7 @@ Item {
             // 3) 실제 화면에서 찍기
             RowLayout {
                 visible: root.active; spacing: 8
-                AppButton { text: "🎯 화면에서 직접 찍기"; enabled: !controller.picking
+                AppButton { text: "화면에서 직접 찍기"; iconName: "target"; enabled: !controller.picking
                             onClicked: controller.startLivePick(root.cardId, root.payload.program || "") }
                 Text { text: controller.picking ? "대상 창에서 칸을 클릭하세요 (Esc 취소)" : ""
                        color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
@@ -93,7 +96,7 @@ Item {
             // 4) 글로 설명 / 이름 붙이기
             RowLayout {
                 Layout.fillWidth: true; visible: root.active; spacing: 8
-                TextField {
+                AppTextField {
                     id: desc; Layout.fillWidth: true
                     placeholderText: "글로 설명하기 (예: 오른쪽 위 파란 칸)"
                     font.family: Theme.fontFamily; font.pixelSize: Theme.fs
@@ -103,17 +106,17 @@ Item {
             }
             RowLayout {
                 Layout.fillWidth: true; visible: root.active; spacing: 8
-                TextField {
+                AppTextField {
                     id: nameField; Layout.fillWidth: true
                     placeholderText: "이 칸을 부를 이름 (이름이 없던 칸이면 입력)"
                     font.family: Theme.fontFamily; font.pixelSize: Theme.fs
                 }
-                CheckBox { id: remember; checked: true; text: "다음에도 쓰게 저장"; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
+                AppCheckBox { id: remember; checked: true; text: "다음에도 쓰게 저장"; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
                 AppButton { text: "해당 없음"; onClicked: controller.pickNone(root.cardId) }
             }
             Text {
                 visible: !root.active
-                text: (root.state === "answered" ? "✓ " : "⊘ ") + (root.summary || (root.state === "cancelled" ? "취소됨" : "만료됨"))
+                text: (root.state === "answered" ? "✓ " : "– ") + (root.summary || (root.state === "cancelled" ? "취소됨" : "만료됨"))
                 color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1
             }
         }

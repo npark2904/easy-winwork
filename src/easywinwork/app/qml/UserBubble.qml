@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 
+// 내가 보낸 말: 옅은 바탕 말풍선(꼬리·그림자 없음)
 Item {
     id: root
     property string text: ""
@@ -8,23 +9,24 @@ Item {
     implicitHeight: bubble.height
     Rectangle {
         id: bubble
-        width: Math.min(root.width * 0.78, col.implicitWidth + 28)
+        width: Math.min(root.width * 0.78, col.implicitWidth + 32)
         height: col.implicitHeight + 20
         x: root.width - width
-        radius: 14
+        radius: Theme.radiusBubble
         color: Theme.userBubble
         ColumnLayout {
             id: col
-            x: 14; y: 10
-            width: bubble.width - 28
+            x: 16; y: 10
+            width: bubble.width - 32
             spacing: 6
             TextEdit {
                 Layout.fillWidth: true
                 text: root.text
                 readOnly: true; selectByMouse: true
                 wrapMode: TextEdit.Wrap
-                color: Theme.accentText
-                selectionColor: "#1b4fb5"
+                color: Theme.userText
+                selectionColor: Theme.accent
+                selectedTextColor: Theme.accentInk
                 font.family: Theme.fontFamily; font.pixelSize: Theme.fs
             }
             Flow {
@@ -34,10 +36,13 @@ Item {
                 Repeater {
                     model: root.attachments
                     Rectangle {
-                        radius: 6; color: "#1b4fb5"
-                        width: lbl.implicitWidth + 16; height: lbl.implicitHeight + 8
-                        Text { id: lbl; anchors.centerIn: parent; text: "📎 " + modelData; color: "white"
-                               font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
+                        radius: 6; color: Theme.userChip
+                        width: chipRow.implicitWidth + 14; height: 24
+                        RowLayout {
+                            id: chipRow; anchors.centerIn: parent; spacing: 4
+                            Icon { name: "clip"; size: 12; color: Theme.sub }
+                            Text { text: modelData; color: Theme.userText; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
+                        }
                     }
                 }
             }

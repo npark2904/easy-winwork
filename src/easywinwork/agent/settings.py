@@ -22,7 +22,7 @@ class Settings:
     highlight_active: bool = True  # AI가 조작 중인 칸을 대상 창 위에 강조 표시
     allowed_apps: list[str] = field(default_factory=list)  # 비어 있으면 화면 지도가 있는 모든 앱
     hide_to_tray: bool = True  # 창을 닫으면 트레이로
-    dark: bool = False  # 어두운 화면
+    theme: str = "quiet"  # 화면 테마(quiet 밝음 / dark 어두움). 새 테마는 app/qml/Theme.qml에 추가
 
     def save(self, path: Path | str = DEFAULT_PATH) -> None:
         p = Path(path)
@@ -39,6 +39,8 @@ class Settings:
             except (OSError, ValueError):
                 return s
             known = {f.name: f for f in fields(cls)}
+            if raw.get("dark") is True and "theme" not in raw:  # 옛 설정(dark 스위치) 변환
+                raw["theme"] = "dark"
             for k, v in raw.items():
                 if k in known and isinstance(v, type(getattr(s, k))):
                     setattr(s, k, v)

@@ -13,8 +13,8 @@ Dialog {
     standardButtons: Dialog.NoButton
     property string editId: ""
     property string error: ""
-    background: Rectangle { radius: 12; color: Theme.panel; border.color: Theme.border }
-    header: Text { text: "📖 규칙 사전"; padding: 16; font.bold: true; font.pixelSize: Theme.fs + 2; color: Theme.text; font.family: Theme.fontFamily }
+    background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
+    header: Text { text: "규칙 사전"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
     onOpened: { learn.refreshRules(""); search.text = ""; clearForm() }
 
     function clearForm() { editId = ""; error = ""; kindBox.currentIndex = 0; fieldF.text = ""; matchF.text = ""; toF.text = ""; noteF.text = "" }
@@ -24,7 +24,7 @@ Dialog {
         spacing: 10
         Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                text: "AI가 같은 질문을 두 번 하지 않도록 가르쳐 둔 규칙입니다. 요청과 관련된 규칙만 AI에게 전달됩니다." }
-        TextField { id: search; Layout.fillWidth: true; placeholderText: "검색 (말, 값, 칸 이름)"; font.family: Theme.fontFamily
+        AppTextField { id: search; Layout.fillWidth: true; placeholderText: "검색 (말, 값, 칸 이름)"; font.family: Theme.fontFamily
                     onTextChanged: learn.refreshRules(text) }
         ListView {
             id: lv
@@ -33,7 +33,7 @@ Dialog {
             model: learn.model
             ScrollBar.vertical: ScrollBar { }
             delegate: Rectangle {
-                width: lv.width; height: col.implicitHeight + 14; radius: 8; color: Theme.toolBg
+                width: lv.width; height: col.implicitHeight + 14; radius: Theme.radius; color: Theme.toolBg
                 Column {
                     id: col; x: 10; y: 7; width: parent.width - 150; spacing: 2
                     Text { width: parent.width; wrapMode: Text.Wrap; text: "[" + kindLabel + "] " + summary
@@ -60,13 +60,13 @@ Dialog {
             Text { text: "종류"; color: Theme.text; font.family: Theme.fontFamily }
             ComboBox { id: kindBox; Layout.fillWidth: true; model: learn.ruleKinds(); textRole: "label"; font.family: Theme.fontFamily }
             Text { text: "칸 이름"; color: Theme.text; font.family: Theme.fontFamily }
-            TextField { id: fieldF; Layout.fillWidth: true; placeholderText: "(비우면 모든 칸)"; font.family: Theme.fontFamily }
+            AppTextField { id: fieldF; Layout.fillWidth: true; placeholderText: "(비우면 모든 칸)"; font.family: Theme.fontFamily }
             Text { text: "이런 말이 나오면"; color: Theme.text; font.family: Theme.fontFamily }
-            TextField { id: matchF; Layout.columnSpan: 3; Layout.fillWidth: true; placeholderText: "쉼표로 구분: KS K 0850, KSK0850"; font.family: Theme.fontFamily }
+            AppTextField { id: matchF; Layout.columnSpan: 3; Layout.fillWidth: true; placeholderText: "쉼표로 구분: KS K 0850, KSK0850"; font.family: Theme.fontFamily }
             Text { text: "정식 값"; color: Theme.text; font.family: Theme.fontFamily }
-            TextField { id: toF; Layout.fillWidth: true; placeholderText: "(동의어·값 변환)"; font.family: Theme.fontFamily }
+            AppTextField { id: toF; Layout.fillWidth: true; placeholderText: "(동의어·값 변환)"; font.family: Theme.fontFamily }
             Text { text: "메모"; color: Theme.text; font.family: Theme.fontFamily }
-            TextField { id: noteF; Layout.fillWidth: true; placeholderText: "(예외·설명)"; font.family: Theme.fontFamily }
+            AppTextField { id: noteF; Layout.fillWidth: true; placeholderText: "(예외·설명)"; font.family: Theme.fontFamily }
         }
         Text { visible: dlg.error !== ""; text: dlg.error; color: Theme.danger; wrapMode: Text.Wrap; Layout.fillWidth: true
                font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }

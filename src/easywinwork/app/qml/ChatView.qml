@@ -72,11 +72,13 @@ Item {
                     implicitHeight: nt.implicitHeight + 10
                     Rectangle {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        width: Math.min(parent.width, nt.implicitWidth + 28); height: nt.implicitHeight + 10; radius: 8
+                        width: Math.min(parent.width, nt.implicitWidth + 28 + 22); height: nt.implicitHeight + 10; radius: Theme.radius
                         color: model.level === "info" ? Theme.toolBg : Theme.warnBg
-                        Text { id: nt; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 28)
-                               wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
-                               text: (model.level === "info" ? "ℹ " : "⚠ ") + (model.text || "")
+                        Icon { x: 10; anchors.verticalCenter: parent.verticalCenter; size: 14
+                               name: model.level === "info" ? "info" : "alert"; color: model.level === "info" ? Theme.sub : Theme.warn }
+                        Text { id: nt; x: 30; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, parent.width - 40)
+                               wrapMode: Text.Wrap
+                               text: model.text || ""
                                color: Theme.text; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
                     }
                 }
@@ -87,10 +89,11 @@ Item {
                     implicitHeight: er.height
                     Rectangle {
                         id: er
-                        width: parent.width; height: et.implicitHeight + 24; radius: 12
+                        width: parent.width; height: et.implicitHeight + 24; radius: Theme.radiusCard
                         color: Theme.errBg; border.color: Theme.danger
-                        Text { id: et; x: 16; y: 12; width: parent.width - 32; wrapMode: Text.Wrap
-                               text: "✗ " + (model.text || ""); color: Theme.text; font.pixelSize: Theme.fs; font.family: Theme.fontFamily }
+                        Icon { x: 16; y: 14; name: "x"; size: 16; color: Theme.danger; weight: 2.4 }
+                        Text { id: et; x: 40; y: 12; width: parent.width - 56; wrapMode: Text.Wrap
+                               text: (model.text || ""); color: Theme.text; font.pixelSize: Theme.fs; font.family: Theme.fontFamily }
                     }
                 }
             }
@@ -108,7 +111,7 @@ Item {
     AppButton {
         visible: !root.stick
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 10 }
-        text: "↓ 새 내용"; primary: true
+        text: "새 내용"; iconName: "arrowdown"; primary: true
         onClicked: { root.stick = true; list.positionViewAtEnd() }
     }
 
@@ -120,7 +123,7 @@ Item {
                font.pixelSize: 22; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
         Text { anchors.horizontalCenter: parent.horizontalCenter
                text: controller.targetTitle.length > 0 ? "사용 중인 창: " + controller.targetTitle + "\n예) 현재 화면을 알려줘 / @이름 으로 창을 지정할 수도 있습니다."
-                                                       : "아래의 '＋ 창 추가'(또는 입력창에서 @)로 AI가 쓸 창을 고르세요.\n창을 안 골라도 요청하면 AI가 어느 창인지 물어봅니다."
+                                                       : "아래의 '창 추가'(또는 입력창에서 @)로 AI가 쓸 창을 고르세요.\n창을 안 골라도 요청하면 AI가 어느 창인지 물어봅니다."
                horizontalAlignment: Text.AlignHCenter
                color: Theme.sub; font.pixelSize: Theme.fs; font.family: Theme.fontFamily }
     }

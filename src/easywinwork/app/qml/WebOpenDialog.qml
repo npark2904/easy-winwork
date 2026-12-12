@@ -10,8 +10,8 @@ Dialog {
     anchors.centerIn: parent
     width: Math.min(560, parent.width - 40)
     standardButtons: Dialog.NoButton
-    background: Rectangle { radius: 12; color: Theme.panel; border.color: Theme.border }
-    header: Text { text: "🌐 웹 열기 (전용 브라우저)"; padding: 16; font.bold: true; font.pixelSize: Theme.fs + 2
+    background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
+    header: Text { text: "웹 열기 (전용 브라우저)"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle
                    color: Theme.text; font.family: Theme.fontFamily }
     onAboutToShow: urlField.text = controller.settingsMap.web_home_url
     function go() { controller.openWebBrowser(urlField.text); dlg.close() }
@@ -22,7 +22,7 @@ Dialog {
                text: "AI가 웹 페이지를 읽고 입력·클릭하려면 이 버튼으로 연 전용 브라우저를 써야 합니다. 평소 쓰는 브라우저는 읽기만 가능합니다. "
                      + "전용 브라우저에서 사내 시스템에 한 번 로그인하면 다음에도 유지됩니다(평소 브라우저의 로그인과는 별개)." }
         Text { text: "열 주소 (비워도 됩니다)"; color: Theme.text; font.family: Theme.fontFamily }
-        TextField { id: urlField; Layout.fillWidth: true; placeholderText: "예: https://사내시스템주소"; font.family: Theme.fontFamily
+        AppTextField { id: urlField; Layout.fillWidth: true; placeholderText: "예: https://사내시스템주소"; font.family: Theme.fontFamily
                     onAccepted: dlg.go() }
         RowLayout {
             Layout.fillWidth: true

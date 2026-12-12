@@ -11,8 +11,8 @@ Dialog {
     standardButtons: Dialog.NoButton
     onAboutToShow: controller.refreshAuth()
     readonly property var s: controller.settingsMap
-    background: Rectangle { radius: 12; color: Theme.panel; border.color: Theme.border }
-    header: Text { text: "설정"; padding: 16; font.bold: true; font.pixelSize: Theme.fs + 2; color: Theme.text; font.family: Theme.fontFamily }
+    background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
+    header: Text { text: "설정"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
 
     contentItem: ColumnLayout {
         spacing: 12
@@ -20,7 +20,7 @@ Dialog {
             Layout.fillWidth: true; spacing: 10
             Text { text: "AI 연결"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
             Text { text: controller.authText; Layout.fillWidth: true; font.family: Theme.fontFamily
-                   color: controller.authOk ? "#2e9e5b" : Theme.warn }
+                   color: controller.authOk ? Theme.ok : Theme.warn }
             AppButton { text: controller.authOk ? "다시 로그인" : "로그인"; primary: !controller.authOk; onClicked: controller.login() }
         }
         Text { text: "Claude 구독 계정으로 로그인합니다(브라우저가 열립니다). API 키 방식은 나중에 필요할 때 설정합니다."
@@ -44,32 +44,37 @@ Dialog {
                 font.family: Theme.fontFamily
             }
             Text { text: "대화 기록 저장"; color: Theme.text; font.family: Theme.fontFamily }
-            Switch { checked: dlg.s.history_enabled; onToggled: controller.setSetting("history_enabled", checked)
+            AppSwitch { checked: dlg.s.history_enabled; onToggled: controller.setSetting("history_enabled", checked)
                      text: checked ? "저장(암호화)" : "저장 안 함"; font.family: Theme.fontFamily }
             Text { text: "보관 기간(일)"; color: Theme.text; font.family: Theme.fontFamily }
             SpinBox { from: 1; to: 365; value: dlg.s.retention_days; editable: true
                       onValueModified: controller.setSetting("retention_days", value) }
             Text { text: "화면 캡처를 AI에 전송"; color: Theme.text; font.family: Theme.fontFamily }
-            Switch { checked: dlg.s.allow_screenshots; onToggled: controller.setSetting("allow_screenshots", checked)
+            AppSwitch { checked: dlg.s.allow_screenshots; onToggled: controller.setSetting("allow_screenshots", checked)
                      text: checked ? "허용" : "차단(글자 정보만)"; font.family: Theme.fontFamily }
             Text { text: "계획 승인 후 같은 버튼"; color: Theme.text; font.family: Theme.fontFamily }
-            Switch { checked: dlg.s.preapprove_plan; onToggled: controller.setSetting("preapprove_plan", checked)
+            AppSwitch { checked: dlg.s.preapprove_plan; onToggled: controller.setSetting("preapprove_plan", checked)
                      text: checked ? "다시 묻지 않음" : "매번 묻기"; font.family: Theme.fontFamily }
             Text { text: "조작 중인 칸 강조"; color: Theme.text; font.family: Theme.fontFamily }
-            Switch { checked: dlg.s.highlight_active; onToggled: controller.setSetting("highlight_active", checked)
+            AppSwitch { checked: dlg.s.highlight_active; onToggled: controller.setSetting("highlight_active", checked)
                      text: checked ? "대상 창 위에 표시" : "표시 안 함"; font.family: Theme.fontFamily }
             Text { text: "실제 키보드·마우스 입력"; color: Theme.text; font.family: Theme.fontFamily }
-            Switch { checked: dlg.s.allow_real_input; onToggled: controller.setSetting("allow_real_input", checked)
+            AppSwitch { checked: dlg.s.allow_real_input; onToggled: controller.setSetting("allow_real_input", checked)
                      text: checked ? "허용(창이 앞으로 나옴)" : "금지(창 메시지만)"; font.family: Theme.fontFamily }
             Text { text: "허용 앱(쉼표로 구분)"; color: Theme.text; font.family: Theme.fontFamily }
-            TextField { Layout.fillWidth: true; text: dlg.s.allowed_apps; placeholderText: "비우면 화면 지도가 있는 모든 앱"
+            AppTextField { Layout.fillWidth: true; text: dlg.s.allowed_apps; placeholderText: "비우면 화면 지도가 있는 모든 앱"
                         onEditingFinished: controller.setSetting("allowed_apps", text); font.family: Theme.fontFamily }
             Text { text: "창 닫기"; color: Theme.text; font.family: Theme.fontFamily }
-            Switch { checked: dlg.s.hide_to_tray; onToggled: controller.setSetting("hide_to_tray", checked)
+            AppSwitch { checked: dlg.s.hide_to_tray; onToggled: controller.setSetting("hide_to_tray", checked)
                      text: checked ? "트레이로 숨김" : "프로그램 종료"; font.family: Theme.fontFamily }
-            Text { text: "화면 색"; color: Theme.text; font.family: Theme.fontFamily }
-            Switch { checked: dlg.s.dark; onToggled: controller.setSetting("dark", checked)
-                     text: checked ? "어둡게" : "밝게"; font.family: Theme.fontFamily }
+            Text { text: "화면 테마"; color: Theme.text; font.family: Theme.fontFamily }
+            ComboBox {
+                Layout.fillWidth: true
+                model: Theme.names.map(function (n) { return Theme.labels[n] })
+                currentIndex: Math.max(0, Theme.names.indexOf(dlg.s.theme))
+                onActivated: controller.setSetting("theme", Theme.names[currentIndex])
+                font.family: Theme.fontFamily
+            }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -87,6 +92,6 @@ Dialog {
         standardButtons: Dialog.Yes | Dialog.No
         onAccepted: controller.deleteAllHistory()
         contentItem: Text { text: "저장된 모든 대화가 지워지며 되돌릴 수 없습니다."; color: Theme.text; font.family: Theme.fontFamily; padding: 12 }
-        background: Rectangle { radius: 10; color: Theme.panel; border.color: Theme.border }
+        background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     }
 }

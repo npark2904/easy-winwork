@@ -45,6 +45,14 @@
 - 기본 테마: **A(quiet)**, 어두운 버전 **C(dark)**. 나중에 B(fluent) 등은 팔레트 하나 추가로 끝나게 한다. 지금의 "다크 모드" 스위치는 테마 선택으로 바꾼다(설정 키 `dark` → `theme`, 옛 값은 읽어서 변환).
 - 한계: 레이아웃 자체(사이드바 위치 등)를 바꾸는 테마는 토큰으로 안 되고 화면 코드를 고쳐야 한다.
 
+### 구현 현황 (2026-12-12)
+- `app/qml/Theme.qml`: 팔레트 `quiet`(A)·`dark`(C), 설정 키 `theme`(옛 `dark` 값은 읽을 때 변환). **새 테마 추가법**: `palettes`에 항목 하나 + `names`·`labels`에 이름 추가 → 설정의 "화면 테마"에 나타남. 모서리(`r`·`rc`·`rb`)·단계 글꼴(`stepMono`)도 팔레트에 포함.
+- 아이콘: `app/icons.py`의 `PATHS`(SVG 경로 사전)와 `IconProvider`(`image://icon/<이름>/<색>/<굵기>`), QML에서는 `Icon { name: "check"; color: ...; size: 16 }`. 아이콘을 더할 때는 `PATHS`에 추가. 이모지는 쓰지 않는다.
+- 공통 부품: `AppButton`(`iconName`, `primary`/`danger`/`plain`), `AppTextField`, `AppCheckBox`, `AppSwitch`, `Card`. 새 화면에서는 기본 `TextField`·`CheckBox`·`Switch`·`Button`을 직접 쓰지 말고 이것들을 쓴다. (ComboBox·SpinBox·TabBar는 아직 기본 모양.)
+- 마크다운 링크 색은 `docStyler`(`app/icons.py`)가 테마 포인트 색으로 칠한다(TextEdit에 링크 색 속성이 없어서).
+- **QML 함정**: 속성 이름을 `on` + 대문자로 시작하면(예: `onAccent`) 신호 처리기로 취급돼 값이 검은색이 된다 → 글자색은 `accentInk`·`dangerInk`처럼 짓는다.
+- 눈으로 확인: `EWW_SHOT_DIR=폴더 python tests/ui_scenarios.py render`(밝은/어두운 두 테마와 설정 창 캡처), `multi_window` 등.
+
 ## 6. 작업 방법과 확인
 - 순서: ① `Theme.qml` 팔레트 구조 ② 아이콘 세트 교체 ③ 메시지 영역(AI flat·진행 단계·승인 카드) ④ 사용 중인 창 칩 줄·창 추가 목록 ⑤ 입력창·설정·기타 대화 상자.
 - 단계마다 **offscreen 화면 캡처**(`tests/ui_scenarios.py`의 장면)로 눈으로 확인하고, 밝은/어두운 두 테마 모두 본다. `tests/test_app_ui.py`는 계속 통과해야 한다.

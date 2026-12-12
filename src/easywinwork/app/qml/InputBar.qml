@@ -6,7 +6,7 @@ import QtQuick.Dialogs
 Item {
     id: root
     objectName: "inputBar"
-    implicitHeight: col.implicitHeight + 24
+    implicitHeight: col.implicitHeight + 28
     function submit() {
         if (controller.busy || controller.readOnly) return
         var t = input.text.trim()
@@ -48,19 +48,19 @@ Item {
         padding: 4
         focus: false
         closePolicy: Popup.CloseOnEscape
-        background: Rectangle { radius: 10; color: Theme.panel; border.color: Theme.accent }
+        background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.line2 }
         contentItem: ListView {
             id: mentionList
             implicitHeight: Math.min(contentHeight, 260)
             model: root.mentionItems
             clip: true; currentIndex: 0
             delegate: Rectangle {
-                width: mentionList.width; height: 34; radius: 6
+                width: mentionList.width; height: 34; radius: Theme.radius - 2
                 color: index === mentionList.currentIndex ? Theme.hover : "transparent"
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
-                    Text { text: modelData.kind === "use" ? (modelData.access === "read" ? "📖" : "✋") : "＋"
-                           color: modelData.kind === "use" ? Theme.ok : Theme.accent; font.family: Theme.fontFamily }
+                    Icon { name: modelData.kind === "use" ? (modelData.access === "read" ? "eye" : "pointer") : "plus"; size: 16
+                           color: modelData.kind === "use" ? Theme.ok : Theme.accent }
                     Text { Layout.fillWidth: true; elide: Text.ElideRight; text: modelData.label; color: Theme.text
                            font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
                     Text { text: modelData.kind === "use" ? "사용 중" : "추가해서 사용"; color: Theme.sub
@@ -83,20 +83,21 @@ Item {
 
     ColumnLayout {
         id: col
-        x: 20; y: 12; width: root.width - 40; spacing: 8
+        x: 20; y: 14; width: root.width - 40; spacing: 8
 
         Flow {
             Layout.fillWidth: true; spacing: 6; visible: attachModel.rowCount() > 0
             Repeater {
                 model: attachModel
                 Rectangle {
-                    radius: 8; color: Theme.toolBg; border.color: Theme.border
+                    radius: Theme.radius; color: Theme.toolBg; border.color: Theme.border
                     width: chip.implicitWidth + 16; height: 30
                     RowLayout {
                         id: chip; anchors.centerIn: parent; spacing: 6
-                        Text { text: "📎 " + name + "  · " + kind + (state === "읽는 중" ? " (읽는 중…)" : "")
+                        Icon { name: "clip"; size: 14; color: Theme.sub }
+                        Text { text: name + "  · " + kind + (state === "읽는 중" ? " (읽는 중…)" : "")
                                color: Theme.text; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
-                        Text { text: "✕"; color: Theme.sub; font.pixelSize: 12
+                        Icon { name: "x"; size: 12; color: Theme.sub
                                MouseArea { anchors.fill: parent; anchors.margins: -4; cursorShape: Qt.PointingHandCursor
                                            onClicked: controller.removeAttachment(index) } }
                     }
@@ -106,27 +107,31 @@ Item {
             }
         }
 
-        RowLayout {
-            Layout.fillWidth: true; spacing: 8
-            AppButton { text: "📎"; plain: true; enabled: !controller.readOnly; onClicked: fileDlg.open()
-                        ToolTip.visible: hovered; ToolTip.text: "파일 첨부 (끌어다 놓기·붙여넣기도 됩니다)" }
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: Math.min(Math.max(scroll.contentHeight + 16, 44), 150)
-                radius: 12; color: Theme.panel
-                border.color: input.activeFocus ? Theme.accent : Theme.border
+        Rectangle {
+            id: box
+            Layout.fillWidth: true
+            implicitHeight: inner.implicitHeight + 16
+            radius: Theme.radiusCard; color: Theme.panel
+            border.width: input.activeFocus ? 2 : 1
+            border.color: input.activeFocus ? Theme.accent : Theme.line2
+            ColumnLayout {
+                id: inner
+                x: 12; y: 8; width: box.width - 24; spacing: 2
                 ScrollView {
                     id: scroll
-                    anchors.fill: parent; anchors.margins: 8
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(Math.max(input.contentHeight + 12, 36), 140)
                     TextArea {
                         id: input
                         objectName: "inputText"
                         enabled: !controller.readOnly
                         placeholderText: controller.readOnly ? "이전 대화는 읽기만 가능합니다. '새 대화'로 이어가세요."
-                                         : "요청을 입력하세요  (Enter 전송 · Shift+Enter 줄바꿈 · @로 창 지정)"
+                                         : "요청을 입력하세요"
                         wrapMode: TextArea.Wrap
                         color: Theme.text; placeholderTextColor: Theme.sub
+                        selectionColor: Theme.accent; selectedTextColor: Theme.accentInk
                         font.family: Theme.fontFamily; font.pixelSize: Theme.fs
+                        leftPadding: 2; rightPadding: 2; topPadding: 6; bottomPadding: 6
                         background: null
                         onTextChanged: root.updateMention()
                         onCursorPositionChanged: root.updateMention()
@@ -150,12 +155,21 @@ Item {
                         }
                     }
                 }
-            }
-            AppButton {
-                text: controller.busy ? "■ 중지" : "보내기"
-                primary: !controller.busy; danger: controller.busy
-                enabled: controller.busy || (!controller.readOnly && (input.text.trim().length > 0 || attachModel.rowCount() > 0))
-                onClicked: controller.busy ? controller.stop() : root.submit()
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 6
+                    AppButton { iconName: "clip"; iconSize: 18; plain: true; enabled: !controller.readOnly; onClicked: fileDlg.open()
+                                topPadding: 5; bottomPadding: 5; leftPadding: 8; rightPadding: 8
+                                ToolTip.visible: hovered; ToolTip.text: "파일 첨부 (끌어다 놓기·붙여넣기도 됩니다)" }
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
+                           text: "Enter 전송 · Shift+Enter 줄바꿈 · @로 창 지정" }
+                    AppButton {
+                        text: controller.busy ? "중지" : "보내기"
+                        iconName: controller.busy ? "stop" : "send"
+                        primary: !controller.busy; danger: controller.busy
+                        enabled: controller.busy || (!controller.readOnly && (input.text.trim().length > 0 || attachModel.rowCount() > 0))
+                        onClicked: controller.busy ? controller.stop() : root.submit()
+                    }
+                }
             }
         }
     }

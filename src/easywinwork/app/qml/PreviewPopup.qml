@@ -11,7 +11,7 @@ Dialog {
     height: Math.min(520, parent.height - 60)
     standardButtons: Dialog.Close
     title: info.name || "미리보기"
-    background: Rectangle { radius: 12; color: Theme.panel; border.color: Theme.border }
+    background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     function show(m) { info = m; open() }
 
     contentItem: ColumnLayout {

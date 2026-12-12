@@ -13,7 +13,7 @@ ApplicationWindow {
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fs
 
-    Binding { target: Theme; property: "dark"; value: !!controller.settingsMap.dark }
+    Binding { target: Theme; property: "name"; value: controller.settingsMap.theme || "quiet" }
 
     // 기본 부품(글상자·체크·콤보 등)이 밝게/어둡게를 따르도록 팔레트를 맞춘다
     palette.window: Theme.bg
@@ -24,7 +24,9 @@ ApplicationWindow {
     palette.button: Theme.panel
     palette.buttonText: Theme.text
     palette.highlight: Theme.accent
-    palette.highlightedText: "white"
+    palette.highlightedText: Theme.accentInk
+    palette.link: Theme.accent
+    palette.linkVisited: Theme.accent
     palette.placeholderText: Theme.sub
     palette.mid: Theme.border
     palette.midlight: Theme.border
@@ -64,11 +66,12 @@ ApplicationWindow {
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 20; anchors.rightMargin: 12; spacing: 10
                     Text { text: controller.conversationTitle; elide: Text.ElideRight; Layout.maximumWidth: 320
-                           color: Theme.text; font.bold: true; font.pixelSize: Theme.fs + 1; font.family: Theme.fontFamily }
+                           color: Theme.text; font.bold: true; font.pixelSize: Theme.fsTitle; font.family: Theme.fontFamily }
                     Item { Layout.fillWidth: true }
-                    AppButton { text: "🌐 웹 열기"; onClicked: webDlg.open() }
-                    AppButton { text: "■ 중지"; danger: true; visible: controller.busy; onClicked: controller.stop() }
-                    AppButton { text: controller.panelOpen ? "▶ 패널" : "◀ 패널"; plain: true; onClicked: controller.togglePanel() }
+                    AppButton { text: "웹 열기"; iconName: "globe"; plain: true; onClicked: webDlg.open() }
+                    AppButton { text: "중지"; iconName: "stop"; danger: true; visible: controller.busy; onClicked: controller.stop() }
+                    AppButton { iconName: "panel"; iconSize: 18; plain: true; onClicked: controller.togglePanel()
+                                ToolTip.visible: hovered; ToolTip.text: controller.panelOpen ? "오른쪽 패널 닫기" : "오른쪽 패널 열기" }
                 }
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
             }
@@ -102,7 +105,7 @@ ApplicationWindow {
         anchors.fill: parent
         onEntered: (d) => { d.accepted = d.hasUrls }
         onDropped: (d) => { if (d.hasUrls) controller.addFiles(d.urls) }
-        Rectangle { visible: parent.containsDrag; anchors.fill: parent; color: "#332f6fed"; border.color: Theme.accent; border.width: 3
+        Rectangle { visible: parent.containsDrag; anchors.fill: parent; color: Qt.alpha(Theme.accent, 0.12); border.color: Theme.accent; border.width: 3
                     Text { anchors.centerIn: parent; text: "여기에 놓으면 첨부됩니다"; color: Theme.accent; font.pixelSize: 22; font.bold: true } }
     }
 
@@ -123,7 +126,7 @@ ApplicationWindow {
         onAccepted: controller.openLink(url)
         contentItem: Text { text: "다음 주소를 기본 브라우저로 엽니다:\n" + linkDlg.url; wrapMode: Text.WrapAnywhere
                             color: Theme.text; padding: 12; font.family: Theme.fontFamily }
-        background: Rectangle { radius: 10; color: Theme.panel; border.color: Theme.border }
+        background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     }
 
     // 알림(토스트)
@@ -132,7 +135,7 @@ ApplicationWindow {
         opacity: 0
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 90 }
         width: Math.min(parent.width - 80, toastText.implicitWidth + 36); height: toastText.implicitHeight + 20
-        radius: 10; color: "#2b2f36"
+        radius: Theme.radius + 2; color: Theme.toastBg
         Behavior on opacity { NumberAnimation { duration: 200 } }
         Text { id: toastText; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 36)
                wrapMode: Text.Wrap; color: "white"; font.pixelSize: Theme.fs - 1; font.family: Theme.fontFamily }

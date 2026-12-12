@@ -4,8 +4,9 @@ Rectangle {
     id: c
     property color tint: Theme.panel
     property color edge: Theme.border
-    radius: 12
+    property int edgeWidth: 1
+    radius: Theme.radiusCard
     color: tint
     border.color: edge
-    border.width: 1
+    border.width: edgeWidth
 }

@@ -5,7 +5,7 @@ Rectangle {
     property string code: ""
     property string lang: ""
     implicitHeight: body.implicitHeight + 24
-    radius: 8
+    radius: Theme.radius
     color: Theme.codeBg
     border.color: Theme.border
     Text {
@@ -20,6 +20,7 @@ Rectangle {
         readOnly: true; selectByMouse: true
         wrapMode: TextEdit.WrapAnywhere
         color: Theme.text
+        selectionColor: Theme.accent; selectedTextColor: Theme.accentInk
         font.family: Theme.monoFamily; font.pixelSize: Theme.fs - 1
     }
 }

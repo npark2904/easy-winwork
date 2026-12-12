@@ -8,7 +8,7 @@ Rectangle {
     implicitHeight: grid.implicitHeight + 2
     implicitWidth: grid.implicitWidth + 2
     color: "transparent"
-    border.color: Theme.border; border.width: 1; radius: 6
+    border.color: Theme.border; border.width: 1; radius: Theme.radius
     clip: true
     GridLayout {
         id: grid

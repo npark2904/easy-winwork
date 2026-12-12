@@ -277,7 +277,7 @@ class ChatController(QObject):
         return {"model": s.model, "effort": s.effort, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
                 "preapprove_plan": s.preapprove_plan, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
-                "hide_to_tray": s.hide_to_tray, "dark": s.dark}
+                "hide_to_tray": s.hide_to_tray, "theme": s.theme}
 
     @Property(str, constant=True)
     def hotkeyText(self):

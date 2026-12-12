@@ -10,16 +10,17 @@ Rectangle {
     signal openMapEditor()
     ColumnLayout {
         anchors.fill: parent; anchors.margins: 12; spacing: 10
-        AppButton { Layout.fillWidth: true; text: "＋ 새 대화"; primary: true; onClicked: controller.newChat() }
-        Text { text: "이전 대화"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+        AppButton { Layout.fillWidth: true; text: "새 대화"; iconName: "plus"; primary: true; onClicked: controller.newChat() }
+        Text { text: "이전 대화"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily; Layout.topMargin: 4; leftPadding: 4 }
         ListView {
             id: lv
             Layout.fillWidth: true; Layout.fillHeight: true
             model: convModel; clip: true; spacing: 2
             ScrollBar.vertical: ScrollBar { }
             delegate: Rectangle {
-                width: lv.width; height: 50; radius: 8
+                width: lv.width; height: 50; radius: Theme.radius
                 color: active ? Theme.hover : (m.containsMouse ? Theme.hover : "transparent")
+                Rectangle { visible: active; width: 3; height: 22; radius: 1.5; color: Theme.accent; x: 0; anchors.verticalCenter: parent.verticalCenter }
                 MouseArea { id: m; anchors.fill: parent; hoverEnabled: true; onClicked: controller.openConversation(id) }
                 Column {
                     anchors { left: parent.left; right: del.left; verticalCenter: parent.verticalCenter; leftMargin: 10; rightMargin: 4 }
@@ -27,10 +28,10 @@ Rectangle {
                            font.pixelSize: Theme.fs - 1; font.family: Theme.fontFamily }
                     Text { text: updated; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
                 }
-                Text {
+                Icon {
                     id: del; visible: m.containsMouse || delArea.containsMouse
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter; rightMargin: 10 }
-                    text: "🗑"; font.pixelSize: 14
+                    name: "trash"; size: 16; color: delArea.containsMouse ? Theme.danger : Theme.sub
                     MouseArea { id: delArea; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor; onClicked: controller.deleteConversation(id) }
                 }
@@ -40,8 +41,8 @@ Rectangle {
                    text: controller.settingsMap.history_enabled ? "저장된 대화가 없습니다." : "대화 기록 저장이 꺼져 있습니다."
                    color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
         }
-        AppButton { Layout.fillWidth: true; text: "🗺 화면 지도 편집"; plain: true; enabled: controller.targetTitle !== ""; onClicked: root.openMapEditor() }
-        AppButton { Layout.fillWidth: true; text: "📖 규칙 사전"; plain: true; onClicked: root.openRules() }
-        AppButton { Layout.fillWidth: true; text: "⚙ 설정"; plain: true; onClicked: root.openSettings() }
+        AppButton { Layout.fillWidth: true; text: "화면 지도 편집"; alignLeft: true; iconName: "map"; plain: true; enabled: controller.targetTitle !== ""; onClicked: root.openMapEditor() }
+        AppButton { Layout.fillWidth: true; text: "규칙 사전"; alignLeft: true; iconName: "book"; plain: true; onClicked: root.openRules() }
+        AppButton { Layout.fillWidth: true; text: "설정"; alignLeft: true; iconName: "sliders"; plain: true; onClicked: root.openSettings() }
     }
 }

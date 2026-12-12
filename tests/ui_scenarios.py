@@ -114,11 +114,30 @@ def s_render(tmp):
     img = gui.window.grabWindow()
     assert img.width() >= 1000 and not img.isNull()
     shot(gui, "demo")
-    ctl.setSetting("dark", True)
+    from PySide6.QtCore import QMetaObject, QObject, Qt as _Qt
+    cv = gui.window.findChild(QObject, "chatView")
+    QMetaObject.invokeMethod(cv, "toTop", _Qt.ConnectionType.DirectConnection)
+    for _ in range(15):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    shot(gui, "demo_top")
+    ctl.setSetting("theme", "dark")
     for _ in range(20):
         QCoreApplication.processEvents()
         time.sleep(0.02)
     shot(gui, "demo_dark")
+    for th in ("dark", "quiet"):  # 설정 창(입력칸·스위치·콤보)을 두 테마로
+        ctl.setSetting("theme", th)
+        dlg = gui.window.findChild(QObject, "settingsDlg")
+        QMetaObject.invokeMethod(dlg, "open", _Qt.ConnectionType.DirectConnection)
+        for _ in range(25):
+            QCoreApplication.processEvents()
+            time.sleep(0.02)
+        shot(gui, "settings_" + th)
+        QMetaObject.invokeMethod(dlg, "close", _Qt.ConnectionType.DirectConnection)
+        for _ in range(10):
+            QCoreApplication.processEvents()
+            time.sleep(0.02)
     check_qml(gui)
     assert kinds(ctl) == ["user", "progress", "ai", "ask", "pick", "approve", "notice", "error"], kinds(ctl)
     ctl.shutdown()
