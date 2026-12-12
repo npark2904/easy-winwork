@@ -5,6 +5,22 @@
 
 ---
 
+## 2026-12-12 (28) — 자율 진행 S7: 배포 패키지와 보안팀 자료
+
+**한 일**
+- `scripts/build_app_zip.py`: 임베디드 Python(64bit) + `.venv`의 라이브러리(개발·시험 도구, 디자이너·번역 등 불필요한 Qt 부품 제외) + 코드 + 화면 지도(학습 폴더 제외) + 실행 bat + 안내문 + 보안팀 자료 + 파일별 SHA256 목록을 zip으로 만든다. 데이터·키는 넣지 않는다. `--no-cli`(CLI 295MB 제외, 90MB), `--x86-python`(32bit 워커 자리).
+- `scripts/verify_app_zip.py`: 새 폴더에 풀어 풀어 낸 Python으로 라이브러리·GUI 렌더링·워커 기동·번들 CLI 실행·불필요 파일 혼입을 확인. `tests/test_build_zip.py`로 pytest에도 넣음.
+- `doc/SECURITY_BRIEFING.md`(보안팀 협의 자료 초안: 구조·권한, AI로 나가는 데이터와 끄는 방법, 코드로 강제하는 안전장치, 남는 로그, 요청 체크리스트), `doc/DEPLOY.md`(만들기·확인 방법). `client.py`는 `python32\python.exe`도 32bit 워커로 찾는다.
+
+**결과·발견**
+- CLI 포함 zip 245MB(압축), 없이 90MB. 풀어서 GUI(경고 0)·워커·CLI 2.1.345 모두 기동.
+- 임베디드 Python의 `python312._pth`에 `import site`와 `..\src`를 넣어야 pywin32(.pth)와 `-m easywinwork`가 된다.
+- 아직 못 한 것(사람·사내 PC 필요): 실제 사내 PC에서 실행·보안 프로그램 반응, 32bit 워커 패키지, 코드 서명.
+
+**다음 할 일**: S8 웹 어댑터(A2) 코드.
+
+---
+
 ## 2026-12-12 (27) — 자율 진행 S6: 화면 학습과 규칙 사전
 
 **한 일**

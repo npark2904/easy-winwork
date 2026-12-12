@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 VENV32_PY = ROOT / ".venv32" / "Scripts" / "python.exe"
+EMBED32_PY = ROOT / "python32" / "python.exe"  # 배포 zip의 32bit 워커용 Python(선택)
 LOG_DIR = ROOT / "data" / "logs"
 
 
@@ -121,9 +122,10 @@ def _runas(exe: str, params: str, cwd: str) -> int:
 
 def python_for(mode: str) -> str:
     if mode == "x86":
-        if not VENV32_PY.exists():
-            raise RuntimeError("32bit 환경(.venv32)이 없습니다. scripts\\setup_x86.bat을 먼저 실행하세요.")
-        return str(VENV32_PY)
+        for cand in (VENV32_PY, EMBED32_PY):
+            if cand.exists():
+                return str(cand)
+        raise RuntimeError("32bit 환경(.venv32 또는 python32)이 없습니다. 개발 PC는 scripts\\setup_x86.bat을 먼저 실행하세요.")
     return sys.executable
 
 
