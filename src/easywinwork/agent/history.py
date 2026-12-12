@@ -1,0 +1,162 @@
+"""대화 기록 저장소(SQLite + Windows DPAPI 암호화). 명세: doc/specs/chat-ui.md 4-4.
+
+- 제목·내용은 항목마다 DPAPI(현재 Windows 사용자 계정에 묶임)로 암호화한다. 시각·종류만 평문.
+- 스크린샷·첨부 내용·도구 인자/결과 원문은 저장하지 않는다(HistoryRecorder가 걸러냄).
+- 보관 기간이 지난 대화는 `purge`로 지운다.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from . import events as E
+from .types import Event
+
+DEFAULT_PATH = Path(__file__).resolve().parents[3] / "data" / "history" / "history.db"
+DEFAULT_RETENTION_DAYS = 30
+_DESC = "EasyWinWork"
+
+
+def _enc(b: bytes) -> bytes:
+    import win32crypt
+
+    return bytes(win32crypt.CryptProtectData(b, _DESC, None, None, None, 0))
+
+
+def _dec(b: bytes) -> bytes:
+    import win32crypt
+
+    return bytes(win32crypt.CryptUnprotectData(b, None, None, None, 0)[1])
+
+
+def _seal(obj: Any) -> bytes:
+    return _enc(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+
+def _open(b: bytes) -> Any:
+    return json.loads(_dec(b).decode("utf-8"))
+
+
+class HistoryStore:
+    def __init__(self, path: Path | str = DEFAULT_PATH):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._db.executescript(
+            "CREATE TABLE IF NOT EXISTS conv(id TEXT PRIMARY KEY, created REAL, updated REAL, title BLOB);"
+            "CREATE TABLE IF NOT EXISTS item(n INTEGER PRIMARY KEY AUTOINCREMENT, conv TEXT, ts REAL,"
+            " kind TEXT, data BLOB);"
+            "CREATE INDEX IF NOT EXISTS item_conv ON item(conv, n);")
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    # ---------------------------------------------------------------- 쓰기
+    def new_conversation(self, title: str = "") -> str:
+        cid = E.new_id("h")
+        now = time.time()
+        with self._lock:
+            self._db.execute("INSERT INTO conv VALUES(?,?,?,?)", (cid, now, now, _seal(title)))
+            self._db.commit()
+        return cid
+
+    def set_title(self, cid: str, title: str) -> None:
+        with self._lock:
+            self._db.execute("UPDATE conv SET title=? WHERE id=?", (_seal(title), cid))
+            self._db.commit()
+
+    def append(self, cid: str, kind: str, data: dict) -> None:
+        now = time.time()
+        with self._lock:
+            self._db.execute("INSERT INTO item(conv, ts, kind, data) VALUES(?,?,?,?)", (cid, now, kind, _seal(data)))
+            self._db.execute("UPDATE conv SET updated=? WHERE id=?", (now, cid))
+            self._db.commit()
+
+    # ---------------------------------------------------------------- 읽기
+    def conversations(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT id, created, updated, title FROM conv ORDER BY updated DESC").fetchall()
+        return [{"id": i, "created": c, "updated": u, "title": _open(t)} for i, c, u, t in rows]
+
+    def load(self, cid: str) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT ts, kind, data FROM item WHERE conv=? ORDER BY n", (cid,)).fetchall()
+        return [{"ts": ts, "kind": k, "data": _open(d)} for ts, k, d in rows]
+
+    # ---------------------------------------------------------------- 지우기
+    def delete(self, cid: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM item WHERE conv=?", (cid,))
+            self._db.execute("DELETE FROM conv WHERE id=?", (cid,))
+            self._db.commit()
+
+    def delete_all(self) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM item")
+            self._db.execute("DELETE FROM conv")
+            self._db.commit()
+            self._db.execute("VACUUM")  # 지운 내용이 파일에 남지 않게
+
+    def purge(self, days: float = DEFAULT_RETENTION_DAYS, now: float | None = None) -> int:
+        """마지막 활동이 `days`일 이전인 대화를 지운다. 지운 대화 수를 돌려준다."""
+        limit = (now if now is not None else time.time()) - days * 86400
+        with self._lock:
+            ids = [r[0] for r in self._db.execute("SELECT id FROM conv WHERE updated < ?", (limit,))]
+            for i in ids:
+                self._db.execute("DELETE FROM item WHERE conv=?", (i,))
+                self._db.execute("DELETE FROM conv WHERE id=?", (i,))
+            self._db.commit()
+            if ids:
+                self._db.execute("VACUUM")
+        return len(ids)
+
+
+class HistoryRecorder:
+    """UI로 가는 이벤트를 보면서 저장할 것만 골라 기록한다. `enabled=False`면 아무것도 안 쓴다(메모리 전용 모드)."""
+
+    def __init__(self, store: HistoryStore | None, conv_id: str | None, enabled: bool = True):
+        self.store = store if enabled else None
+        self.conv_id = conv_id
+        self._buf: dict[str, str] = {}  # msg_id -> 스트리밍 중인 글
+        self._cards: dict[str, dict] = {}  # card_id -> 카드 요청 내용
+        self._titled = False
+
+    def __call__(self, ev: Event) -> None:
+        if self.store is None or self.conv_id is None:
+            return
+        k, d = ev.kind, ev.data
+        if k == E.TURN_START:
+            names = [a.get("name", "") if isinstance(a, dict) else str(a) for a in d.get("attachments") or []]
+            self._write("user", {"text": d.get("text", ""), "attachments": names})
+            if not self._titled:
+                self._titled = True
+                self.store.set_title(self.conv_id, str(d.get("text", ""))[:40])
+        elif k == E.TEXT:
+            self._write("ai", {"text": d.get("text", "")})
+        elif k == E.TEXT_DELTA:
+            self._buf[d["msg_id"]] = self._buf.get(d["msg_id"], "") + d.get("delta", "")
+        elif k == E.TEXT_END:
+            text = self._buf.pop(d["msg_id"], "")
+            if text:
+                self._write("ai", {"text": text})
+        elif k == E.TOOL_END:
+            self._write("tool", {"name": d.get("name", ""), "ok": bool(d.get("ok", True))})  # 인자·결과는 저장 안 함
+        elif k in E.CARD_KINDS:
+            # 카드 질문 내용만 기억해 두었다가 닫힐 때 답과 함께 한 줄로 남긴다(지정 카드의 캡처는 버린다).
+            keep = {x: d[x] for x in ("question", "title", "lines", "reason") if x in d}
+            self._cards[d["card_id"]] = dict(keep, card=k)
+        elif k == E.CARD_STATE:
+            req = self._cards.pop(d["card_id"], None)
+            if req is not None:
+                self._write("card", dict(req, state=d.get("state"), summary=d.get("summary", "")))
+        elif k in (E.NOTICE, E.ERROR):
+            self._write(k, {"text": d.get("text", "")})
+
+    def _write(self, kind: str, data: dict) -> None:
+        self.store.append(self.conv_id, kind, data)

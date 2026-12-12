@@ -6,7 +6,7 @@
 - [doc/PLAN.md](doc/PLAN.md) — 목표, 구조, 기술 선택, 단계별 할 일(체크박스), 위험, 열린 질문. **현재 단계는 여기서 확인.**
 - [doc/WORKLOG.md](doc/WORKLOG.md) — 날짜별 작업 결과와 발견 사항
 - [doc/HANDOFF.md](doc/HANDOFF.md) — 배경 조사, 대상 프로그램 분석, 사내 환경 제약, 과거의 함정
-- `doc/specs/` — 세부 명세(MockApp, 화면 지도 형식, 도구 API)
+- `doc/specs/` — 세부 명세(MockApp, 화면 지도 형식, 도구 API, 에이전트 구조 `agent.md`: AI 회사 교체 대비 경계, 채팅 화면 `chat-ui.md`: 이벤트·명령 형식과 대상 지정)
 
 ## 문서 갱신 규칙 (반드시)
 - 작업을 마칠 때마다 **PLAN.md 체크박스·"현재 단계"·위험 상태**를 갱신하고, **WORKLOG.md 맨 위에 항목 추가**(한 일 / 결과·발견 / 다음 할 일).
@@ -19,11 +19,13 @@
 - 등록/저장/삭제 등 `danger` 동작은 **워커 코드에서** 승인 토큰을 검사한다(프롬프트에만 의존하지 않음).
 - 대상 앱에 보내는 메시지는 `SendMessageTimeout`을 써서 대상이 멈춰도 워커가 멈추지 않게 한다.
 - 입력 후에는 반드시 다시 읽어 검증한다(VB6는 화면 값과 내부 값이 다를 수 있음).
+- AI 연결은 지금 **Claude CLI(Claude Agent SDK, 구독 로그인)**로 구현한다(사용자 결정). 나중에 Claude API·Gemini API로 바꿀 수 있게 한다: AI 회사 SDK는 `agent/backends/` 안에서만 import하고, 안전장치는 루프가 아니라 도구 실행층·워커에 둔다. CLI 기본 도구·사용자 설정은 끄고 우리 도구만 준다(`doc/specs/agent.md`).
+- GUI는 PySide6 + Qt Quick(QML)로 만든다(2026-12-12 결정, Electron 제외). UI는 코어와 이벤트·명령으로만 연결하고 안전 판단은 UI가 아니라 실행층·워커가 한다(`doc/specs/chat-ui.md`).
 
 ## 환경
 - Python **3.12** (대상 PC 임베디드 3.12.8과 맞춤). 이 PC의 Store판 Python 3.13은 쓰지 않는다. 환경 관리는 uv.
 - 모의 프로그램 `mockapp/`은 Fiti의 **접근 난이도**를 재현하는 테스트 대상이다. 실제와 달라지면 검사기 결과로 비교해 보정한다.
-- Claude API 코드를 작성하거나 수정하기 전에는 `claude-api` 스킬을 먼저 확인한다.
+- Claude API 코드를 작성하거나 수정하기 전에는 `claude-api` 스킬을 먼저 확인한다. Agent SDK(`claude_agent_sdk`)는 그 스킬 범위 밖이므로 공식 문서(code.claude.com/docs/en/agent-sdk)와 설치된 패키지의 `types.py`로 확인한다.
 - **기본 모델은 `claude-haiku-5-5`, effort `high`(명시 필수, Haiku 기본값은 medium)** — 사용자 결정. 설정으로 교체할 수 있게 한다.
 - 토큰 절약 규칙(PLAN.md 3장)을 지킨다. 특히 **요청 1회 입력 10만 토큰 이하**(초과하면 Haiku 단가 5배), 이미지는 필요한 영역만, 화면은 텍스트 우선.
 - API 키는 keyring(Windows 자격 증명 관리자) → `ANTHROPIC_API_KEY` → `ant` 프로필 순으로 읽는다. 키를 코드, 설정 파일, 로그, 대화에 남기지 않는다.

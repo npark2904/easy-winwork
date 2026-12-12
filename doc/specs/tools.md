@@ -123,3 +123,25 @@ AI 없이 도구를 한글 명령으로 직접 부른다.
 | `도움말`, `끝` | |
 
 칸 이름에 공백이 있어도 된다(가장 긴 이름부터 맞춰 봄): `입력 Protocol / Standard MS 0850`.
+
+## 대상 지정용 워커 메서드 (AI 도구가 아님, 2026-12-12)
+
+GUI·실행층만 `WorkerClient.request(메서드, **인자)`로 부른다. `list_tools`/`TOOL_SPECS`에는 없다. 구현: `automation/picking.py`. 사용 흐름은 [chat-ui.md](chat-ui.md) 6장.
+좌표는 모두 **물리 화면 픽셀**이다. 워커 프로세스 전체가 아니라 **이 메서드들의 좌표 측정 구간에서만** 스레드를 화면 배율 인식(Per-Monitor V2)으로 바꾼다(기존 도구가 쓰는 화면 지도 좌표가 125%·150%에서 어긋나지 않도록).
+
+| 메서드 | 인자 | 결과 |
+|---|---|---|
+| `pick_candidates` | `query=None, kind="any", with_image=False, max_side=900` | `{window_rect:[l,t,r,b], scale, scope:"window"\|"dialog", candidates:[…], image?}` |
+| `identify_at` | `x, y` | `{found, reason:null\|"outside"\|"minimized", control}` |
+| `register_temp` | `id, name, kind=None` | `{ok, name, error, message?, kind?, danger?}` |
+| `clear_temp` | 없음 | `{cleared:n}` (새로 `attach`해도 지워짐) |
+
+- 후보(candidate) 한 개: `id, label, kind(edit\|combo\|date\|check\|button\|grid\|label\|other\|window), value, rect, mapped, secret` + 참고 항목(`class, ctrl_id, field_kind, danger, enabled, temp, near, score, approx_rect, in_dialog`).
+  - `id`: `m:<칸 이름>`(지도에 있음), `m:toolbar:<버튼 이름>`(도구 모음, `rect`는 근사값 `approx_rect=true`), `w:<hwnd>`(지도에 없는 컨트롤, 지금 창 핸들. 오래 쓰지 말고 `register_temp`로 바꿔 쓴다).
+  - 비밀번호 칸은 `secret=true, value=""`. 읽지도 지정하지도 않는다.
+  - 이름(`query`)을 주면 비슷한 순 최대 12개(`score`). 지도에 없는 칸은 이름표를 알 수 없어(VB6 라벨은 창이 아님) 최대 6자리를 따로 보장하고 `near`(왼쪽·위쪽 지도 칸 이름)를 힌트로 준다. 이름이 없으면 읽는 순서로 최대 30개.
+  - `kind`: any(칸+버튼) · field · button · window(앱의 최상위 창) · label.
+  - 대화상자가 떠 있으면 그 대화상자 안의 칸이 대상(`scope:"dialog"`).
+- `with_image=true`: `image = {png_base64, origin:[l,t], src_size:[w,h], shown_size:[w2,h2], bytes}`. `window_rect`와 같은 영역을 `PrintWindow`로 찍어(가려져 있어도 됨) `max_side`로 줄인 것. 그림 좌표 (ix, iy) → 화면 = `origin + (ix, iy) * src_size / shown_size`, 반대로 후보 사각형 → 그림은 그 역. 그림은 실행 기록(`ActionLog`)에 남지 않는다(call_tool을 거치지 않음).
+- `identify_at`: 화면 위 창을 보는 `WindowFromPoint`를 쓰지 않고(GUI 오버레이가 위에 있음) 대상 창에서 `ChildWindowFromPointEx`로 안쪽까지 내려간다. 순서: 지도 칸 → 도구 모음 버튼 → 지도에 없는 컨트롤 → (창 핸들 없는 칸) 사각형이 점을 포함하는 지도 칸 → 바깥 컨테이너(`kind:"other"`). 결과 `control`은 후보와 같은 모양에 `class`(윈도우 클래스)가 붙는다.
+- `register_temp`: 이 세션에서만 유효한 임시 칸을 현재 화면 지도(메모리)에 넣어 기존 도구(`read_field`, `set_field`, `click` …)가 `name`으로 쓰게 한다. 창 핸들을 저장하지 않고 (클래스, 컨트롤 ID)(ID가 없거나 겹치면 같은 클래스 중 n번째)로 기억해 매번 다시 찾는다. 버튼은 안전해 보이는 글자(조회·검색·닫기 등)가 아니면 `danger=true`(승인 필요). 오류 코드: `bad_name, bad_kind, bad_id, gone, dialog, not_in_form, secret, name_taken, not_found, no_screen, unresolvable`. `get_state`에는 `이름(임시)`으로 보인다.

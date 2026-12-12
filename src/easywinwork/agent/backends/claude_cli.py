@@ -1,0 +1,181 @@
+"""Runner: Claude CLI(Claude Agent SDK) 방식. 대화 루프는 CLI가 돌리고, 우리 도구는 같은 프로세스 안의 MCP로 준다.
+
+- 인증: Claude Code 로그인(구독: Pro/Max)을 쓴다. 환경변수 ANTHROPIC_API_KEY가 있으면 CLI가 API 과금으로 바뀌므로
+  이 방식에서는 자식 프로세스에 넘기지 않는다.
+- CLI 기본 도구(Bash, 파일 읽기·쓰기 등)는 모두 끄고(tools=[]), 사용자·프로젝트 설정 파일도 읽지 않는다
+  (setting_sources=[], strict_mcp_config). 우리 MCP 도구만 허용하고 나머지는 묻지 않고 거부(dontAsk).
+- 안전장치(승인·검증·비상정지)는 ToolExecutor와 워커에 있으므로 이 방식에서도 그대로 동작한다.
+
+`claude_agent_sdk`는 이 파일에서만 import한다(doc/specs/agent.md 2장 규칙 1).
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    RateLimitEvent,
+    ResultMessage,
+    StreamEvent,
+    TextBlock,
+    create_sdk_mcp_server,
+    tool,
+)
+
+from .. import events as E
+from ..prompt import system_prompt
+from ..toolexec import ToolExecutor
+from ..types import Event, ToolOutput, ToolSpec, Usage
+
+SERVER = "eww"
+DEFAULT_MODEL = "claude-haiku-5-5"
+DEFAULT_EFFORT = "high"  # Haiku 5.5 기본값은 medium이라 명시(사용자 결정)
+WORK_DIR = Path(__file__).resolve().parents[4] / "data" / "agent"  # CLI 작업 폴더(프로젝트 파일과 분리)
+
+
+def _mcp_result(out: ToolOutput) -> dict:
+    content = [{"type": "text", "text": out.text}]
+    content += [{"type": "image", "data": b64, "mimeType": mime} for mime, b64 in out.images]
+    return {"content": content, "is_error": out.is_error}
+
+
+def build_server(execu: ToolExecutor):
+    tools = []
+    for spec in execu.specs():
+        tools.append(tool(spec.name, spec.description, spec.input_schema)(_handler(execu, spec)))
+    return create_sdk_mcp_server(name=SERVER, version="1.0.0", tools=tools)
+
+
+def _handler(execu: ToolExecutor, spec: ToolSpec):
+    async def run(args: dict) -> dict:
+        # 워커 호출과 사용자 응답 대기는 블로킹이라 별도 스레드에서 실행
+        out = await asyncio.to_thread(execu.run, spec.name, args)
+        return _mcp_result(out)
+
+    return run
+
+
+def tool_names(execu: ToolExecutor) -> list[str]:
+    return ["mcp__%s__%s" % (SERVER, s.name) for s in execu.specs()]
+
+
+def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
+                 max_turns: int = 60, stream: bool = False) -> ClaudeAgentOptions:
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    env = {"MCP_TOOL_TIMEOUT": "3600000"}  # 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게(ms)
+    return ClaudeAgentOptions(
+        system_prompt=system_prompt(execu.describe_targets()),
+        tools=[],
+        mcp_servers={SERVER: build_server(execu)},
+        strict_mcp_config=True,
+        allowed_tools=tool_names(execu),
+        permission_mode="dontAsk",
+        setting_sources=[],
+        model=model,
+        effort=effort,
+        max_turns=max_turns,
+        cwd=str(WORK_DIR),
+        env=env,
+        # 대화 기록을 디스크(%USERPROFILE%\.claude\projects)에 남기지 않는다: 화면 데이터(실제 업무에선 개인정보)가 들어감
+        extra_args={"no-session-persistence": None},
+        include_partial_messages=stream,  # True면 글자가 늘어나는 대로(text_delta) 알린다
+    )
+
+
+class ClaudeCliRunner:
+    def __init__(self, execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
+                 stream: bool = False):
+        self.execu = execu
+        self.io = execu.io
+        self.stream = stream
+        self.options = make_options(execu, model, effort, stream=stream)
+        self.client: ClaudeSDKClient | None = None
+        self.total = Usage()
+        self._open_block: str | None = None  # 지금 글자가 늘어나는 중인 말(블록) id
+        self._streamed = 0  # 이번 AI 메시지에서 스트리밍으로 이미 보낸 글 블록 수
+
+    async def start(self) -> None:
+        self.client = ClaudeSDKClient(options=self.options)
+        # API 키가 환경변수에 있으면 CLI가 API 과금으로 바뀐다 → 구독 로그인을 쓰도록 자식 프로세스에 넘기지 않음
+        saved = os.environ.pop("ANTHROPIC_API_KEY", None)
+        try:
+            await self.client.connect()
+        finally:
+            if saved is not None:
+                os.environ["ANTHROPIC_API_KEY"] = saved
+
+    async def send(self, text: str, images: list[tuple[str, str]] | None = None) -> Usage:
+        """사용자 요청 하나를 처리한다. images는 (mime, base64) 목록(첨부 이미지)."""
+        assert self.client, "start()를 먼저 부르세요"
+        if images:
+            content = [{"type": "text", "text": text}] + [
+                {"type": "image", "source": {"type": "base64", "media_type": m, "data": d}} for m, d in images]
+
+            async def one():
+                yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
+
+            await self.client.query(one())
+        else:
+            await self.client.query(text)
+        used = Usage()
+        self._open_block, self._streamed = None, 0
+        async for msg in self.client.receive_response():
+            if isinstance(msg, StreamEvent):
+                self._on_stream(msg)
+            elif isinstance(msg, AssistantMessage):
+                if msg.error:
+                    self.io.event(Event("error", {"text": "AI 응답 오류: %s" % msg.error}))
+                streamed, self._streamed = self._streamed, 0
+                for b in msg.content:
+                    if isinstance(b, TextBlock) and b.text.strip() and not streamed:
+                        self.io.event(Event("text", {"text": b.text}))
+            elif isinstance(msg, RateLimitEvent):
+                info = msg.rate_limit_info
+                if info.status != "allowed":
+                    self.io.event(Event("notice", {"text": "사용량 한도 %s: %s%s" % (
+                        info.rate_limit_type or "", info.status,
+                        " (사용률 %.0f%%)" % (info.utilization * 100) if info.utilization is not None else "")}))
+            elif isinstance(msg, ResultMessage):
+                u = msg.usage or {}
+                used = Usage(u.get("input_tokens", 0), u.get("cache_read_input_tokens", 0),
+                             u.get("cache_creation_input_tokens", 0), u.get("output_tokens", 0),
+                             msg.total_cost_usd)
+                self.total.add(used)
+                self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": msg.num_turns}))
+                if msg.is_error:
+                    self.io.event(Event("error", {"text": "작업이 끝나지 못했습니다: %s %s" % (
+                        msg.subtype, "; ".join(msg.errors or []))}))
+                self.io.event(Event("done", {"subtype": msg.subtype}))
+        return used
+
+    def _on_stream(self, msg: StreamEvent) -> None:
+        """API 스트림 이벤트 → text_delta / text_end. (하위 에이전트 글은 무시)"""
+        if msg.parent_tool_use_id:
+            return
+        ev = msg.event or {}
+        t = ev.get("type")
+        if t == "content_block_start" and (ev.get("content_block") or {}).get("type") == "text":
+            self._open_block = E.new_id("m")
+        elif t == "content_block_delta":
+            d = ev.get("delta") or {}
+            if d.get("type") == "text_delta" and d.get("text"):
+                if self._open_block is None:  # start를 놓쳐도 글은 잃지 않는다
+                    self._open_block = E.new_id("m")
+                self._streamed = 1
+                self.io.event(E.make(E.TEXT_DELTA, msg_id=self._open_block, delta=d["text"]))
+        elif t == "content_block_stop" and self._open_block is not None:
+            self.io.event(E.make(E.TEXT_END, msg_id=self._open_block))
+            self._open_block = None
+
+    async def interrupt(self) -> None:
+        if self.client:
+            await self.client.interrupt()
+
+    async def close(self) -> None:
+        if self.client:
+            await self.client.disconnect()
+            self.client = None

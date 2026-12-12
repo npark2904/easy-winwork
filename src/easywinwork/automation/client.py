@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import threading
 import os
 import secrets
 import subprocess
@@ -40,12 +41,14 @@ class WorkerClient:
                     raise RuntimeError("워커에 연결하지 못했습니다: %s" % last) from None
                 time.sleep(0.2)
         self._id = 0
+        self._lock = threading.Lock()  # GUI(오버레이)와 도구 실행 스레드가 같은 연결을 쓸 수 있다
 
     def request(self, method: str, **params):
-        self._id += 1
-        req = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}
-        self.conn.send_bytes(json.dumps(req, ensure_ascii=False).encode("utf-8"))
-        res = json.loads(self.conn.recv_bytes().decode("utf-8"))
+        with self._lock:
+            self._id += 1
+            req = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}
+            self.conn.send_bytes(json.dumps(req, ensure_ascii=False).encode("utf-8"))
+            res = json.loads(self.conn.recv_bytes().decode("utf-8"))
         if "error" in res:
             raise WorkerError(res["error"])
         return res["result"]

@@ -1,0 +1,385 @@
+"""GUI 시나리오(별도 프로세스에서 실행: tests/test_app_ui.py가 부른다).
+
+  python tests/ui_scenarios.py <이름>   → 성공하면 종료코드 0, 실패하면 예외와 함께 1.
+Qt 화면은 offscreen(창을 띄우지 않음)으로 렌더링한다. overlay만 실제 창 플랫폼을 쓴다.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
+SCEN = sys.argv[1] if len(sys.argv) > 1 else "render"
+if SCEN != "overlay":
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    os.environ["QT_QUICK_BACKEND"] = "software"
+    os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
+
+from PySide6.QtCore import QCoreApplication  # noqa: E402
+from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from easywinwork.agent import events as E  # noqa: E402
+from easywinwork.agent.history import HistoryStore  # noqa: E402
+from easywinwork.agent.settings import Settings  # noqa: E402
+from easywinwork.agent.toolexec import Target, ToolExecutor  # noqa: E402
+from easywinwork.agent.types import Event, Usage  # noqa: E402
+from easywinwork.app.controller import ChatController  # noqa: E402
+from easywinwork.app.main import App  # noqa: E402
+
+QQuickStyle.setStyle("Basic")
+app = QApplication([])
+BAD_QML = ("TypeError", "ReferenceError", "unavailable", "is not a type", "Cannot ", "is not defined", "ReferenceError")
+
+
+def pump(cond, timeout=10.0, what="조건"):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        QCoreApplication.processEvents()
+        if cond():
+            return
+        time.sleep(0.01)
+    raise AssertionError("시간 초과: " + what)
+
+
+def make_gui(tmp: Path, **kw):
+    ctl = ChatController(settings=Settings(**kw), store=HistoryStore(tmp / "h.db"), settings_path=tmp / "s.json")
+    gui = App(controller=ctl, tray=False)
+    gui.window.resize(1200, 800)
+    return gui, ctl
+
+
+def check_qml(gui):
+    bad = [w for w in gui.qml_warnings if any(b in w for b in BAD_QML)]
+    assert not bad, "QML 경고:\n" + "\n".join(bad[:8])
+
+
+class FakeClient:
+    def request(self, method, **p):
+        return {}
+
+    def call_tool(self, name, **a):
+        return {"ok": True}
+
+
+class FakeRunner:
+    def __init__(self, script):
+        self.script, self.seen, self.interrupted = script, [], False
+
+    async def start(self): ...
+
+    async def send(self, text, images=None):
+        self.seen.append((text, images or []))
+        await self.script(self, text, images or [])
+
+    async def interrupt(self):
+        self.interrupted = True
+
+    async def close(self): ...
+
+
+def install(ctl, runner):
+    ctl.session.targets = [Target("mock", FakeClient(), "시험")]
+    ctl.session.make_runner = lambda stream=True: runner
+    ctl._target_title = "시험 대상"
+    ctl.targetChanged.emit()
+
+
+def kinds(ctl):
+    return [it["kind"] for it in ctl.chat.items]
+
+
+def shot(gui, name):
+    out = os.environ.get("EWW_SHOT_DIR")
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        gui.window.grabWindow().save(str(Path(out) / (name + ".png")))
+
+
+# ---------------------------------------------------------------- 시나리오
+def s_render(tmp):
+    gui, ctl = make_gui(tmp)
+    ctl.loadDemo()
+    pump(lambda: False, 0.6) if False else None
+    for _ in range(40):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    img = gui.window.grabWindow()
+    assert img.width() >= 1000 and not img.isNull()
+    shot(gui, "demo")
+    ctl.setSetting("dark", True)
+    for _ in range(20):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    shot(gui, "demo_dark")
+    check_qml(gui)
+    assert kinds(ctl) == ["user", "progress", "ai", "ask", "pick", "approve", "notice", "error"], kinds(ctl)
+    ctl.shutdown()
+
+
+def s_stream_history(tmp):
+    gui, ctl = make_gui(tmp)
+
+    async def script(r, text, images):
+        io = ctl.io
+        io.event(E.make(E.TOOL_START, name="get_state", args={}))
+        io.event(E.make(E.TOOL_END, name="get_state", ok=True, elapsed=0.1, summary="ok"))
+        for part in ("**안녕", "하세요** ", "\n\n| a | b |\n|---|---|\n| 1 | 2 |"):
+            io.event(E.make(E.TEXT_DELTA, msg_id="m1", delta=part))
+            await asyncio.sleep(0.05)
+        io.event(E.make(E.TEXT_END, msg_id="m1"))
+        ans = await asyncio.to_thread(io.ask, "어느 쪽?", ["A", "B"])
+        io.event(E.make(E.TEXT, text="선택: " + ans))
+        io.event(Event("usage", {"turn": Usage(100, 50, 0, 20), "total": Usage(100, 50, 0, 20), "num_turns": 2}))
+
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    ctl.send("처음 요청입니다")
+    assert ctl.busy
+    pump(lambda: any(it["kind"] == "ask" for it in ctl.chat.items), what="질문 카드")
+    # 스트리밍이 끝난 AI 말: 표 블록까지 만들어졌다
+    ai = next(it for it in ctl.chat.items if it["kind"] == "ai")
+    pump(lambda: ai["blocks"].rowCount() == 2, what="블록 2개(문단, 표)")
+    assert ai["streaming"] is False
+    assert ai["blocks"].index(1).data(ai["blocks"].roleNames() and [k for k, v in ai["blocks"].roleNames().items() if bytes(v) == b"btype"][0]) == "table"
+    card = next(it for it in ctl.chat.items if it["kind"] == "ask")
+    assert card["state"] == "active" and card["payload"]["options"] == ["A", "B"]
+    shot(gui, "stream_ask")
+    ctl.answer(card["cardId"], "B")
+    pump(lambda: not ctl.busy, what="요청 끝")
+    assert card["state"] == "answered" and "B" in card["summary"]
+    assert [it["text"] for it in ctl.chat.items if it["kind"] == "ai"][-1] == "선택: B"
+    assert "footer" in kinds(ctl) and "입력 150" in ctl.statusText
+    # 진행 줄 하나, 실행 기록 하나
+    assert kinds(ctl).count("progress") == 1 and ctl.runlog.rowCount() == 1 and ctl.runlog.items[0]["done"]
+    # 대화 기록(암호화 저장소)에 남았고 제목이 붙었다
+    assert ctl.convs.rowCount() == 1 and ctl.convs.items[0]["title"] == "처음 요청입니다"
+    cid = ctl.convs.items[0]["id"]
+    items = ctl._store.load(cid)
+    assert [i["kind"] for i in items] == ["user", "tool", "ai", "card", "ai"], [i["kind"] for i in items]
+    # 이전 대화 열기 = 읽기 전용
+    ctl.newChat()
+    assert ctl.chat.rowCount() == 0 and not ctl.readOnly
+    ctl.openConversation(cid)
+    assert ctl.readOnly and kinds(ctl) == ["user", "progress", "ai", "ask", "ai"], kinds(ctl)
+    n = ctl.chat.rowCount()
+    ctl.send("읽기 전용에서는 안 보내짐")
+    assert ctl.chat.rowCount() == n and not ctl.busy
+    for _ in range(20):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    shot(gui, "history_readonly")
+    # 삭제
+    ctl.deleteConversation(cid)
+    assert ctl.convs.rowCount() == 0 and not ctl.readOnly
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_stop(tmp):
+    gui, ctl = make_gui(tmp)
+    got = {}
+
+    async def script(r, text, images):
+        got["ans"] = await asyncio.to_thread(ctl.io.approve, "등록할까요?", ["a: 1"])
+
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    ctl.send("등록해줘")
+    pump(lambda: any(it["kind"] == "approve" for it in ctl.chat.items), what="승인 카드")
+    card = next(it for it in ctl.chat.items if it["kind"] == "approve")
+    ctl.stop()
+    pump(lambda: not ctl.busy, what="중지 후 종료")
+    assert got["ans"][0] is False and card["state"] == "cancelled"
+    assert runner.interrupted
+    ctl.shutdown()
+
+
+def s_attach(tmp):
+    from openpyxl import Workbook
+
+    gui, ctl = make_gui(tmp)
+    seen = {}
+
+    async def script(r, text, images):
+        seen["text"], seen["images"] = text, images
+
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    wb = Workbook()
+    wb.active.append(["Style No", "수량"])
+    wb.active.append(["TEST-009", 3])
+    x = tmp / "접수.xlsx"
+    wb.save(x)
+    from PySide6.QtGui import QColor, QImage
+    img = QImage(40, 30, QImage.Format.Format_RGB32)
+    img.fill(QColor("red"))
+    png = tmp / "화면.png"
+    img.save(str(png))
+    bad = tmp / "악성.exe"
+    bad.write_bytes(b"x")
+    toasts = []
+    ctl.toast.connect(toasts.append)
+    ctl.addFiles([str(x), str(png), str(bad)])
+    assert ctl.attach.rowCount() == 2 and any("지원하지 않는" in t for t in toasts)
+    pump(lambda: all(a["state"] == "준비됨" for a in ctl.attach.items), what="첨부 읽기")
+    ctl.previewAttachment(0)
+    ctl.send("첨부 보고 접수해줘")
+    pump(lambda: not ctl.busy, what="요청 끝")
+    assert "TEST-009\t3" in seen["text"] and "데이터" in seen["text"]
+    assert seen["images"] and seen["images"][0][0] == "image/png"
+    assert ctl.attach.rowCount() == 0
+    user = next(it for it in ctl.chat.items if it["kind"] == "user")
+    assert user["attachments"] == ["접수.xlsx", "화면.png"]
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def _real_worker(tmp, drop=("Style No",)):
+    """MockApp + 워커(지도에서 칸 하나를 지운 화면 지도). (mock, client, appmap 경로)"""
+    from conftest import MockApp
+    from test_pick_worker import trimmed_map
+    from easywinwork.automation.client import launch_worker
+
+    mock = MockApp(tmp)
+    amap = trimmed_map(tmp, drop)
+    client = launch_worker("normal", str(amap), hotkey=False)
+    client.request("attach", hwnd=mock.frame)
+    return mock, client
+
+
+def s_pick(tmp):
+    """AI가 pick_target을 부르고, 사용자가 후보를 고르거나 캡처를 찍으면 이름 없는 칸을 쓸 수 있다."""
+    import json
+
+    mock, client = _real_worker(tmp)
+    gui, ctl = make_gui(tmp)
+    try:
+        execu = ToolExecutor([Target("mock", client, "모의")], ctl.io)
+        out = {}
+
+        async def script(r, text, images):
+            out["r1"] = await asyncio.to_thread(execu.run, "pick_target",
+                                                {"question": "'스타일 번호' 칸이 어디인가요?", "query": "Style No", "kind": "field"})
+            if text.startswith("점"):
+                out["r2"] = await asyncio.to_thread(execu.run, "set_field", {"field": out["name"], "value": "TEST-777"})
+
+        runner = FakeRunner(script)
+        install(ctl, runner)
+        ctl.session.targets = [Target("mock", client, "모의")]
+
+        # (1) 후보 목록에서 고르기
+        ctl.send("후보로 고르기")
+        pump(lambda: any(it["kind"] == "pick" for it in ctl.chat.items), 20, "지정 카드")
+        card = next(it for it in ctl.chat.items if it["kind"] == "pick")
+        pl = card["payload"]
+        assert pl["candidates"] and pl["shot"]["id"] and len(pl["shot"]["src_size"]) == 2
+        assert not any(c.get("secret") for c in pl["candidates"])
+        shot(gui, "pick_card")
+        unmapped = [c for c in pl["candidates"] if not c["mapped"]]
+        assert unmapped, "지도에서 지운 칸이 후보에 있어야 함"
+        target_c = next(c for c in unmapped if c["kind"] in ("edit", "combo") and c.get("near") is not None) \
+            if any(c.get("near") for c in unmapped) else unmapped[0]
+        ctl.pickCandidate(card["cardId"], target_c["id"], "스타일번호", False)
+        pump(lambda: not ctl.busy, 20, "요청 끝")
+        r1 = json.loads(out["r1"].text)
+        assert r1["status"] == "picked" and r1["field"] == "스타일번호" and r1.get("temporary"), r1
+        # AI에게 좌표·핸들이 새지 않았다
+        assert "rect" not in out["r1"].text and "hwnd" not in out["r1"].text
+        # 임시 칸으로 실제 입력 → 다시 읽어 검증
+        res = client.call_tool("set_field", field="스타일번호", value="TEST-555")
+        assert res.get("ok", True) and res.get("verified", True), res
+        assert client.call_tool("read_field", field="스타일번호")["value"] == "TEST-555"
+
+        # (2) 캡처 위 좌표로 지정 → 확인 질문 → 맞습니다
+        client.request("clear_temp")  # 앞에서 등록한 임시 칸을 지워 다시 "지도에 없는 칸" 상태로
+        out.clear()
+        ctl.send("점으로 고르기")
+        pump(lambda: sum(1 for it in ctl.chat.items if it["kind"] == "pick") == 2, 20, "두 번째 지정 카드")
+        card2 = [it for it in ctl.chat.items if it["kind"] == "pick"][1]
+        c2 = next(c for c in card2["payload"]["candidates"] if c["mapped"] is False)
+        cx, cy = (c2["rect"][0] + c2["rect"][2]) // 2, (c2["rect"][1] + c2["rect"][3]) // 2
+        out["name"] = "점으로지정칸"
+        ctl.pickPoint(card2["cardId"], cx, cy, "점으로지정칸", False)
+        pump(lambda: any(it["kind"] == "ask" and "맞나요" in it["payload"]["question"] for it in ctl.chat.items), 20, "확인 질문")
+        ask = next(it for it in ctl.chat.items if it["kind"] == "ask")
+        ctl.answer(ask["cardId"], "맞습니다")
+        pump(lambda: not ctl.busy, 20, "요청 끝")
+        r1 = json.loads(out["r1"].text)
+        assert r1["status"] == "picked" and r1["field"] == "점으로지정칸", r1
+        assert json.loads(out["r2"].text).get("ok", True)
+
+        # (3) 해당 없음 → 추측하지 말라는 안내
+        out.clear()
+        ctl.send("해당 없음")
+        pump(lambda: sum(1 for it in ctl.chat.items if it["kind"] == "pick") == 3, 20, "세 번째 카드")
+        card3 = [it for it in ctl.chat.items if it["kind"] == "pick"][2]
+        ctl.pickNone(card3["cardId"])
+        pump(lambda: not ctl.busy, 20, "요청 끝")
+        assert json.loads(out["r1"].text)["status"] == "none"
+        check_qml(gui)
+    finally:
+        ctl.shutdown()
+        client.close()
+        mock.close()
+
+
+def s_overlay(tmp):
+    """실제 화면 덮개: 마우스를 올린 칸이 강조되고, 클릭이 대상 프로그램에 전달되지 않는다."""
+    import ctypes
+
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from easywinwork.app.overlay import LivePicker
+
+    if not ctypes.windll.user32.GetSystemMetrics(80):  # SM_CMONITORS
+        print("모니터 없음: 건너뜀")
+        return
+    mock, client = _real_worker(tmp, drop=())
+    try:
+        before = mock.dump()["model"]
+        cands = client.request("pick_candidates", query="접수일자", kind="field")["candidates"]
+        c = next(x for x in cands if x["id"] == "m:접수일자")
+        cx, cy = (c["rect"][0] + c["rect"][2]) // 2, (c["rect"][1] + c["rect"][3]) // 2
+        lp = LivePicker(client)
+        got = []
+        lp.picked.connect(lambda x, y: got.append((x, y)))
+        lp.start()
+        ov = lp.overlay
+        pump(lambda: ov.isVisible(), 5, "덮개 표시")
+        ctypes.windll.user32.SetCursorPos(cx, cy)
+        pump(lambda: ov.highlight is not None and ov.highlight[0] <= cx <= ov.highlight[2], 8, "강조 테두리")
+        hl = ov.highlight
+        assert abs(hl[0] - c["rect"][0]) <= 3 and abs(hl[1] - c["rect"][1]) <= 3, (hl, c["rect"])
+        QTest.mouseClick(ov, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(5, 60))
+        pump(lambda: got, 5, "클릭 결과")
+        assert c["rect"][0] <= got[0][0] <= c["rect"][2] and c["rect"][1] <= got[0][1] <= c["rect"][3], (got, c["rect"])
+        time.sleep(0.3)
+        assert mock.dump()["model"] == before, "덮개 클릭이 대상 프로그램에 전달됨"
+        # Esc 취소
+        lp2 = LivePicker(client)
+        cancelled = []
+        lp2.cancelled.connect(lambda: cancelled.append(1))
+        lp2.start()
+        pump(lambda: lp2.overlay.isVisible(), 5)
+        QTest.keyClick(lp2.overlay, Qt.Key.Key_Escape)
+        pump(lambda: cancelled, 5, "취소")
+    finally:
+        client.close()
+        mock.close()
+
+
+if __name__ == "__main__":
+    tmp = Path(tempfile.mkdtemp(prefix="eww-ui-"))
+    globals()["s_" + SCEN](tmp)
+    print("OK", SCEN, flush=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)  # Qt/스레드 정리 대기 없이 끝낸다

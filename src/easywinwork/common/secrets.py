@@ -23,7 +23,18 @@ def get_api_key() -> str | None:
     return os.environ.get("ANTHROPIC_API_KEY") or None
 
 
+GUIDE = """Claude API 키 저장
+  발급: https://platform.claude.com 로그인 → Settings → API keys → Create Key
+        (claude.ai 구독과는 별도. Billing에서 크레딧 충전과 지출 한도 설정 필요)
+  키는 이 PC의 Windows 자격 증명 관리자에만 저장되고, 파일·로그에는 남지 않습니다.
+  키를 채팅·메일·메모에 붙여넣지 마세요.
+"""
+
+
 def set_key_interactive() -> int:
+    print(GUIDE)
+    if get_api_key():
+        print("이미 저장된 키가 있습니다. 새 키를 넣으면 바뀝니다(그대로 두려면 Enter만).")
     key = getpass.getpass("Claude API 키를 붙여넣고 Enter (화면에 표시되지 않음): ").strip()
     if not key:
         print("입력이 없어 취소했습니다.")

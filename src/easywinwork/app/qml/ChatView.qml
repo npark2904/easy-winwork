@@ -1,0 +1,127 @@
+import QtQuick
+import QtQuick.Controls.Basic
+
+Item {
+    id: root
+    property bool stick: true
+
+    objectName: "chatView"
+    function follow() { if (root.stick) list.positionViewAtEnd() }
+    function toTop() { root.stick = false; list.positionViewAtBeginning() }
+
+    ListView {
+        id: list
+        anchors.top: parent.top; anchors.bottom: parent.bottom
+        width: Math.min(root.width - 40, 920)
+        x: (root.width - width) / 2
+        topMargin: 16; bottomMargin: 16
+        spacing: 12
+        clip: true
+        model: chatModel
+        boundsBehavior: Flickable.StopAtBounds
+        cacheBuffer: 2000
+        onMovementEnded: root.stick = list.atYEnd
+        onContentHeightChanged: if (root.stick) Qt.callLater(list.positionViewAtEnd)
+        ScrollBar.vertical: ScrollBar { }
+
+        delegate: Loader {
+            id: ld
+            width: ListView.view.width - ListView.view.leftMargin - ListView.view.rightMargin
+            sourceComponent: {
+                switch (model.kind) {
+                case "user": return userC
+                case "ai": return aiC
+                case "progress": return progC
+                case "ask": return askC
+                case "approve": return apprC
+                case "pick": return pickC
+                case "image": return imgC
+                case "notice": return noticeC
+                case "error": return errC
+                case "footer": return footC
+                }
+                return null
+            }
+
+            // 항목 종류별 부품. 이 안에서 model.<role>로 값을 읽는다(delegate 범위).
+            Component { id: userC; UserBubble { text: model.text || ""; attachments: model.attachments || [] } }
+            Component { id: aiC; AiMessage { blocksModel: model.blocks; fullText: model.text || ""; streaming: !!model.streaming } }
+            Component { id: progC; ProgressRow { steps: model.steps || [] } }
+            Component { id: askC; AskCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }
+            Component { id: apprC; ApproveCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }
+            Component { id: pickC; PickCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }
+            Component {
+                id: imgC
+                Item {
+                    implicitHeight: pic.height + (cap.visible ? cap.height + 6 : 0)
+                    Image {
+                        id: pic
+                        source: "image://eww/" + (model.imageId || "")
+                        width: Math.min(sourceSize.width, parent.width * 0.7)
+                        height: sourceSize.width > 0 ? width * sourceSize.height / sourceSize.width : 0
+                        fillMode: Image.PreserveAspectFit
+                        cache: false
+                    }
+                    Text { id: cap; visible: (model.text || "").length > 0; anchors.top: pic.bottom; anchors.topMargin: 6
+                           text: model.text || ""; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+                }
+            }
+            Component {
+                id: noticeC
+                Item {
+                    implicitHeight: nt.implicitHeight + 10
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: Math.min(parent.width, nt.implicitWidth + 28); height: nt.implicitHeight + 10; radius: 8
+                        color: model.level === "info" ? Theme.toolBg : Theme.warnBg
+                        Text { id: nt; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 28)
+                               wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
+                               text: (model.level === "info" ? "ℹ " : "⚠ ") + (model.text || "")
+                               color: Theme.text; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
+                    }
+                }
+            }
+            Component {
+                id: errC
+                Item {
+                    implicitHeight: er.height
+                    Rectangle {
+                        id: er
+                        width: parent.width; height: et.implicitHeight + 24; radius: 12
+                        color: Theme.errBg; border.color: Theme.danger
+                        Text { id: et; x: 16; y: 12; width: parent.width - 32; wrapMode: Text.Wrap
+                               text: "✗ " + (model.text || ""); color: Theme.text; font.pixelSize: Theme.fs; font.family: Theme.fontFamily }
+                    }
+                }
+            }
+            Component {
+                id: footC
+                Item {
+                    implicitHeight: ft.implicitHeight
+                    Text { id: ft; width: parent.width; text: model.text || ""; color: Theme.sub
+                           font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily; horizontalAlignment: Text.AlignRight }
+                }
+            }
+        }
+    }
+
+    AppButton {
+        visible: !root.stick
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 10 }
+        text: "↓ 새 내용"; primary: true
+        onClicked: { root.stick = true; list.positionViewAtEnd() }
+    }
+
+    Column {
+        visible: list.count === 0
+        anchors.centerIn: parent
+        spacing: 8
+        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "무엇을 도와드릴까요?"
+               font.pixelSize: 22; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
+        Text { anchors.horizontalCenter: parent.horizontalCenter
+               text: controller.targetTitle.length > 0 ? "'" + controller.targetTitle + "' 프로그램을 조작할 수 있습니다.\n예) 현재 화면을 알려줘 / Style No에 TEST-001 입력해줘"
+                                                       : "먼저 위쪽의 '대상 선택'으로 조작할 프로그램 창을 고르세요."
+               horizontalAlignment: Text.AlignHCenter
+               color: Theme.sub; font.pixelSize: Theme.fs; font.family: Theme.fontFamily }
+    }
+}

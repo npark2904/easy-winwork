@@ -73,6 +73,8 @@ class FormIndex:
         if loc.id:
             hits = [c for c in cands if c.cid == loc.id]
             return hits[0].hwnd if hits else 0
+        if loc.nth is not None:  # 사용자가 지정한 임시 칸: 같은 클래스 중 n번째
+            return cands[loc.nth].hwnd if 0 <= loc.nth < len(cands) else 0
         if loc.text is not None:
             cands = [c for c in cands if w.caption(c.hwnd) == loc.text]
         if loc.w is not None:

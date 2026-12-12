@@ -308,7 +308,8 @@ class Toolbox:
             if f.hidden and f.kind != "code":
                 continue
             if f.kind == "button":
-                buttons.append(f.name + ("(위험)" if f.danger else "") + ("" if w.IsWindowEnabled(h) else "(비활성)"))
+                buttons.append(f.name + ("(임시)" if f.temp else "") + ("(위험)" if f.danger else "") +
+                               ("" if w.IsWindowEnabled(h) else "(비활성)"))
                 continue
             if f.kind == "grid":
                 grids.append(f.name)
@@ -325,7 +326,8 @@ class Toolbox:
         def show(n, v):
             f = sc.field(n)
             mark = ("*" if f.required else "") + ("(검색)" if f.kind == "lookup" else "") + \
-                   ("(목록)" if f.kind == "combo" else "") + ("(날짜)" if f.kind == "date" else "")
+                   ("(목록)" if f.kind == "combo" else "") + ("(날짜)" if f.kind == "date" else "")+ \
+                   ("(임시)" if f.temp else "")
             if isinstance(v, bool):
                 v = "☑" if v else "☐"
             else:
@@ -339,7 +341,7 @@ class Toolbox:
         if grids:
             lines.append("표: " + ", ".join(grids))
         if self.map.toolbar:
-            lines.append("도구 모음: " + ", ".join(n + ("(위험)" if b.danger else "") for n, b in
+            lines.append("도구 모음: " + ", ".join(n + ("(임시)" if b.temp else "") + ("(위험)" if b.danger else "") for n, b in
                                                self.map.toolbar.buttons.items() if b.enabled))
         return {"text": "\n".join(lines), "screen": sc.title, "tabs": tabs, "fields": fields, "dialogs": dialogs}
 

@@ -1,0 +1,43 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Rectangle {
+    id: root
+    color: Theme.side
+    signal openSettings()
+    ColumnLayout {
+        anchors.fill: parent; anchors.margins: 12; spacing: 10
+        AppButton { Layout.fillWidth: true; text: "＋ 새 대화"; primary: true; onClicked: controller.newChat() }
+        Text { text: "이전 대화"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+        ListView {
+            id: lv
+            Layout.fillWidth: true; Layout.fillHeight: true
+            model: convModel; clip: true; spacing: 2
+            ScrollBar.vertical: ScrollBar { }
+            delegate: Rectangle {
+                width: lv.width; height: 50; radius: 8
+                color: active ? Theme.hover : (m.containsMouse ? Theme.hover : "transparent")
+                MouseArea { id: m; anchors.fill: parent; hoverEnabled: true; onClicked: controller.openConversation(id) }
+                Column {
+                    anchors { left: parent.left; right: del.left; verticalCenter: parent.verticalCenter; leftMargin: 10; rightMargin: 4 }
+                    Text { width: parent.width; text: title; elide: Text.ElideRight; color: Theme.text
+                           font.pixelSize: Theme.fs - 1; font.family: Theme.fontFamily }
+                    Text { text: updated; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
+                }
+                Text {
+                    id: del; visible: m.containsMouse || delArea.containsMouse
+                    anchors { right: parent.right; verticalCenter: parent.verticalCenter; rightMargin: 10 }
+                    text: "🗑"; font.pixelSize: 14
+                    MouseArea { id: delArea; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor; onClicked: controller.deleteConversation(id) }
+                }
+            }
+            Text { visible: lv.count === 0; anchors.centerIn: parent; width: parent.width - 20
+                   horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                   text: controller.settingsMap.history_enabled ? "저장된 대화가 없습니다." : "대화 기록 저장이 꺼져 있습니다."
+                   color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+        }
+        AppButton { Layout.fillWidth: true; text: "⚙ 설정"; plain: true; onClicked: root.openSettings() }
+    }
+}

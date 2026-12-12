@@ -179,6 +179,13 @@ RegisterHotKey = _f(user32, "RegisterHotKey", wt.BOOL, HWND, ctypes.c_int, wt.UI
 UnregisterHotKey = _f(user32, "UnregisterHotKey", wt.BOOL, HWND, ctypes.c_int)
 GetMessageW = _f(user32, "GetMessageW", wt.BOOL, ctypes.POINTER(wt.MSG), HWND, wt.UINT, wt.UINT)
 PostThreadMessageW = _f(user32, "PostThreadMessageW", wt.BOOL, wt.DWORD, wt.UINT, WPARAM, LPARAM)
+ChildWindowFromPointEx = _f(user32, "ChildWindowFromPointEx", HWND, HWND, POINT, wt.UINT)
+CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT = 0x1, 0x4
+DPI_PER_MONITOR_V2 = -4  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+try:
+    SetThreadDpiAwarenessContext = _f(user32, "SetThreadDpiAwarenessContext", ctypes.c_void_p, ctypes.c_void_p)
+except AttributeError:  # Windows 10 1607 이전
+    SetThreadDpiAwarenessContext = None
 IsUserAnAdmin = _f(ctypes.WinDLL("shell32"), "IsUserAnAdmin", wt.BOOL)
 GetDIBits = _f(gdi32, "GetDIBits", ctypes.c_int, wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p,
                ctypes.c_void_p, wt.UINT)
@@ -288,6 +295,59 @@ def rect_in(h, ref):
     pts = (POINT * 2)(POINT(r.left, r.top), POINT(r.right, r.bottom))
     MapWindowPoints(None, ref, pts, 2)
     return pts[0].x, pts[0].y, pts[1].x - pts[0].x, pts[1].y - pts[0].y
+
+
+DPI_UNAWARE = -1  # DPI_AWARENESS_CONTEXT_UNAWARE
+try:
+    GetWindowDpiAwarenessContext = _f(user32, "GetWindowDpiAwarenessContext", ctypes.c_void_p, HWND)
+    GetAwarenessFromDpiAwarenessContext = _f(user32, "GetAwarenessFromDpiAwarenessContext", ctypes.c_int,
+                                             ctypes.c_void_p)
+except AttributeError:
+    GetWindowDpiAwarenessContext = GetAwarenessFromDpiAwarenessContext = None
+
+
+@contextmanager
+def _dpi_ctx(value: int):
+    if SetThreadDpiAwarenessContext is None:
+        yield
+        return
+    prev = SetThreadDpiAwarenessContext(ctypes.c_void_p(value))
+    try:
+        yield
+    finally:
+        if prev:
+            SetThreadDpiAwarenessContext(ctypes.c_void_p(prev))
+
+
+def dpi_aware():
+    """이 스레드만 잠깐 화면 배율을 직접 처리하게 해서, 창 좌표를 실제 화면 픽셀(물리 픽셀)로 받는다.
+
+    워커 프로세스 전체를 바꾸지 않는 이유: 기존 도구는 화면 지도의 좌표(대상 프로그램 기준)를 쓰므로 프로세스 전체를
+    바꾸면 배율 125%·150%에서 위치 비교가 어긋난다. 지정 기능(좌표를 GUI와 주고받음)만 이 안에서 실행한다.
+    """
+    return _dpi_ctx(DPI_PER_MONITOR_V2)
+
+
+def dpi_unaware():
+    """dpi_aware() 안에서 잠깐 '논리 좌표'(대상 프로그램이 보는 좌표)가 필요할 때."""
+    return _dpi_ctx(DPI_UNAWARE)
+
+
+def window_dpi_awareness(h) -> int:
+    """창(프로세스)의 배율 인식: 0=인식 안 함, 1=시스템, 2=모니터별. 알 수 없으면 -1."""
+    if GetWindowDpiAwarenessContext is None:
+        return -1
+    try:
+        return int(GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)))
+    except OSError:
+        return -1
+
+
+def screen_rect(h):
+    """창 사각형 (왼쪽, 위, 오른쪽, 아래). dpi_aware() 안에서 부르면 물리 화면 픽셀."""
+    r = RECT()
+    GetWindowRect(h, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
 
 
 def client_size(h):

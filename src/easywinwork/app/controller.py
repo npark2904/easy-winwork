@@ -1,0 +1,827 @@
+"""GUI 컨트롤러: QML 화면과 에이전트 코어(GuiIO·세션·기록)를 잇는다. 명세: doc/specs/chat-ui.md.
+
+- 코어는 별도 스레드(asyncio)에서 돌고, 이벤트는 신호로 Qt 메인 스레드에 전달된다.
+- UI는 그리기와 사용자 행동 전달만 한다. 승인 판단·토큰은 코어(도구 실행층·워커)에 있다.
+"""
+from __future__ import annotations
+
+import asyncio
+import csv
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import (QBuffer, QByteArray, QIODevice, QObject, Property, Qt, QTimer, QUrl, Signal, Slot)
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
+
+from ..agent import attachments as A
+from ..agent import events as E
+from ..agent.gui_io import GuiIO
+from ..agent.history import HistoryRecorder, HistoryStore
+from ..agent.session import AgentSession, find_app_for_window
+from ..agent.settings import Settings
+from ..agent.types import Event
+from .models import BlockModel, CHAT_ROLES, DictModel, ImageStore
+
+TOOL_LABEL = {
+    "get_state": "화면 읽기", "read_field": "칸 읽기", "set_field": "칸 입력", "set_fields": "칸 입력",
+    "select_option": "목록 선택", "list_options": "목록 보기", "toggle": "체크 바꾸기", "set_date": "날짜 입력",
+    "lookup": "검색", "click": "버튼 누르기", "read_grid": "표 읽기", "read_dialog": "알림창 읽기",
+    "set_dialog_field": "알림창 입력", "answer_dialog": "알림창 답하기", "wait_for": "기다리는 중",
+    "screenshot": "화면 캡처", "switch_tab": "탭 이동", "open_screen": "화면 열기",
+    "ask_user": "질문", "propose_plan": "계획 확인", "pick_target": "대상 지정",
+}
+WRITE_TOOLS = {"set_field", "set_fields", "select_option", "toggle", "set_date", "lookup", "click",
+               "set_dialog_field", "answer_dialog", "open_screen"}
+MAX_IMG_SIDE = 1568
+
+
+def _label(name: str) -> str:
+    return TOOL_LABEL.get(name, name)
+
+
+def _qimage_loader(path: str) -> tuple[str, bytes]:
+    """첨부 이미지를 AI에 보내기 좋게 줄인다(긴 변 1568px 이하, PNG)."""
+    img = QImage(path)
+    if img.isNull():
+        raise ValueError("이미지를 열 수 없습니다")
+    if max(img.width(), img.height()) > MAX_IMG_SIDE:
+        img = img.scaled(MAX_IMG_SIDE, MAX_IMG_SIDE, Qt.AspectRatioMode.KeepAspectRatio,
+                         Qt.TransformationMode.SmoothTransformation)
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    return "image/png", bytes(ba.data())
+
+
+class AsyncCore:
+    """코어(Runner)를 돌리는 asyncio 스레드. Runner 연결·해제는 항상 같은 태스크(펌프)에서 한다."""
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self._run, name="eww-core", daemon=True)
+        self._q: asyncio.Queue | None = None
+        self._ready = threading.Event()
+        self.thread.start()
+        self._ready.wait(5)
+
+    def _run(self):
+        asyncio.set_event_loop(self.loop)
+        self._q = asyncio.Queue()
+        self._ready.set()
+        self.loop.run_forever()
+
+    def put(self, cmd) -> None:
+        self.loop.call_soon_threadsafe(self._q.put_nowait, cmd)
+
+    def spawn(self, coro):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+    def stop(self):
+        self.loop.call_soon_threadsafe(self.loop.stop)
+
+
+class ChatController(QObject):
+    _evt = Signal(object)  # 어느 스레드에서든 이벤트 → 메인 스레드
+    _attReady = Signal(str, object, str)  # 첨부 key, Prepared|None, 오류
+    _targetDone = Signal(object, str)  # attach 결과, 오류
+    _turnFinished = Signal()
+
+    busyChanged = Signal()
+    targetChanged = Signal()
+    statusChanged = Signal()
+    panelChanged = Signal()
+    readOnlyChanged = Signal()
+    settingsChanged = Signal()
+    titleChanged = Signal()
+    scrollToEnd = Signal()
+    toast = Signal(str)
+    previewReady = Signal("QVariantMap")
+    pickingChanged = Signal()
+    quitRequested = Signal()
+
+    def __init__(self, settings: Settings | None = None, store: HistoryStore | None = None,
+                 images: ImageStore | None = None, core: AsyncCore | None = None, settings_path: Path | None = None):
+        super().__init__()
+        self.settings = settings or Settings.load()
+        self._settings_path = settings_path
+        self.images = images or ImageStore()
+        self.chat = DictModel(CHAT_ROLES, self)
+        self.convs = DictModel(["id", "title", "updated", "active"], self)
+        self.attach = DictModel(["key", "name", "kind", "size", "state", "note"], self)
+        self.runlog = DictModel(["ts", "label", "name", "ok", "elapsed", "args", "summary", "write", "done"], self)
+        self.io = GuiIO(self._emit)
+        self.session = AgentSession(self.io, self.settings)
+        self.core = core or AsyncCore()
+        self._store = store
+        self._recorder = HistoryRecorder(None, None, enabled=False)
+        self._conv_id: str | None = None
+        self._busy = False
+        self._read_only = False
+        self._target_title = ""
+        self._status = ""
+        self._title = "새 대화"
+        self._panel_open = False
+        self._picking = False
+        self._runner = None
+        self._started_pump = False
+        # 말풍선 상태
+        self._msg_rows: dict[str, int] = {}
+        self._msg_text: dict[str, str] = {}
+        self._dirty: set[str] = set()
+        self._progress_row: int | None = None
+        self._prepared: dict[str, A.Prepared] = {}
+        self._clip_dir: str | None = None
+        self._live = None
+
+        self._evt.connect(self._apply)
+        self._attReady.connect(self._on_att_ready)
+        self._targetDone.connect(self._on_target_done)
+        self._turnFinished.connect(self._on_turn_finished)
+        self._flush_timer = QTimer(self, interval=33, timeout=self._flush)  # 글자 늘어남은 초당 약 30번만 그린다
+        self._flush_timer.start()
+        self._init_history()
+
+    # ----------------------------------------------------------------- 속성
+    def _get_busy(self): return self._busy
+    busy = Property(bool, _get_busy, notify=busyChanged)
+
+    def _get_target(self): return self._target_title
+    targetTitle = Property(str, _get_target, notify=targetChanged)
+
+    def _get_status(self): return self._status
+    statusText = Property(str, _get_status, notify=statusChanged)
+
+    def _get_ro(self): return self._read_only
+    readOnly = Property(bool, _get_ro, notify=readOnlyChanged)
+
+    def _get_title(self): return self._title
+    conversationTitle = Property(str, _get_title, notify=titleChanged)
+
+    def _get_panel(self): return self._panel_open
+    panelOpen = Property(bool, _get_panel, notify=panelChanged)
+
+    def _get_picking(self): return self._picking
+    picking = Property(bool, _get_picking, notify=pickingChanged)
+
+    @Property("QVariantMap", notify=settingsChanged)
+    def settingsMap(self):
+        s = self.settings
+        return {"model": s.model, "effort": s.effort, "history_enabled": s.history_enabled,
+                "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
+                "preapprove_plan": s.preapprove_plan, "allowed_apps": ", ".join(s.allowed_apps),
+                "hide_to_tray": s.hide_to_tray, "dark": s.dark}
+
+    @Property(str, constant=True)
+    def hotkeyText(self):
+        return "비상정지: Ctrl+Alt+Q"
+
+    def _set(self, attr: str, value, sig) -> None:
+        if getattr(self, attr) != value:
+            setattr(self, attr, value)
+            sig.emit()
+
+    # ----------------------------------------------------------------- 기록
+    def _init_history(self) -> None:
+        if self.settings.history_enabled:
+            try:
+                if self._store is None:
+                    self._store = HistoryStore()
+                self._store.purge(self.settings.retention_days)
+            except Exception as e:  # noqa: BLE001 - 기록 저장소가 안 열려도 채팅은 되게 한다
+                self._store = None
+                self.toast.emit("대화 기록 저장소를 열지 못했습니다: %s" % type(e).__name__)
+        self._refresh_convs()
+
+    def _refresh_convs(self) -> None:
+        self.convs.clear()
+        if self._store is None or not self.settings.history_enabled:
+            return
+        for c in self._store.conversations():
+            self.convs.append({"id": c["id"], "title": c["title"] or "(제목 없음)",
+                               "updated": time.strftime("%m-%d %H:%M", time.localtime(c["updated"])),
+                               "active": c["id"] == self._conv_id})
+
+    def _ensure_conversation(self) -> None:
+        if self._conv_id is not None:
+            return
+        if self._store is not None and self.settings.history_enabled:
+            self._conv_id = self._store.new_conversation()
+            self._recorder = HistoryRecorder(self._store, self._conv_id)
+        else:
+            self._conv_id = "memory"
+            self._recorder = HistoryRecorder(None, None, enabled=False)
+
+    # ----------------------------------------------------------------- 이벤트 처리
+    def _emit(self, ev: Event) -> None:
+        self._evt.emit(ev)
+
+    def _end_progress(self) -> None:
+        self._progress_row = None
+
+    def _add(self, **item) -> int:
+        row = self.chat.append(item)
+        self.scrollToEnd.emit()
+        return row
+
+    @Slot(object)
+    def _apply(self, ev: Event) -> None:
+        self._recorder(ev)
+        k, d = ev.kind, ev.data
+        if k == E.TURN_START:
+            self._end_progress()
+            self._add(kind="user", text=d.get("text", ""),
+                      attachments=[a.get("name", "") if isinstance(a, dict) else str(a)
+                                   for a in d.get("attachments") or []])
+        elif k == E.TEXT:
+            self._end_progress()
+            bm = BlockModel(self)
+            bm.set_text(d.get("text", ""), True)
+            self._add(kind="ai", text=d.get("text", ""), blocks=bm, streaming=False)
+        elif k == E.TEXT_DELTA:
+            mid = d["msg_id"]
+            if mid not in self._msg_rows:
+                self._end_progress()
+                bm = BlockModel(self)
+                self._msg_rows[mid] = self._add(kind="ai", text="", blocks=bm, streaming=True, msgId=mid)
+                self._msg_text[mid] = ""
+            self._msg_text[mid] += d.get("delta", "")
+            self._dirty.add(mid)
+        elif k == E.TEXT_END:
+            mid = d["msg_id"]
+            if mid in self._msg_rows:
+                self._flush_one(mid, final=True)
+                self.chat.update(self._msg_rows[mid], streaming=False)
+                self._msg_rows.pop(mid, None)
+                self._msg_text.pop(mid, None)
+        elif k == E.TOOL_START:
+            self._on_tool_start(d)
+        elif k == E.TOOL_END:
+            self._on_tool_end(d)
+        elif k in E.CARD_KINDS:
+            self._on_card(k, d)
+        elif k == E.CARD_STATE:
+            row = self.chat.find("cardId", d.get("card_id"))
+            if row >= 0:
+                self.chat.update(row, state=d.get("state"), summary=d.get("summary", ""))
+        elif k == E.IMAGE:
+            key = self.images.put_png(__import__("base64").b64decode(d.get("b64", "")))
+            self._add(kind="image", imageId=key, text=d.get("caption", ""))
+        elif k == E.NOTICE:
+            self._add(kind="notice", text=d.get("text", ""), level=d.get("level", "warn"))
+        elif k == E.ERROR:
+            self._end_progress()
+            self._add(kind="error", text=d.get("text", ""))
+        elif k == E.USAGE:
+            t, tot = d.get("turn"), d.get("total")
+            if t is not None:
+                inp = t.input_tokens + t.cache_read_tokens + t.cache_write_tokens
+                txt = "입력 %d · 출력 %d · 왕복 %d회" % (inp, t.output_tokens, d.get("num_turns", 0))
+                self._set("_status", "이번 요청: " + txt, self.statusChanged)
+                self._add(kind="footer", text=txt)
+        self._trim_scroll()
+
+    def _trim_scroll(self) -> None:
+        pass
+
+    # --- 글자 늘어남
+    def _flush_one(self, mid: str, final: bool = False) -> None:
+        row = self._msg_rows.get(mid)
+        if row is None:
+            return
+        bm: BlockModel = self.chat.items[row]["blocks"]
+        text = self._msg_text.get(mid, "")
+        bm.set_text(text, final)
+        self.chat.update(row, text=text)
+
+    def _flush(self) -> None:
+        if not self._dirty:
+            return
+        for mid in list(self._dirty):
+            self._flush_one(mid)
+        self._dirty.clear()
+        self.scrollToEnd.emit()
+
+    # --- 도구 호출(진행 줄 + 실행 기록)
+    def _on_tool_start(self, d: dict) -> None:
+        name = d.get("name", "")
+        if name in ("ask_user", "propose_plan", "pick_target"):  # 카드가 따로 나오므로 진행 줄에는 안 넣음
+            return
+        step = {"label": _label(name), "name": name, "done": False, "ok": True, "elapsed": 0.0}
+        if self._progress_row is None:
+            self._progress_row = self._add(kind="progress", steps=[step], expanded=False)
+        else:
+            steps = list(self.chat.items[self._progress_row]["steps"]) + [step]
+            self.chat.update(self._progress_row, steps=steps)
+        self.runlog.append({"ts": time.strftime("%H:%M:%S"), "label": _label(name), "name": name, "ok": True,
+                            "elapsed": 0.0, "args": json.dumps(d.get("args", {}), ensure_ascii=False)[:300],
+                            "summary": "", "write": name in WRITE_TOOLS, "done": False})
+
+    def _on_tool_end(self, d: dict) -> None:
+        name = d.get("name", "")
+        if name in ("ask_user", "propose_plan", "pick_target"):
+            return
+        if self._progress_row is not None:
+            steps = [dict(s) for s in self.chat.items[self._progress_row]["steps"]]
+            for s in reversed(steps):
+                if s["name"] == name and not s["done"]:
+                    s.update(done=True, ok=bool(d.get("ok", True)), elapsed=d.get("elapsed", 0.0))
+                    break
+            self.chat.update(self._progress_row, steps=steps)
+        for i in range(len(self.runlog.items) - 1, -1, -1):
+            it = self.runlog.items[i]
+            if it["name"] == name and not it["done"]:
+                self.runlog.update(i, ok=bool(d.get("ok", True)), elapsed=d.get("elapsed", 0.0),
+                                   summary=str(d.get("summary", ""))[:200], done=True)
+                break
+
+    # --- 카드
+    def _on_card(self, kind: str, d: dict) -> None:
+        self._end_progress()
+        payload = {k: v for k, v in d.items() if k not in ("card_id", "screenshot")}
+        shot = d.get("screenshot")
+        if shot and shot.get("b64"):
+            import base64
+            key = self.images.put_png(base64.b64decode(shot["b64"]))
+            payload["shot"] = {"id": key, "origin": shot.get("origin"), "src_size": shot.get("src_size"),
+                               "shown_size": shot.get("shown_size")}
+        self._add(kind=kind, cardId=d["card_id"], state="active", payload=payload, summary="")
+
+    # ----------------------------------------------------------------- QML이 부르는 것: 보내기·중지
+    @Slot(str)
+    def send(self, text: str) -> None:
+        text = text.strip()
+        if self._busy or self._read_only:
+            return
+        ready = [self._prepared[a["key"]] for a in self.attach.items if a["key"] in self._prepared]
+        if any(a["state"] == "읽는 중" for a in self.attach.items):
+            self.toast.emit("첨부 파일을 읽는 중입니다. 잠시 후 다시 보내세요.")
+            return
+        if not text and not ready:
+            return
+        if not self.session.targets:
+            self.toast.emit("먼저 조작할 프로그램 창을 선택하세요(상단 '대상 선택').")
+            return
+        self._ensure_conversation()
+        if self._title == "새 대화":
+            self._title = (text or ready[0].att.name)[:30]
+            self.titleChanged.emit()
+        req, imgs = A.build_request(text or "(첨부 파일을 확인해 주세요)", ready)
+        self._set("_busy", True, self.busyChanged)
+        self._set("_status", "", self.statusChanged)
+        self._apply(E.make(E.TURN_START, turn_id=E.new_id("t"), text=text or "(첨부만 보냄)",
+                           attachments=[{"name": p.att.name} for p in ready]))
+        for n in {n for p in ready for n in p.notes}:
+            self._apply(E.make(E.NOTICE, level="info", text=n))
+        self.attach.clear()
+        self._prepared.clear()
+        self._start_pump()
+        self.core.put(("turn", req, imgs))
+        self._refresh_convs()
+
+    def _start_pump(self) -> None:
+        if not self._started_pump:
+            self._started_pump = True
+            self.core.spawn(self._pump())
+
+    async def _pump(self) -> None:
+        q = self.core._q
+        while True:
+            cmd = await q.get()
+            kind = cmd[0]
+            if kind == "quit":
+                await self._close_runner()
+                return
+            if kind == "reset":
+                await self._close_runner()
+                continue
+            if kind == "turn":
+                try:
+                    if self._runner is None:
+                        self._runner = self.session.make_runner(stream=True)
+                        await self._runner.start()
+                    await asyncio.to_thread(self.session.resume_workers)
+                    await self._runner.send(cmd[1], cmd[2])
+                except Exception as e:  # noqa: BLE001
+                    self._emit(E.make(E.ERROR, text="AI 연결 오류: %s: %s" % (type(e).__name__, e)))
+                finally:
+                    self._turnFinished.emit()
+
+    async def _close_runner(self) -> None:
+        r, self._runner = self._runner, None
+        if r is not None:
+            try:
+                await r.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    @Slot()
+    def _on_turn_finished(self) -> None:
+        self._flush()
+        for mid in list(self._msg_rows):  # 중간에 끊겨도 글자는 완성 처리
+            self._flush_one(mid, final=True)
+            self.chat.update(self._msg_rows[mid], streaming=False)
+        self._msg_rows.clear()
+        self._msg_text.clear()
+        self._end_progress()
+        self._set("_busy", False, self.busyChanged)
+
+    @Slot()
+    def stop(self) -> None:
+        self.io.stop()  # 열린 카드는 취소로 풀린다
+        threading.Thread(target=self.session.stop_workers, args=("사용자 중지",), daemon=True).start()
+        r = self._runner
+        if r is not None:
+            self.core.spawn(r.interrupt())
+        self._apply(E.make(E.NOTICE, level="warn", text="중지했습니다."))
+
+    # ----------------------------------------------------------------- 카드 응답
+    @Slot(str, str)
+    def answer(self, card_id: str, text: str) -> None:
+        self.io.answer(card_id, text)
+
+    @Slot(str, bool, str)
+    def decide(self, card_id: str, approved: bool, feedback: str) -> None:
+        self.io.decide(card_id, approved, feedback)
+
+    @Slot(str, str, str, bool)
+    def pickCandidate(self, card_id: str, candidate_id: str, name: str, remember: bool) -> None:
+        self.io.pick_result(card_id, "picked", candidate_id=candidate_id, name=name, remember=remember)
+
+    @Slot(str, int, int, str, bool)
+    def pickPoint(self, card_id: str, x: int, y: int, name: str, remember: bool) -> None:
+        self.io.pick_result(card_id, "picked", point=(x, y), name=name, remember=remember)
+
+    @Slot(str)
+    def pickNone(self, card_id: str) -> None:
+        self.io.pick_result(card_id, "none")
+
+    @Slot(str, str)
+    def pickText(self, card_id: str, text: str) -> None:
+        self.io.pick_result(card_id, "text", text=text)
+
+    @Slot(str, str)
+    def startLivePick(self, card_id: str, program: str) -> None:
+        """실제 화면에서 찍기: 대상 창 위에 오버레이를 띄운다."""
+        if self._live is not None:
+            return
+        client = next((t.client for t in self.session.targets if t.name == program), None) \
+            or (self.session.targets[0].client if self.session.targets else None)
+        if client is None:
+            return
+        from .overlay import LivePicker
+
+        lp = LivePicker(client)
+        self._live = lp
+        self._set("_picking", True, self.pickingChanged)
+
+        def done(x: int, y: int):
+            self._finish_live()
+            self.io.pick_result(card_id, "picked", point=(x, y))
+
+        def cancelled():
+            self._finish_live()
+
+        lp.picked.connect(done)
+        lp.cancelled.connect(cancelled)
+        lp.start()
+
+    def _finish_live(self) -> None:
+        lp, self._live = self._live, None
+        if lp is not None:
+            lp.deleteLater()
+        self._set("_picking", False, self.pickingChanged)
+
+    # ----------------------------------------------------------------- 대상 선택
+    @Slot()
+    def chooseTarget(self) -> None:
+        if self._busy:
+            self.toast.emit("요청을 처리하는 중에는 대상을 바꿀 수 없습니다. 먼저 중지하세요.")
+            return
+        from .target_dialog import TargetDialog
+
+        win = TargetDialog.choose()
+        if win is None:
+            return
+        self.attachWindow(win.hwnd, win.cls, win.title, bool(win.elevated))
+
+    def attachWindow(self, hwnd: int, cls: str, title: str, elevated: bool = False) -> None:
+        app = find_app_for_window(cls, title)
+        if app is None:
+            self._add(kind="notice", level="warn",
+                      text="이 프로그램('%s')에 맞는 화면 지도가 아직 없어 조작할 수 없습니다. "
+                           "(화면 지도가 없는 프로그램용 일반 모드는 준비 중입니다.)" % title)
+            return
+        self._set("_status", "'%s'에 연결하는 중…" % title, self.statusChanged)
+
+        def work():
+            try:
+                self.session.clear_targets()
+                res = self.session.add_target(hwnd, app, elevated, title_hint=title)
+                self._targetDone.emit(res, "")
+            except Exception as e:  # noqa: BLE001
+                self._targetDone.emit(None, "%s: %s" % (type(e).__name__, e))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @Slot(object, str)
+    def _on_target_done(self, res, err: str) -> None:
+        if err or res is None:
+            self._set("_status", "", self.statusChanged)
+            self._add(kind="error", text="대상에 연결하지 못했습니다: %s" % err)
+            return
+        self._set("_target_title", res.get("title", ""), self.targetChanged)
+        self._set("_status", "연결됨", self.statusChanged)
+        if res.get("warning"):
+            self._add(kind="notice", level="warn", text=res["warning"])
+        self.core.put(("reset",))  # 새 대상으로 AI 연결을 새로 만든다
+
+    # ----------------------------------------------------------------- 대화
+    @Slot()
+    def newChat(self) -> None:
+        if self._busy:
+            self.toast.emit("요청을 처리하는 중입니다. 먼저 중지하세요.")
+            return
+        self._reset_view()
+        self._conv_id = None
+        self._recorder = HistoryRecorder(None, None, enabled=False)
+        self.core.put(("reset",))  # AI 기억을 비운다
+        self._refresh_convs()
+
+    def _reset_view(self) -> None:
+        self.chat.clear()
+        self.runlog.clear()
+        self.attach.clear()
+        self._prepared.clear()
+        self.images.clear()
+        self._msg_rows.clear()
+        self._msg_text.clear()
+        self._progress_row = None
+        self._title = "새 대화"
+        self.titleChanged.emit()
+        self._set("_read_only", False, self.readOnlyChanged)
+
+    @Slot(str)
+    def openConversation(self, cid: str) -> None:
+        if self._busy or self._store is None:
+            return
+        self._reset_view()
+        self._conv_id = cid
+        self._recorder = HistoryRecorder(None, None, enabled=False)
+        info = next((c for c in self._store.conversations() if c["id"] == cid), None)
+        self._title = (info["title"] if info else "") or "이전 대화"
+        self.titleChanged.emit()
+        for it in self._store.load(cid):
+            k, d = it["kind"], it["data"]
+            if k == "user":
+                self.chat.append({"kind": "user", "text": d.get("text", ""), "attachments": d.get("attachments", [])})
+                self._progress_row = None
+            elif k == "ai":
+                bm = BlockModel(self)
+                bm.set_text(d.get("text", ""), True)
+                self.chat.append({"kind": "ai", "text": d.get("text", ""), "blocks": bm, "streaming": False})
+                self._progress_row = None
+            elif k == "tool":
+                step = {"label": _label(d.get("name", "")), "name": d.get("name", ""), "done": True,
+                        "ok": d.get("ok", True), "elapsed": 0.0}
+                if self._progress_row is None:
+                    self._progress_row = self.chat.append({"kind": "progress", "steps": [step], "expanded": False})
+                else:
+                    steps = list(self.chat.items[self._progress_row]["steps"]) + [step]
+                    self.chat.update(self._progress_row, steps=steps)
+            elif k == "card":
+                self._progress_row = None
+                payload = {x: d[x] for x in ("question", "title", "lines", "reason") if x in d}
+                self.chat.append({"kind": d.get("card", "ask"), "cardId": "", "state": d.get("state", "answered"),
+                                  "payload": payload, "summary": d.get("summary", "")})
+            elif k in ("notice", "error"):
+                self.chat.append({"kind": k, "text": d.get("text", ""), "level": "info"})
+        self._set("_read_only", True, self.readOnlyChanged)
+        self._refresh_convs()
+        self.scrollToEnd.emit()
+
+    @Slot(str)
+    def deleteConversation(self, cid: str) -> None:
+        if self._store is None:
+            return
+        self._store.delete(cid)
+        if cid == self._conv_id:
+            self.newChat()
+        self._refresh_convs()
+
+    @Slot()
+    def deleteAllHistory(self) -> None:
+        if self._store is not None:
+            self._store.delete_all()
+        if self._conv_id not in (None, "memory"):
+            self.newChat()
+        self._refresh_convs()
+        self.toast.emit("저장된 대화를 모두 지웠습니다.")
+
+    # ----------------------------------------------------------------- 첨부
+    @Slot("QVariantList")
+    def addFiles(self, urls: list) -> None:
+        for u in urls:
+            url = u if isinstance(u, QUrl) else QUrl(str(u))
+            self._add_file(url.toLocalFile() if url.isLocalFile() else str(u))
+
+    def _add_file(self, path: str) -> None:
+        try:
+            att = A.check(path, already=len(self.attach.items))
+        except A.AttachmentError as e:
+            self.toast.emit(str(e))
+            return
+        key = "a%d" % int(time.time() * 1000 % 10 ** 9) + str(len(self.attach.items))
+        self.attach.append({"key": key, "name": att.name, "kind": A.KIND_LABEL[att.kind], "size": att.size,
+                            "state": "읽는 중", "note": ""})
+
+        def work():
+            try:
+                pr = A.prepare(att, _qimage_loader)
+                self._attReady.emit(key, pr, "")
+            except Exception as e:  # noqa: BLE001
+                self._attReady.emit(key, None, str(e))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @Slot(str, object, str)
+    def _on_att_ready(self, key: str, pr, err: str) -> None:
+        row = self.attach.find("key", key)
+        if row < 0:
+            return
+        if err or pr is None:
+            self.attach.remove(row)
+            self.toast.emit(err or "첨부 파일을 읽지 못했습니다.")
+            return
+        self._prepared[key] = pr
+        self.attach.update(row, state="준비됨", note=" ".join(pr.notes))
+        for n in pr.notes:
+            self.toast.emit("%s: %s" % (pr.att.name, n))
+
+    @Slot(int)
+    def removeAttachment(self, row: int) -> None:
+        if 0 <= row < len(self.attach.items):
+            self._prepared.pop(self.attach.items[row]["key"], None)
+            self.attach.remove(row)
+
+    @Slot(result=bool)
+    def clipboardHasAttachable(self) -> bool:
+        md = QGuiApplication.clipboard().mimeData()
+        return bool(md and (md.hasImage() or (md.hasUrls() and any(u.isLocalFile() for u in md.urls()))))
+
+    @Slot()
+    def pasteFromClipboard(self) -> None:
+        cb = QGuiApplication.clipboard()
+        md = cb.mimeData()
+        if md is None:
+            return
+        if md.hasUrls():
+            files = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+            if files:
+                for f in files:
+                    self._add_file(f)
+                return
+        if md.hasImage():
+            img = cb.image()
+            if not img.isNull():
+                if self._clip_dir is None:
+                    self._clip_dir = tempfile.mkdtemp(prefix="eww-clip-")
+                p = os.path.join(self._clip_dir, "붙여넣은_이미지_%d.png" % int(time.time()))
+                img.save(p, "PNG")
+                self._add_file(p)
+
+    @Slot(int)
+    def previewAttachment(self, row: int) -> None:
+        if not (0 <= row < len(self.attach.items)):
+            return
+        pr = self._prepared.get(self.attach.items[row]["key"])
+        if pr is None:
+            return
+        out: dict[str, Any] = {"name": pr.att.name, "kind": pr.att.kind, "rows": pr.preview_rows,
+                               "text": pr.preview_text, "imageId": "", "notes": pr.notes}
+        if pr.att.kind == "image":
+            out["imageId"] = self.images.put(QImage(pr.att.path))
+        self.previewReady.emit(out)
+
+    # ----------------------------------------------------------------- 패널·기록 내보내기
+    @Slot()
+    def togglePanel(self) -> None:
+        self._panel_open = not self._panel_open
+        self.panelChanged.emit()
+
+    @Slot(str, bool, result=bool)
+    def exportRunLog(self, url: str, mask: bool) -> bool:
+        path = QUrl(url).toLocalFile() if "://" in url else url
+        try:
+            rows = [dict(it) for it in self.runlog.items]
+            with open(path, "w", encoding="utf-8-sig", newline="") as fp:
+                w = csv.writer(fp)
+                w.writerow(["시각", "동작", "도구", "성공", "걸린 시간(초)", "인자", "결과 요약"])
+                for r in rows:
+                    w.writerow([r["ts"], r["label"], r["name"], "예" if r["ok"] else "아니오", r["elapsed"],
+                                "(가림)" if mask else r["args"], "(가림)" if mask else r["summary"]])
+            self.toast.emit("실행 기록을 저장했습니다.")
+            return True
+        except OSError as e:
+            self.toast.emit("저장하지 못했습니다: %s" % e)
+            return False
+
+    # ----------------------------------------------------------------- 설정
+    @Slot(str, "QVariant")
+    def setSetting(self, key: str, value) -> None:
+        s = self.settings
+        if key == "allowed_apps":
+            s.allowed_apps = [x.strip() for x in str(value).split(",") if x.strip()]
+        elif hasattr(s, key):
+            cur = getattr(s, key)
+            if isinstance(cur, bool):
+                value = bool(value)
+            elif isinstance(cur, int):
+                value = max(1, int(value))
+            setattr(s, key, value)
+        self.settingsChanged.emit()
+
+    @Slot()
+    def applySettings(self) -> None:
+        try:
+            self.settings.save(self._settings_path) if self._settings_path else self.settings.save()
+        except OSError as e:
+            self.toast.emit("설정을 저장하지 못했습니다: %s" % e)
+        self.session.settings = self.settings
+        if not self._busy:
+            self.core.put(("reset",))  # 모델·옵션이 바뀌었을 수 있으니 AI 연결을 새로 만든다
+        if not self.settings.history_enabled:
+            self._recorder = HistoryRecorder(None, None, enabled=False)
+        elif self._store is None:
+            self._init_history()
+        self._refresh_convs()
+        self.toast.emit("설정을 저장했습니다.")
+
+    # ----------------------------------------------------------------- 기타
+    @Slot(str)
+    def openLink(self, url: str) -> None:
+        if url.lower().startswith(("http://", "https://")):
+            QDesktopServices.openUrl(QUrl(url))
+
+    @Slot(str)
+    def copyText(self, text: str) -> None:
+        QGuiApplication.clipboard().setText(text)
+        self.toast.emit("복사했습니다.")
+
+    @Slot(result=bool)
+    def hasTarget(self) -> bool:
+        return bool(self.session.targets)
+
+    def shutdown(self) -> None:
+        self._finish_live()
+        self.io.stop()
+        self.core.put(("quit",))
+        time.sleep(0.2)
+        self.session.close()
+        if self._clip_dir:
+            shutil.rmtree(self._clip_dir, ignore_errors=True)
+        if self._store is not None:
+            self._store.close()
+        self.core.stop()
+
+    # ----------------------------------------------------------------- 시연(AI 없이 모든 종류 보기)
+    @Slot()
+    def loadDemo(self) -> None:
+        self._reset_view()
+        self._set("_target_title", "시험관리시스템 (시연)", self.targetChanged)
+        self._title = "시연 대화"
+        self.titleChanged.emit()
+        for ev in demo_events():
+            self._apply(ev)
+
+
+def demo_events() -> list[Event]:
+    md = ("현재 화면은 **접수_IL_GENERAL** 입니다.\n\n| 칸 | 값 |\n|---|---|\n| Style No | TEST-001 |\n"
+          "| 접수일자 | *(비어 있음)* |\n\n- 필수 칸 2개가 비어 있습니다\n- ~~자동 등록~~ 하지 않았습니다\n\n"
+          "```\nset_field(style_no)\n```\n`inline code` 와 [링크](https://example.com)")
+    return [
+        E.make(E.TURN_START, turn_id="t1", text="TEST-001 접수해줘", attachments=[{"name": "요청서.xlsx"}]),
+        E.make(E.TOOL_START, name="get_state", args={}),
+        E.make(E.TOOL_END, name="get_state", ok=True, elapsed=0.4, summary="ok"),
+        E.make(E.TOOL_START, name="set_fields", args={"fields": {"Style No": "TEST-001"}}),
+        E.make(E.TOOL_END, name="set_fields", ok=True, elapsed=0.8, summary="ok"),
+        E.make(E.TEXT, text=md),
+        E.make(E.ASK, card_id="c1", question="바이어가 두 곳 검색됩니다. 어느 쪽인가요?",
+               options=["가상바이어A", "가상바이어B"]),
+        E.make(E.CARD_STATE, card_id="c1", state="answered", summary="답: 가상바이어A"),
+        E.make(E.PICK, card_id="c2", question="'납기일' 칸이 화면 지도에 없습니다. 어느 칸인가요?", reason="not_found",
+               kind="field", program="mockapp",
+               candidates=[{"id": "m:접수일자", "label": "접수일자", "kind": "date", "value": "2026-12-12"},
+                           {"id": "w:1", "label": "Edit1", "kind": "edit", "value": ""}]),
+        E.make(E.APPROVE, card_id="c3", title="이렇게 등록할까요?", danger=True,
+               lines=["Style No: TEST-001   (화면: TEST-001)", "접수일자: 2026-12-12   (화면: )  ← 화면 값이 다름",
+                      "승인하면 이어서 누를 버튼: 등록"]),
+        E.make(E.NOTICE, level="warn", text="사용량 한도 five_hour: allowed_warning (사용률 82%)"),
+        E.make(E.ERROR, text="대상 프로그램이 응답하지 않습니다."),
+    ]

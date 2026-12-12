@@ -1,5 +1,7 @@
 """명령줄 진입점: `easywinwork <명령>`.
 
+- gui      : 채팅 화면(PySide6, 정식 앱)
+- chat     : AI 채팅 콘솔(Claude CLI 방식, 구독 로그인)
 - console  : 도구 콘솔(AI 없이 도구를 직접 호출)
 - demo     : 자동입력 데모
 - worker   : 자동화 워커(IPC 서버) 실행
@@ -14,6 +16,8 @@ import sys
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="easywinwork")
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("gui", help="채팅 화면(GUI)")
+    sub.add_parser("chat", help="AI 채팅 콘솔")
     sub.add_parser("console", help="도구 콘솔")
     sub.add_parser("demo", help="자동입력 데모")
     w = sub.add_parser("worker", help="자동화 워커(IPC 서버)")
@@ -24,6 +28,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("set-key", help="API 키 저장(keyring)")
     args, rest = p.parse_known_args(argv)
 
+    if args.cmd == "gui":
+        from easywinwork.app.main import main as run
+        return run(rest)
+    if args.cmd == "chat":
+        from easywinwork.agent.chat import main as run
+        return run(rest)
     if args.cmd == "console":
         from easywinwork.automation.console import main as run
         return run(rest)

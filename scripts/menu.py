@@ -1,6 +1,6 @@
 """더블클릭용 bat의 메뉴(한글 처리는 Python에서: cmd의 UTF-8 해석 불안정을 피함).
 
-    python scripts\\menu.py mockapp | demo | console
+    python scripts\\menu.py mockapp | demo | console | chat
 """
 from __future__ import annotations
 
@@ -100,6 +100,15 @@ def console():
     return run(["--mode", mode])
 
 
+def chat():
+    print("먼저 MockApp_실행.bat 으로 MockApp을 띄워 두세요.")
+    print("AI는 Claude Code 로그인(구독)으로 동작합니다. 처음이면 Claude Code에서 로그인해 두세요.\n")
+    mode = worker_mode("AI 채팅 - 요청하면 AI가 MockApp을 조작합니다")
+    from easywinwork.agent.chat import main as run
+
+    return run(["--mode", mode])
+
+
 def main():
     for s in (sys.stdout, sys.stderr):
         try:
@@ -107,7 +116,7 @@ def main():
         except Exception:  # noqa: BLE001
             pass
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    fn = {"mockapp": mockapp, "demo": demo, "console": console}.get(cmd)
+    fn = {"mockapp": mockapp, "demo": demo, "console": console, "chat": chat}.get(cmd)
     if fn is None:
         print(__doc__)
         return 2

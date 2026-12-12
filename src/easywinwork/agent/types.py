@@ -1,0 +1,112 @@
+"""에이전트 공통 형식. AI 회사·방식(Claude CLI, Claude API, Gemini …)과 무관하다.
+
+AI 회사 SDK는 여기서 import하지 않는다(`agent/backends/`에서만). 명세: doc/specs/agent.md
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+
+@dataclass
+class ToolSpec:
+    """AI에게 보여 줄 도구 하나. 각 방식에 맞는 형식으로는 백엔드가 바꾼다."""
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+
+
+@dataclass
+class ToolOutput:
+    """도구 실행 결과. text는 JSON 글자, images는 (mime, base64) 목록."""
+
+    text: str
+    images: list[tuple[str, str]] = field(default_factory=list)
+    is_error: bool = False
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float | None = None  # 추정값(구독 방식이면 실제 청구와 무관)
+
+    def add(self, o: "Usage"):
+        self.input_tokens += o.input_tokens
+        self.cache_read_tokens += o.cache_read_tokens
+        self.cache_write_tokens += o.cache_write_tokens
+        self.output_tokens += o.output_tokens
+        if o.cost_usd is not None:
+            self.cost_usd = (self.cost_usd or 0.0) + o.cost_usd
+
+
+@dataclass
+class Event:
+    """Runner가 화면(GUI·콘솔)에 알리는 일.
+
+    kind: text(AI 글) | tool_start | tool_end | notice(경고·안내) | usage | done | error
+    (GUI용 종류는 agent/events.py: turn_start, text_delta, text_end, ask, approve, pick, card_state …)
+    """
+
+    kind: str
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+PICK_STATUS = ("picked", "none", "cancelled", "text")
+
+
+@dataclass
+class PickRequest:
+    """지정 카드 요청: 못 찾은/애매한 칸을 사용자가 알려 주게 한다(doc/specs/chat-ui.md 6장)."""
+
+    question: str
+    reason: str = "unsure"  # not_found | ambiguous | unsure
+    kind: str = "any"  # field | button | window | any
+    candidates: list[dict[str, Any]] = field(default_factory=list)  # {id, label, kind, value?, rect?}
+    program: str | None = None
+    screenshot: dict[str, Any] | None = None  # {mime, b64, origin, scale}
+
+
+@dataclass
+class PickResponse:
+    status: str  # PICK_STATUS 중 하나
+    candidate_id: str | None = None
+    point: tuple[int, int] | None = None  # 화면 좌표(실제 화면/캡처에서 찍은 경우)
+    text: str = ""  # 글로 설명한 경우
+    name: str = ""  # 이름 없던 칸에 사용자가 붙인 이름
+    remember: bool = False  # 화면 지도·규칙 사전에 저장 제안(P5)
+
+
+class UserIO(Protocol):
+    """사용자와 주고받기. 콘솔·GUI가 구현한다. 모두 블로킹 호출(별도 스레드에서 불림)."""
+
+    def event(self, ev: Event) -> None: ...
+
+    def ask(self, question: str, options: list[str]) -> str:
+        """질문 카드. options가 있으면 그중 하나(또는 사용자가 직접 쓴 답)를 돌려준다."""
+        ...
+
+    def approve(self, title: str, lines: list[str]) -> tuple[bool, str]:
+        """승인 카드. (승인 여부, 사용자 의견)"""
+        ...
+
+    def pick(self, req: PickRequest) -> PickResponse:
+        """지정 카드. 사용자가 후보·화면에서 칸을 골라 준다."""
+        ...
+
+
+class Runner(Protocol):
+    """대화 진행자. 바꿀 수 있는 단위 ① (기본: Claude CLI/Agent SDK)."""
+
+    async def start(self) -> None: ...
+
+    async def send(self, text: str) -> Usage:
+        """사용자 요청 하나를 처리한다(도구 호출 여러 번 포함). 진행 상황은 UserIO.event로 알린다."""
+        ...
+
+    async def interrupt(self) -> None: ...
+
+    async def close(self) -> None: ...

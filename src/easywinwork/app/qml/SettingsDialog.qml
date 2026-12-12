@@ -1,0 +1,78 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Dialog {
+    id: dlg
+    title: "설정"
+    modal: true
+    anchors.centerIn: parent
+    width: Math.min(560, parent.width - 40)
+    standardButtons: Dialog.NoButton
+    readonly property var s: controller.settingsMap
+    background: Rectangle { radius: 12; color: Theme.panel; border.color: Theme.border }
+    header: Text { text: "설정"; padding: 16; font.bold: true; font.pixelSize: Theme.fs + 2; color: Theme.text; font.family: Theme.fontFamily }
+
+    contentItem: ColumnLayout {
+        spacing: 12
+        Text { text: "AI 연결: Claude 구독 로그인(CLI 방식). API 키는 나중에 Claude API 방식을 쓸 때 설정합니다."
+               wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+        GridLayout {
+            columns: 2; columnSpacing: 12; rowSpacing: 8; Layout.fillWidth: true
+            Text { text: "모델"; color: Theme.text; font.family: Theme.fontFamily }
+            ComboBox {
+                Layout.fillWidth: true; editable: true
+                model: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+                onEditTextChanged: controller.setSetting("model", editText)
+                Component.onCompleted: editText = dlg.s.model
+                font.family: Theme.fontFamily
+            }
+            Text { text: "생각 깊이(effort)"; color: Theme.text; font.family: Theme.fontFamily }
+            ComboBox {
+                Layout.fillWidth: true
+                model: ["low", "medium", "high", "xhigh", "max"]
+                currentIndex: Math.max(0, model.indexOf(dlg.s.effort))
+                onActivated: controller.setSetting("effort", currentText)
+                font.family: Theme.fontFamily
+            }
+            Text { text: "대화 기록 저장"; color: Theme.text; font.family: Theme.fontFamily }
+            Switch { checked: dlg.s.history_enabled; onToggled: controller.setSetting("history_enabled", checked)
+                     text: checked ? "저장(암호화)" : "저장 안 함"; font.family: Theme.fontFamily }
+            Text { text: "보관 기간(일)"; color: Theme.text; font.family: Theme.fontFamily }
+            SpinBox { from: 1; to: 365; value: dlg.s.retention_days; editable: true
+                      onValueModified: controller.setSetting("retention_days", value) }
+            Text { text: "화면 캡처를 AI에 전송"; color: Theme.text; font.family: Theme.fontFamily }
+            Switch { checked: dlg.s.allow_screenshots; onToggled: controller.setSetting("allow_screenshots", checked)
+                     text: checked ? "허용" : "차단(글자 정보만)"; font.family: Theme.fontFamily }
+            Text { text: "계획 승인 후 같은 버튼"; color: Theme.text; font.family: Theme.fontFamily }
+            Switch { checked: dlg.s.preapprove_plan; onToggled: controller.setSetting("preapprove_plan", checked)
+                     text: checked ? "다시 묻지 않음" : "매번 묻기"; font.family: Theme.fontFamily }
+            Text { text: "허용 앱(쉼표로 구분)"; color: Theme.text; font.family: Theme.fontFamily }
+            TextField { Layout.fillWidth: true; text: dlg.s.allowed_apps; placeholderText: "비우면 화면 지도가 있는 모든 앱"
+                        onEditingFinished: controller.setSetting("allowed_apps", text); font.family: Theme.fontFamily }
+            Text { text: "창 닫기"; color: Theme.text; font.family: Theme.fontFamily }
+            Switch { checked: dlg.s.hide_to_tray; onToggled: controller.setSetting("hide_to_tray", checked)
+                     text: checked ? "트레이로 숨김" : "프로그램 종료"; font.family: Theme.fontFamily }
+            Text { text: "화면 색"; color: Theme.text; font.family: Theme.fontFamily }
+            Switch { checked: dlg.s.dark; onToggled: controller.setSetting("dark", checked)
+                     text: checked ? "어둡게" : "밝게"; font.family: Theme.fontFamily }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            AppButton { text: "저장된 대화 모두 삭제"; danger: true; onClicked: confirmAll.open() }
+            Item { Layout.fillWidth: true }
+            AppButton { text: "닫기"; onClicked: dlg.close() }
+            AppButton { text: "저장"; primary: true; onClicked: { controller.applySettings(); dlg.close() } }
+        }
+    }
+    Dialog {
+        id: confirmAll
+        modal: true; anchors.centerIn: parent
+        width: 400
+        title: "모두 삭제할까요?"
+        standardButtons: Dialog.Yes | Dialog.No
+        onAccepted: controller.deleteAllHistory()
+        contentItem: Text { text: "저장된 모든 대화가 지워지며 되돌릴 수 없습니다."; color: Theme.text; font.family: Theme.fontFamily; padding: 12 }
+        background: Rectangle { radius: 10; color: Theme.panel; border.color: Theme.border }
+    }
+}

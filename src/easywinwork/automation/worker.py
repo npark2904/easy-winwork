@@ -3,7 +3,8 @@
 GUI(일반 권한)와 분리된 프로세스로, 대상 프로그램과 같은 권한·비트수로 실행한다.
 요청:  {"jsonrpc": "2.0", "id": 1, "method": "call_tool", "params": {"name": ..., "args": {...}}}
 응답:  {"jsonrpc": "2.0", "id": 1, "result": {...}}  또는  {"jsonrpc": "2.0", "id": 1, "error": {"code":..., "message":...}}
-메서드: ping, status, attach, call_tool, list_tools, issue_approval, stop, resume, shutdown
+메서드: ping, status, attach, call_tool, list_tools, issue_approval, stop, resume, shutdown,
+        pick_candidates, identify_at, register_temp, clear_temp (대상 지정용, GUI만 부름. 도구 목록에는 없음)
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from multiprocessing.connection import Client, Listener
 from pathlib import Path
 
 from . import win32 as w
+from .picking import Picker
 from .safety import ActionLog, Approvals, StopSwitch
 from .screenmap import load_app
 from .tools import TOOL_SPECS, Toolbox
@@ -27,6 +29,7 @@ class Worker:
         log = ActionLog() if log_dir == "default" else ActionLog(Path(log_dir) if log_dir else None)
         self.stop = StopSwitch()
         self.tools = Toolbox(load_app(app), log=log, approvals=Approvals(), stop=self.stop)
+        self.picker = Picker(self.tools)
         self.lock = threading.Lock()
         self.hotkey = self.stop.start_hotkey() if hotkey else False
         self.running = True
@@ -48,6 +51,7 @@ class Worker:
             self.tools.map = load_app(screenmap)
             self.tools.s.map = self.tools.map
         frame = self.tools.s.attach(hwnd, title_contains)
+        self.tools.map.clear_temp()  # 새로 연결하면 사용자가 지정해 둔 임시 칸은 버린다
         res = {"frame": frame, "title": w.caption(frame), "pid": self.tools.s.pid}
         target_admin = w.is_elevated(self.tools.s.pid)
         res["target_admin"] = target_admin
@@ -66,6 +70,40 @@ class Worker:
                 "aliases": [a for f in sc.fields for a in f.aliases],
                 "tabs": [t for ts in sc.tabsets.values() for t in ts.tabs],
                 "toolbar": list(self.tools.map.toolbar.buttons) if self.tools.map.toolbar else []}
+
+    # ---- 대상 지정(GUI가 부른다. AI 도구가 아님). 좌표는 물리 화면 픽셀. 명세: doc/specs/chat-ui.md 6장
+    def _busy_lock(self):
+        """도구가 오래 도는 중이면 마우스 이동 식별이 멈추지 않도록 짧게만 기다린다."""
+        if not self.lock.acquire(timeout=2.0):
+            raise RuntimeError("워커가 다른 작업 중입니다. 잠시 뒤 다시 시도하세요.")
+
+    def m_pick_candidates(self, query=None, kind="any", with_image=False, max_side=900):
+        self._busy_lock()
+        try:
+            return self.picker.candidates(query, kind, bool(with_image), int(max_side))
+        finally:
+            self.lock.release()
+
+    def m_identify_at(self, x, y):
+        self._busy_lock()
+        try:
+            return self.picker.identify_at(x, y)
+        finally:
+            self.lock.release()
+
+    def m_register_temp(self, id, name, kind=None):  # noqa: A002
+        self._busy_lock()
+        try:
+            return self.picker.register_temp(id, name, kind)
+        finally:
+            self.lock.release()
+
+    def m_clear_temp(self):
+        self._busy_lock()
+        try:
+            return self.picker.clear_temp()
+        finally:
+            self.lock.release()
 
     def m_list_tools(self):
         return [{"name": n, "description": d, "input_schema": s} for n, d, s in TOOL_SPECS]

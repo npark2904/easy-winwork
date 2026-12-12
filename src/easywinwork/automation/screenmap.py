@@ -26,6 +26,7 @@ class Locate(BaseModel):
     y: int | None = None
     w: int | None = None
     h: int | None = None
+    nth: int | None = None  # 같은 클래스 컨트롤 중 n번째(0부터, 폼 안 열거 순서). 사용자가 지정한 임시 칸용
 
 
 class WindowMatch(BaseModel):
@@ -59,6 +60,7 @@ class Field(BaseModel):
     input: dict | None = None
     columns: list[str] | None = None
     test_key: str | None = None
+    temp: bool = False  # 사용자가 화면에서 지정한 임시 칸(이 세션에서만 유효, 파일에 저장하지 않음)
 
 
 class TabParent(BaseModel):
@@ -89,8 +91,26 @@ class Screen(BaseModel):
     fields: list[Field] = []
 
     def model_post_init(self, _ctx):
+        self._reindex()
+
+    def add_temp(self, f: Field) -> None:
+        """임시 칸 등록(메모리만). 같은 이름의 임시 칸이 있으면 바꾼다. 지도에 있는 칸 이름과는 겹칠 수 없다."""
+        old = self._by_name.get(f.name)
+        if old is not None and not old.temp:
+            raise ValueError("지도에 있는 칸 이름입니다: %s" % f.name)
+        self.fields = [x for x in self.fields if not (x.temp and x.name == f.name)] + [f]
+        self._reindex()
+
+    def clear_temp(self) -> int:
+        n = sum(1 for x in self.fields if x.temp)
+        if n:
+            self.fields = [x for x in self.fields if not x.temp]
+            self._reindex()
+        return n
+
+    def _reindex(self):
         self._by_name = {f.name: f for f in self.fields}
-        self._norm: dict[str, Field] = {}
+        self._norm = {}
         for f in self.fields:
             for n in [f.name, *f.aliases]:
                 self._norm.setdefault(norm(n), f)
@@ -131,6 +151,7 @@ class ToolButton(BaseModel):
     y: int
     danger: bool = False
     enabled: bool = True
+    temp: bool = False  # 사용자가 붙인 임시 이름(세션 한정)
 
 
 class Toolbar(BaseModel):
@@ -178,6 +199,15 @@ class AppMap(BaseModel):
             if name_or_title in (s.screen, s.title) or norm(name_or_title) in (norm(s.screen), norm(s.title)):
                 return s
         raise UnknownName(name_or_title, [s.title for s in self.loaded.values()])
+
+    def clear_temp(self) -> int:
+        """사용자가 지정한 임시 칸·임시 도구 모음 이름을 모두 지운다."""
+        n = sum(sc.clear_temp() for sc in self.loaded.values())
+        if self.toolbar:
+            for k in [k for k, b in self.toolbar.buttons.items() if b.temp]:
+                del self.toolbar.buttons[k]
+                n += 1
+        return n
 
     def screen_by_title(self, title: str) -> Screen | None:
         for s in self.loaded.values():

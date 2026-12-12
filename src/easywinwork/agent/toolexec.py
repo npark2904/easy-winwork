@@ -1,0 +1,297 @@
+"""도구 실행층(ToolExecutor). 어느 AI·어느 방식이든 공통이다.
+
+- 워커 도구(의미 단위)와 대화형 도구(ask_user, propose_plan)를 실행한다.
+- 대상(프로그램)이 여러 개일 수 있다(인자 이름 `program`): 대상 하나 = 워커 하나(권한·비트수가 대상마다 다를 수 있음).
+- 위험 동작 승인: 워커가 `needs_approval`을 돌려주면 여기서 사용자에게 묻고, 승인되면 워커 특권 메서드
+  `issue_approval`로 1회용 토큰을 받아 다시 실행한다. **AI는 토큰을 보지도 넘기지도 않는다.**
+- propose_plan 승인 카드는 AI가 적은 값 옆에 **화면에서 직접 읽은 값**을 함께 보여 준다(AI가 잘못 요약해도
+  사용자가 실제 값을 본다). 계획에 final_action(예: 등록)이 있고 승인되면, 그 뒤 입력 동작 없이 바로 그 버튼을
+  누를 때 한 번만 다시 묻지 않는다.
+
+명세: doc/specs/agent.md
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from .types import Event, PickRequest, ToolOutput, ToolSpec, UserIO
+
+MAX_TEXT = 30_000  # 도구 결과 글자 상한(토큰 절약). 넘으면 잘라서 알린다.
+PREAPPROVAL_TTL = 600.0
+# 화면 데이터를 바꾸지 않는 도구. 이 밖의 도구가 불리면 계획 승인(final_action)은 무효가 된다.
+READ_ONLY = {"get_state", "read_field", "list_options", "read_grid", "read_dialog", "wait_for", "screenshot",
+             "switch_tab"}
+INTERACTIVE = {"ask_user", "propose_plan", "pick_target"}
+# 프로그램(대상)을 고르는 인자 이름. 워커 도구의 `target`(screenshot의 캡처 영역)과 겹치지 않게 다른 이름을 쓴다.
+PROGRAM = "program"
+
+
+class WorkerLike(Protocol):
+    def request(self, method: str, **params) -> Any: ...
+
+    def call_tool(self, name: str, **args) -> dict: ...
+
+
+@dataclass
+class Target:
+    name: str  # AI가 부르는 이름(예: fiti, mockapp, excel)
+    client: WorkerLike
+    description: str = ""
+
+
+def _strip_approval(schema: dict) -> dict:
+    s = json.loads(json.dumps(schema))
+    s.get("properties", {}).pop("approval", None)
+    if "required" in s:
+        s["required"] = [r for r in s["required"] if r != "approval"]
+    return s
+
+
+INTERACTIVE_SPECS = [
+    ToolSpec("ask_user",
+             "사용자에게 질문한다. 확신이 없거나 후보가 여럿이거나 요청이 애매할 때 추측하지 말고 쓴다. "
+             "options에 고를 수 있는 답을 주면 사용자가 고른다(직접 답을 쓸 수도 있음).",
+             {"type": "object", "properties": {
+                 "question": {"type": "string"},
+                 "options": {"type": "array", "items": {"type": "string"}}},
+              "required": ["question"]}),
+    ToolSpec("propose_plan",
+             "입력할(또는 입력한) 값을 표로 보여 주고 사용자 승인을 받는다. 화면 값은 도구 실행층이 직접 읽어 옆에 "
+             "보여 준다. 등록·저장 같은 위험 버튼을 누르기 직전에 final_action에 그 버튼 이름을 넣어 부르면, 승인 후 "
+             "다른 입력 없이 바로 그 버튼을 누를 때 다시 묻지 않는다. items에는 칸만 넣고 field는 get_state의 칸 이름 "
+             "그대로 쓴다(버튼은 final_action에). 거절되면 feedback을 읽고 고치거나 멈춘다.",
+             {"type": "object", "properties": {
+                 "summary": {"type": "string"},
+                 "items": {"type": "array", "items": {
+                     "type": "object",
+                     "properties": {"field": {"type": "string"}, "value": {"type": "string"}},
+                     "required": ["field", "value"]}},
+                 "final_action": {"type": "string"},
+                 "program": {"type": "string"}},
+              "required": ["summary", "items"]}),
+    ToolSpec("pick_target",
+             "요청한 칸·버튼을 화면에서 찾지 못했거나 후보가 여럿이거나 확신이 없을 때, 추측하지 말고 사용자에게 어느 "
+             "칸인지 가리켜 달라고 한다. query에 찾던 이름을 넣는다. 사용자가 고르면 이후 도구에 쓸 칸 이름(field)을 "
+             "돌려준다. 좌표·핸들은 필요 없다. 사용자가 '해당 없음'이라 하면 추측하지 말고 멈추거나 다른 방법을 안내한다.",
+             {"type": "object", "properties": {
+                 "question": {"type": "string", "description": "사용자에게 보일 질문(예: '납기일' 칸이 어디인가요?)"},
+                 "query": {"type": "string", "description": "찾던 칸·버튼 이름"},
+                 "kind": {"type": "string", "enum": ["field", "button", "any"]},
+                 "reason": {"type": "string", "enum": ["not_found", "ambiguous", "unsure"]},
+                 "program": {"type": "string"}},
+              "required": ["question"]}),
+]
+
+
+class ToolExecutor:
+    def __init__(self, targets: list[Target], io: UserIO, worker_specs: list[dict] | None = None):
+        if not targets:
+            raise ValueError("대상이 하나 이상 있어야 합니다.")
+        self.targets = {t.name: t for t in targets}
+        self.default = targets[0].name
+        self.io = io
+        self._lock = threading.Lock()  # 워커 연결은 한 번에 하나씩(병렬 도구 호출 대비)
+        self._pre: dict | None = None  # 계획 승인으로 미리 허락된 위험 동작
+        self.allow_screenshots = True  # 설정: 화면 캡처를 AI에게 보내도 되는가
+        self.preapprove_plan = True  # 설정: 계획 승인 후 그 버튼은 다시 묻지 않는가
+        raw = worker_specs if worker_specs is not None else targets[0].client.request("list_tools")
+        self.worker_tools = [ToolSpec(d["name"], d["description"], _strip_approval(d["input_schema"])) for d in raw]
+        self.worker_names = {t.name for t in self.worker_tools}
+
+    # ------------------------------------------------------------ 도구 목록
+    def specs(self) -> list[ToolSpec]:
+        multi = len(self.targets) > 1
+        out = []
+        for t in self.worker_tools + INTERACTIVE_SPECS:
+            schema = json.loads(json.dumps(t.input_schema))
+            props = schema.setdefault("properties", {})
+            if multi and t.name != "ask_user":
+                props[PROGRAM] = {"type": "string", "enum": list(self.targets),
+                                  "description": "조작할 프로그램(생략하면 %s)" % self.default}
+            elif not multi:
+                props.pop(PROGRAM, None)
+            out.append(ToolSpec(t.name, t.description, schema))
+        return out
+
+    def describe_targets(self) -> str:
+        return "\n".join("- %s: %s" % (t.name, t.description or "(설명 없음)") for t in self.targets.values())
+
+    # ------------------------------------------------------------ 실행
+    def run(self, name: str, args: dict | None) -> ToolOutput:
+        args = dict(args or {})
+        with self._lock:
+            self.io.event(Event("tool_start", {"name": name, "args": _short(args)}))
+            t0 = time.time()
+            try:
+                out = self._run(name, args)
+            except Exception as e:  # noqa: BLE001 - 어떤 실패든 AI가 읽을 수 있는 오류로 돌려준다
+                out = _err_out("internal", "%s: %s" % (type(e).__name__, e))
+            self.io.event(Event("tool_end", {"name": name, "ok": not out.is_error,
+                                             "elapsed": round(time.time() - t0, 2),
+                                             "summary": out.text[:200]}))
+            return out
+
+    def _run(self, name: str, args: dict) -> ToolOutput:
+        if name == "ask_user":
+            ans = self.io.ask(str(args.get("question", "")), [str(o) for o in args.get("options") or []])
+            return _ok_out({"answer": ans})
+        target = self._target(args.pop(PROGRAM, None))
+        if name == "propose_plan":
+            return self._propose_plan(target, args)
+        if name == "pick_target":
+            return self._pick_target(target, args)
+        if name == "screenshot" and not self.allow_screenshots:
+            return _err_out("blocked", "설정에서 화면 캡처 전송이 꺼져 있어 캡처할 수 없습니다. get_state의 글자 정보를 쓰세요.")
+        if name not in self.worker_names:
+            return _err_out("unknown_tool", "없는 도구입니다: %s" % name)
+        args.pop("approval", None)  # AI가 토큰을 지어내도 쓰지 않는다
+        if name not in READ_ONLY:
+            pre, self._pre = self._pre, None  # 데이터를 바꿀 수 있는 동작이면 계획 승인은 한 번 쓰고 끝
+        else:
+            pre = None
+        res = target.client.call_tool(name, **args)
+        if not res.get("ok", True) and res.get("error", {}).get("code") == "needs_approval":
+            res = self._approve_and_retry(target, name, args, res, pre)
+        return _to_output(res)
+
+    def _target(self, name: str | None) -> Target:
+        if not name:
+            return self.targets[self.default]
+        if name not in self.targets:
+            raise KeyError("없는 대상입니다: %s (가능: %s)" % (name, ", ".join(self.targets)))
+        return self.targets[name]
+
+    def _approve_and_retry(self, target: Target, name: str, args: dict, res: dict, pre: dict | None) -> dict:
+        action = res["error"].get("action", "")
+        label = action.split(":")[-1]
+        auto = (pre is not None and pre["target"] == target.name and _same(pre["action"], label)
+                and time.time() < pre["until"])
+        if auto:
+            self.io.event(Event("notice", {"text": "승인된 계획에 따라 '%s'을(를) 실행합니다." % label}))
+            ok, feedback = True, ""
+        else:
+            lines = ["대상: %s" % target.name, "동작: %s" % action]
+            ok, feedback = self.io.approve("위험 동작 '%s'을(를) 실행할까요?" % label, lines)
+        if not ok:
+            return {"ok": False, "error": {"code": "user_declined",
+                                           "message": "사용자가 '%s' 실행을 거절했습니다. 다시 시도하지 마세요." % label,
+                                           "feedback": feedback}}
+        tok = target.client.request("issue_approval", action=action)["token"]
+        res = target.client.call_tool(name, **args, approval=tok)
+        res["user_approved"] = True
+        return res
+
+    def _propose_plan(self, target: Target, args: dict) -> ToolOutput:
+        items = args.get("items") or []
+        lines = []
+        for it in items:
+            field, value = str(it.get("field", "")), str(it.get("value", ""))
+            r = target.client.call_tool("read_field", field=field)
+            if r.get("ok", True) and "value" in r:
+                shown = r.get("value")
+                mark = "" if _same(str(shown), value) else "  ← 화면 값이 다름"
+                lines.append("%s: %s   (화면: %s)%s" % (field, value, shown, mark))
+            else:
+                lines.append("%s: %s   (화면: 읽기 실패)" % (field, value))
+        fa = (args.get("final_action") or "").strip()
+        if fa:
+            lines.append("승인하면 이어서 누를 버튼: %s" % fa)
+        ok, feedback = self.io.approve(str(args.get("summary", "이렇게 진행할까요?")), lines)
+        self._pre = ({"target": target.name, "action": fa, "until": time.time() + PREAPPROVAL_TTL}
+                     if ok and fa and self.preapprove_plan else None)
+        return _ok_out({"approved": ok, "feedback": feedback})
+
+
+    def _pick_target(self, target: Target, args: dict) -> ToolOutput:
+        """사용자가 칸을 가리키게 한다(doc/specs/chat-ui.md 6장). AI에게는 칸 **이름**만 돌려주고 좌표·핸들은 숨긴다."""
+        kind = args.get("kind") or "any"
+        query = (args.get("query") or "").strip() or None
+        try:
+            found = target.client.request("pick_candidates", query=query, kind=kind, with_image=self.allow_screenshots)
+        except Exception as e:  # noqa: BLE001 - 워커가 후보를 못 주면 AI가 읽을 수 있는 오류로
+            return _err_out("pick_unavailable", "후보를 만들지 못했습니다: %s" % e)
+        cands = found.get("candidates") or []
+        shot = None
+        img = found.get("image")
+        if img:
+            shot = {"mime": "image/png", "b64": img["png_base64"], "origin": img["origin"],
+                    "src_size": img["src_size"], "shown_size": img["shown_size"]}
+        req = PickRequest(str(args.get("question") or "어느 칸인가요?"), args.get("reason") or "unsure", kind,
+                          [c for c in cands if not c.get("secret")], target.name, shot)
+        resp = self.io.pick(req)
+        if resp.status == "cancelled":
+            return _err_out("user_cancelled", "사용자가 지정하지 않고 중지했습니다. 계속하지 마세요.")
+        if resp.status == "none":
+            return _ok_out({"status": "none", "message": "사용자가 해당하는 칸이 없다고 했습니다. 추측하지 말고 "
+                            "사용자에게 상황을 알리거나 다른 방법을 안내하세요."})
+        if resp.status == "text":
+            return _ok_out({"status": "text", "user_text": resp.text, "message": "사용자가 글로 설명했습니다. 설명을 "
+                            "참고해 get_state를 다시 확인하고, 그래도 못 찾으면 pick_target을 다시 부르세요."})
+        by_id = {c.get("id"): c for c in cands}
+        control = by_id.get(resp.candidate_id) if resp.candidate_id else None
+        if control is None and resp.point:
+            try:
+                ident = target.client.request("identify_at", x=int(resp.point[0]), y=int(resp.point[1]))
+            except Exception as e:  # noqa: BLE001
+                return _err_out("pick_unavailable", "찍은 위치를 확인하지 못했습니다: %s" % e)
+            control = ident.get("control") if ident.get("found") else None
+            if control is None:
+                why = {"outside": "대상 창 밖입니다"}.get(ident.get("reason"), ident.get("reason") or "알 수 없음")
+                return _ok_out({"status": "not_found", "message": "찍은 위치에서 칸을 찾지 못했습니다(%s). "
+                                "다시 pick_target을 부르거나 사용자에게 알리세요." % why})
+        if control is None:
+            return _err_out("bad_pick", "지정한 칸을 확인하지 못했습니다.")
+        if control.get("secret"):
+            return _err_out("secret", "비밀번호 칸은 지정할 수 없습니다. 사용자에게 직접 입력해 달라고 하세요.")
+        if resp.point and not resp.candidate_id:  # 화면에서 직접 찍은 경우: 맞는지 한 번 더 확인
+            val = control.get("value")
+            desc = "%s(%s)%s" % (control.get("label") or "이름 없음", control.get("kind") or "?",
+                                 (" 현재 값: %s" % val) if val not in (None, "") else "")
+            if self.io.ask("이 칸이 맞나요?  %s" % desc, ["맞습니다", "아닙니다"]) != "맞습니다":
+                return _ok_out({"status": "none", "message": "사용자가 찍은 칸이 아니라고 했습니다. 추측하지 마세요."})
+        name = (resp.name or control.get("label") or "").strip()
+        if control.get("mapped"):
+            field = str(control["id"]).split(":", 1)[-1] if str(control.get("id", "")).startswith("m:") else name
+            out = {"status": "picked", "field": field, "kind": control.get("kind")}
+        else:
+            if not name:
+                return _err_out("need_name", "이름이 없는 칸입니다. ask_user로 사용자에게 이 칸을 부를 이름을 물어보세요.")
+            reg = target.client.request("register_temp", id=control["id"], name=name, kind=control.get("kind"))
+            if not reg.get("ok"):
+                return _err_out("register_failed", "칸을 등록하지 못했습니다: %s" % reg.get("error"))
+            out = {"status": "picked", "field": reg["name"], "kind": control.get("kind"), "temporary": True}
+        if resp.remember:
+            self.io.event(Event("notice", {"text": "지정한 내용을 저장하는 기능은 아직 준비 중이라 이번 대화에서만 쓰입니다."}))
+        return _ok_out(out)
+
+# ------------------------------------------------------------ 보조
+def _same(a: str, b: str) -> bool:
+    return "".join(a.split()).lower() == "".join(b.split()).lower()
+
+
+def _short(args: dict) -> dict:
+    return {k: (v if len(json.dumps(v, ensure_ascii=False)) < 120 else "…") for k, v in args.items()}
+
+
+def _ok_out(d: dict) -> ToolOutput:
+    return ToolOutput(json.dumps({"ok": True, **d}, ensure_ascii=False))
+
+
+def _err_out(code: str, message: str) -> ToolOutput:
+    return ToolOutput(json.dumps({"ok": False, "error": {"code": code, "message": message}}, ensure_ascii=False),
+                      is_error=True)
+
+
+def _to_output(res: dict) -> ToolOutput:
+    images = []
+    png = res.pop("png_base64", None)
+    if png:
+        images.append(("image/png", png))
+    text = json.dumps(res, ensure_ascii=False)
+    if len(text) > MAX_TEXT:
+        text = text[:MAX_TEXT] + ' …(잘림: 결과가 너무 김. 범위를 줄여 다시 요청)'
+    return ToolOutput(text, images, is_error=res.get("ok") is False)

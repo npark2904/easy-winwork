@@ -1,0 +1,48 @@
+"""코어와 UI가 주고받는 이벤트·명령의 종류와 만드는 함수. 명세: doc/specs/chat-ui.md 4장.
+
+모든 값은 JSON으로 바꿀 수 있어야 한다(나중에 UI를 다른 프로세스로 분리해도 형식이 그대로이도록).
+이벤트는 기존 `Event(kind, data)`를 그대로 쓴다.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any
+
+from .types import Event
+
+# ---- 코어 -> UI 이벤트 종류
+TURN_START = "turn_start"  # 사용자 말이 접수됨
+TEXT = "text"  # 기존: 완성된 AI 글 한 덩어리
+TEXT_DELTA = "text_delta"  # AI 글이 늘어남
+TEXT_END = "text_end"  # 그 말풍선 끝
+TOOL_START = "tool_start"
+TOOL_END = "tool_end"
+ASK = "ask"  # 질문 카드
+APPROVE = "approve"  # 승인 카드
+PICK = "pick"  # 지정 카드
+IMAGE = "image"  # 이미지 카드
+NOTICE = "notice"
+USAGE = "usage"
+DONE = "done"
+ERROR = "error"
+CARD_STATE = "card_state"  # 카드가 닫힘: answered | cancelled | expired
+
+CARD_KINDS = (ASK, APPROVE, PICK)
+
+# ---- UI -> 코어 명령 (UI가 GuiIO / 컨트롤러의 같은 이름 메서드를 부른다)
+COMMANDS = ("send", "answer", "decide", "pick_result", "stop", "select_target", "new_chat")
+
+
+def new_id(prefix: str) -> str:
+    return "%s%s" % (prefix, uuid.uuid4().hex[:8])
+
+
+def make(kind: str, /, **data: Any) -> Event:
+    """이벤트를 만든다. JSON으로 바꿀 수 없는 값이 있으면 바로 알려 준다."""
+    json.dumps(data, ensure_ascii=False)  # TypeError 발생 시 호출한 곳의 실수
+    return Event(kind, data)
+
+
+def card_state(card_id: str, state: str, summary: str = "") -> Event:
+    return make(CARD_STATE, card_id=card_id, state=state, summary=summary)

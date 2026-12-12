@@ -1,0 +1,42 @@
+"""GUI 시험: 별도 프로세스(tests/ui_scenarios.py)에서 화면(offscreen)을 만들어 돌린다."""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).with_name("ui_scenarios.py")
+
+
+def run(name: str, timeout=180):
+    r = subprocess.run([sys.executable, str(SCRIPT), name], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+    assert r.returncode == 0 and ("OK " + name) in r.stdout, (r.stdout[-3000:] + "\n" + r.stderr[-3000:])
+
+
+def test_render_demo_all_card_kinds_no_qml_errors():
+    run("render")
+
+
+def test_stream_history_readonly_and_delete():
+    run("stream_history")
+
+
+def test_stop_cancels_open_cards():
+    run("stop")
+
+
+def test_attachments_flow():
+    run("attach")
+
+
+@pytest.mark.mockapp
+def test_pick_flow_with_real_worker():
+    run("pick", 240)
+
+
+@pytest.mark.mockapp
+def test_live_overlay_highlight_click_does_not_leak():
+    run("overlay", 240)
