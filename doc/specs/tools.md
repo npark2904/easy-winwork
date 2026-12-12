@@ -145,3 +145,23 @@ GUI·실행층만 `WorkerClient.request(메서드, **인자)`로 부른다. `lis
 - `with_image=true`: `image = {png_base64, origin:[l,t], src_size:[w,h], shown_size:[w2,h2], bytes}`. `window_rect`와 같은 영역을 `PrintWindow`로 찍어(가려져 있어도 됨) `max_side`로 줄인 것. 그림 좌표 (ix, iy) → 화면 = `origin + (ix, iy) * src_size / shown_size`, 반대로 후보 사각형 → 그림은 그 역. 그림은 실행 기록(`ActionLog`)에 남지 않는다(call_tool을 거치지 않음).
 - `identify_at`: 화면 위 창을 보는 `WindowFromPoint`를 쓰지 않고(GUI 오버레이가 위에 있음) 대상 창에서 `ChildWindowFromPointEx`로 안쪽까지 내려간다. 순서: 지도 칸 → 도구 모음 버튼 → 지도에 없는 컨트롤 → (창 핸들 없는 칸) 사각형이 점을 포함하는 지도 칸 → 바깥 컨테이너(`kind:"other"`). 결과 `control`은 후보와 같은 모양에 `class`(윈도우 클래스)가 붙는다.
 - `register_temp`: 이 세션에서만 유효한 임시 칸을 현재 화면 지도(메모리)에 넣어 기존 도구(`read_field`, `set_field`, `click` …)가 `name`으로 쓰게 한다. 창 핸들을 저장하지 않고 (클래스, 컨트롤 ID)(ID가 없거나 겹치면 같은 클래스 중 n번째)로 기억해 매번 다시 찾는다. 버튼은 안전해 보이는 글자(조회·검색·닫기 등)가 아니면 `danger=true`(승인 필요). 오류 코드: `bad_name, bad_kind, bad_id, gone, dialog, not_in_form, secret, name_taken, not_found, no_screen, unresolvable`. `get_state`에는 `이름(임시)`으로 보인다.
+
+## 일반 모드 도구 (화면 지도 없는 프로그램, 2026-12-12)
+
+워커를 `app="generic"`으로 띄우고 `attach_generic(hwnd)`로 연결하면 `list_tools`가 아래 `win_*` 도구를 준다(화면 지도 도구와 섞이지 않음). 구현: `automation/generic.py`, `uia.py`, `adapters.py`. 설계와 실측: [adapters.md](adapters.md).
+
+| 도구 | 하는 일 | 승인 |
+|---|---|---|
+| `win_state` | 창 제목, 조작 방식 판정(어댑터별 사용 가능·정확도), 같은 프로그램의 창 목록 | - |
+| `win_screenshot(region?, max_side?)` | 창 그림. `region`은 직전 그림 좌표로 확대 | - |
+| `win_controls` / `win_read(control)` | 표준 컨트롤 번호 목록(좌표는 창 그림 기준), 내용 읽기(비밀번호 칸 제외) | - |
+| `win_click(label, control \| x,y, double?)` | 번호 또는 그림 좌표 클릭(창 메시지). `label` 필수 | 첫 조작 1회(10분 유효). `label`에 위험 글자(전송·삭제·저장…)가 있으면 그때마다 |
+| `win_type(text, control?, replace?)` | `WM_CHAR`로 입력(한글 가능), 줄바꿈 거부, 입력칸이면 읽어서 `verified` | 첫 조작 1회 |
+| `win_key(key, control?)` | enter, tab, escape, backspace, delete, 방향키 등 | 첫 조작 1회. **enter·delete는 그때마다** |
+| `win_windows` / `win_use_window(n)` | 프로그램의 창 목록, 조작 창 전환(클릭으로 새 창이 열리면 `new_windows`로 알려 줌) | - |
+| `win_uia_tree(query?, only_interactive?)` / `win_uia_read` / `win_uia_do(element, action, label, text?)` | 접근성 요소 번호 목록, 읽기, click/toggle/select/set | 첫 조작 1회, 위험 label은 그때마다 |
+
+- 모든 입력은 **창 메시지/UIA 패턴**이라 사용자의 마우스·키보드·포커스를 쓰지 않는다. 승인은 워커 코드(`Approvals`)에서 검사한다.
+- 추가 워커 메서드(GUI용, AI 도구 아님): `attach_generic`, `detect_adapter`.
+- 한계: 사용자 입력 중 새 창이 앞으로 나오는 앱(카카오톡 채팅창 등)은 방해할 수 있다. 실제 `SendInput` 대체 경로와 사용자 입력 감지는 아직 없다.
+

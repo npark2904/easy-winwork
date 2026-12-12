@@ -55,19 +55,29 @@ class AgentSession:
         self.clients: list[WorkerClient] = []
 
     # ------------------------------------------------------------ 대상
-    def add_target(self, hwnd: int, app: str, elevated: bool = False, name: str | None = None,
+    def add_target(self, hwnd: int, app: str | None, elevated: bool = False, name: str | None = None,
                    title_hint: str = "") -> dict[str, Any]:
-        """창 하나를 대상으로 추가한다. 워커를 띄워 붙이고 attach 결과를 돌려준다."""
-        if self.settings.allowed_apps and app not in self.settings.allowed_apps:
-            raise WorkerError("설정의 '허용 앱 목록'에 없는 프로그램입니다: %s" % app)
-        client = launch_worker("admin" if elevated else "normal", app)
+        """창 하나를 대상으로 추가한다. 워커를 띄워 붙이고 attach 결과를 돌려준다.
+
+        app이 None이면 화면 지도가 없는 프로그램으로 보고 **일반 모드**(doc/specs/adapters.md)로 연결한다.
+        """
+        generic = app is None
+        if self.settings.allowed_apps and (generic or app not in self.settings.allowed_apps):
+            raise WorkerError({"code": "app_not_allowed",
+                               "message": "설정의 '허용 앱 목록'에 없는 프로그램입니다: %s" % (app or title_hint)})
+        client = launch_worker("admin" if elevated else "normal", "generic" if generic else app)
         try:
-            res = client.request("attach", hwnd=hwnd)
+            res = client.request("attach_generic", hwnd=hwnd) if generic else client.request("attach", hwnd=hwnd)
         except Exception:
             client.close()
             raise
         self.clients.append(client)
-        self.targets.append(Target(name or app, client, "창 '%s' (화면 지도: %s)" % (res.get("title", title_hint), app)))
+        title = res.get("title", title_hint)
+        if generic:
+            desc = "창 '%s' (일반 모드, 화면 지도 없음. 조작 방식: %s)" % (title, res.get("adapter", ""))
+            self.targets.append(Target(name or "프로그램", client, desc, generic=True))
+        else:
+            self.targets.append(Target(name or app, client, "창 '%s' (화면 지도: %s)" % (title, app)))
         return res
 
     def clear_targets(self) -> None:

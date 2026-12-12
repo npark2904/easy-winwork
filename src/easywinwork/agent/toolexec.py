@@ -24,7 +24,8 @@ MAX_TEXT = 30_000  # 도구 결과 글자 상한(토큰 절약). 넘으면 잘�
 PREAPPROVAL_TTL = 600.0
 # 화면 데이터를 바꾸지 않는 도구. 이 밖의 도구가 불리면 계획 승인(final_action)은 무효가 된다.
 READ_ONLY = {"get_state", "read_field", "list_options", "read_grid", "read_dialog", "wait_for", "screenshot",
-             "switch_tab"}
+             "switch_tab", "win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window"}
+SCREENSHOT_TOOLS = {"screenshot", "win_screenshot"}
 INTERACTIVE = {"ask_user", "propose_plan", "pick_target"}
 # 프로그램(대상)을 고르는 인자 이름. 워커 도구의 `target`(screenshot의 캡처 영역)과 겹치지 않게 다른 이름을 쓴다.
 PROGRAM = "program"
@@ -41,6 +42,7 @@ class Target:
     name: str  # AI가 부르는 이름(예: fiti, mockapp, excel)
     client: WorkerLike
     description: str = ""
+    generic: bool = False  # 화면 지도 없는 일반 모드(win_* 도구)
 
 
 def _strip_approval(schema: dict) -> dict:
@@ -98,15 +100,25 @@ class ToolExecutor:
         self._pre: dict | None = None  # 계획 승인으로 미리 허락된 위험 동작
         self.allow_screenshots = True  # 설정: 화면 캡처를 AI에게 보내도 되는가
         self.preapprove_plan = True  # 설정: 계획 승인 후 그 버튼은 다시 묻지 않는가
-        raw = worker_specs if worker_specs is not None else targets[0].client.request("list_tools")
-        self.worker_tools = [ToolSpec(d["name"], d["description"], _strip_approval(d["input_schema"])) for d in raw]
-        self.worker_names = {t.name for t in self.worker_tools}
+        # 대상마다 워커가 주는 도구가 다르다(화면 지도 방식은 get_state 등, 일반 모드는 win_*). 합쳐서 AI에게 보여 준다.
+        self.target_tools: dict[str, set[str]] = {}
+        merged: dict[str, ToolSpec] = {}
+        for t in targets:
+            raw = worker_specs if worker_specs is not None else t.client.request("list_tools")
+            self.target_tools[t.name] = {d["name"] for d in raw}
+            for d in raw:
+                merged.setdefault(d["name"], ToolSpec(d["name"], d["description"], _strip_approval(d["input_schema"])))
+        self.worker_tools = list(merged.values())
+        self.worker_names = set(merged)
 
     # ------------------------------------------------------------ 도구 목록
     def specs(self) -> list[ToolSpec]:
         multi = len(self.targets) > 1
         out = []
+        all_generic = all(t.generic for t in self.targets.values())
         for t in self.worker_tools + INTERACTIVE_SPECS:
+            if all_generic and t.name in ("propose_plan", "pick_target"):
+                continue  # 칸 이름 기반 도구는 일반 모드에서 쓸 수 없다
             schema = json.loads(json.dumps(t.input_schema))
             props = schema.setdefault("properties", {})
             if multi and t.name != "ask_user":
@@ -144,18 +156,26 @@ class ToolExecutor:
             return self._propose_plan(target, args)
         if name == "pick_target":
             return self._pick_target(target, args)
-        if name == "screenshot" and not self.allow_screenshots:
+        if name in SCREENSHOT_TOOLS and not self.allow_screenshots:
             return _err_out("blocked", "설정에서 화면 캡처 전송이 꺼져 있어 캡처할 수 없습니다. get_state의 글자 정보를 쓰세요.")
         if name not in self.worker_names:
             return _err_out("unknown_tool", "없는 도구입니다: %s" % name)
+        if name not in self.target_tools.get(target.name, set()):
+            return _err_out("wrong_program", "'%s'에서는 쓸 수 없는 도구입니다. 가능한 도구: %s"
+                            % (target.name, ", ".join(sorted(self.target_tools.get(target.name, set())))))
         args.pop("approval", None)  # AI가 토큰을 지어내도 쓰지 않는다
         if name not in READ_ONLY:
             pre, self._pre = self._pre, None  # 데이터를 바꿀 수 있는 동작이면 계획 승인은 한 번 쓰고 끝
         else:
             pre = None
         res = target.client.call_tool(name, **args)
-        if not res.get("ok", True) and res.get("error", {}).get("code") == "needs_approval":
+        for _ in range(3):  # 일반 모드는 '조작 시작' 승인 뒤에 '전송' 승인이 이어질 수 있다
+            if res.get("ok", True) or res.get("error", {}).get("code") != "needs_approval":
+                break
             res = self._approve_and_retry(target, name, args, res, pre)
+            pre = None
+            if res.get("error", {}).get("code") == "user_declined":
+                break
         return _to_output(res)
 
     def _target(self, name: str | None) -> Target:

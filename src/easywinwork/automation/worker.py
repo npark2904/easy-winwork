@@ -3,7 +3,7 @@
 GUI(일반 권한)와 분리된 프로세스로, 대상 프로그램과 같은 권한·비트수로 실행한다.
 요청:  {"jsonrpc": "2.0", "id": 1, "method": "call_tool", "params": {"name": ..., "args": {...}}}
 응답:  {"jsonrpc": "2.0", "id": 1, "result": {...}}  또는  {"jsonrpc": "2.0", "id": 1, "error": {"code":..., "message":...}}
-메서드: ping, status, attach, call_tool, list_tools, issue_approval, stop, resume, shutdown,
+메서드: ping, status, attach, attach_generic(화면 지도 없는 일반 모드), detect_adapter, call_tool, list_tools, issue_approval, stop, resume, shutdown,
         pick_candidates, identify_at, register_temp, clear_temp (대상 지정용, GUI만 부름. 도구 목록에는 없음)
 """
 from __future__ import annotations
@@ -20,6 +20,7 @@ from pathlib import Path
 from . import win32 as w
 from .picking import Picker
 from .safety import ActionLog, Approvals, StopSwitch
+from .generic import GenericToolbox, TOOL_SPECS as GENERIC_SPECS
 from .screenmap import load_app
 from .tools import TOOL_SPECS, Toolbox
 
@@ -28,8 +29,10 @@ class Worker:
     def __init__(self, app="mockapp", log_dir="default", hotkey=True):
         log = ActionLog() if log_dir == "default" else ActionLog(Path(log_dir) if log_dir else None)
         self.stop = StopSwitch()
-        self.tools = Toolbox(load_app(app), log=log, approvals=Approvals(), stop=self.stop)
+        self.tools = Toolbox(load_app("mockapp" if app == "generic" else app), log=log, approvals=Approvals(), stop=self.stop)
         self.picker = Picker(self.tools)
+        self.generic = GenericToolbox(log=log, approvals=self.tools.approvals, stop=self.stop)
+        self.mode = "mapped"  # attach_generic을 부르면 "generic"(화면 지도 없는 일반 모드)
         self.lock = threading.Lock()
         self.hotkey = self.stop.start_hotkey() if hotkey else False
         self.running = True
@@ -39,6 +42,12 @@ class Worker:
         return {"pong": True}
 
     def m_status(self):
+        if self.mode == "generic":
+            g = self.generic
+            return {"attached": bool(g.frame and w.IsWindow(g.frame)), "frame": g.frame, "pid": g.pid,
+                    "title": w.caption(g.frame) if g.frame else "", "stopped": self.stop.stopped, "mode": "generic",
+                    "hotkey": self.hotkey, "admin": bool(w.IsUserAnAdmin()), "bits": 64 if sys.maxsize > 2 ** 32 else 32,
+                    "python": platform.python_version(), "worker_pid": os.getpid()}
         s = self.tools.s
         return {"attached": bool(s.frame and w.IsWindow(s.frame)), "frame": s.frame, "pid": s.pid,
                 "title": w.caption(s.frame) if s.frame else "", "stopped": self.stop.stopped,
@@ -59,8 +68,23 @@ class Worker:
             res["warning"] = "대상 프로그램이 관리자 권한입니다. 일반 권한 워커로는 입력이 막힙니다(관리자 워커 필요)."
         return res
 
+    def m_attach_generic(self, hwnd):
+        """화면 지도가 없는 창을 일반 모드로 연결한다(명세: doc/specs/adapters.md)."""
+        with self.lock:
+            res = self.generic.attach(int(hwnd))
+            self.mode = "generic"
+            return res
+
+    def m_detect_adapter(self, hwnd):
+        """창 하나의 조작 방식 판정(읽기 전용). GUI가 연결 전에 정확도를 보여 줄 때 쓴다."""
+        from .adapters import detect_adapter
+
+        return detect_adapter(int(hwnd))
+
     def m_call_tool(self, name, args=None):
         with self.lock:
+            if self.mode == "generic":
+                return self.generic.call(name, args or {})
             return self.tools.call(name, args or {})
 
     def m_field_names(self):
@@ -106,10 +130,13 @@ class Worker:
             self.lock.release()
 
     def m_list_tools(self):
-        return [{"name": n, "description": d, "input_schema": s} for n, d, s in TOOL_SPECS]
+        specs = GENERIC_SPECS if self.mode == "generic" else TOOL_SPECS
+        return [{"name": n, "description": d, "input_schema": s} for n, d, s in specs]
 
     def m_issue_approval(self, action, screen=None):
         """사용자 승인 후 GUI/콘솔이 부르는 특권 메서드. 에이전트 도구 목록에는 없다."""
+        if self.mode == "generic":
+            screen = ""
         if screen is None:
             try:
                 screen = self.tools.s.current()[1].screen

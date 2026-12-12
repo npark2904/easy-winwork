@@ -512,12 +512,7 @@ class ChatController(QObject):
         self.attachWindow(win.hwnd, win.cls, win.title, bool(win.elevated))
 
     def attachWindow(self, hwnd: int, cls: str, title: str, elevated: bool = False) -> None:
-        app = find_app_for_window(cls, title)
-        if app is None:
-            self._add(kind="notice", level="warn",
-                      text="이 프로그램('%s')에 맞는 화면 지도가 아직 없어 조작할 수 없습니다. "
-                           "(화면 지도가 없는 프로그램용 일반 모드는 준비 중입니다.)" % title)
-            return
+        app = find_app_for_window(cls, title)  # None이면 화면 지도가 없는 프로그램 → 일반 모드
         self._set("_status", "'%s'에 연결하는 중…" % title, self.statusChanged)
 
         def work():
@@ -538,6 +533,10 @@ class ChatController(QObject):
             return
         self._set("_target_title", res.get("title", ""), self.targetChanged)
         self._set("_status", "연결됨", self.statusChanged)
+        if res.get("generic"):
+            self._add(kind="notice", level="info",
+                      text="화면 지도가 없는 프로그램이라 **일반 모드**로 연결했습니다. 조작 방식: %s. "
+                           "처음 클릭·입력할 때와 전송·삭제 같은 동작은 승인을 받습니다." % res.get("adapter", ""))
         if res.get("warning"):
             self._add(kind="notice", level="warn", text=res["warning"])
         self.core.put(("reset",))  # 새 대상으로 AI 연결을 새로 만든다

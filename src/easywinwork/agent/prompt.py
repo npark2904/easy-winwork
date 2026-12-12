@@ -29,5 +29,21 @@ set_field·read_field·click 등에 그대로 씁니다.
 """
 
 
-def system_prompt(targets_text: str) -> str:
-    return SYSTEM.format(targets=targets_text)
+GENERIC = """
+## 화면 지도가 없는 프로그램(일반 모드, win_* 도구)
+대상 목록에 '일반 모드'라고 적힌 프로그램은 화면 지도가 없어서 get_state·set_field 같은 칸 이름 도구를 쓸 수 없고 win_* 도구만 씁니다.
+1. 먼저 win_state로 조작 방식과 열린 창을 봅니다. 조작 방식에 'UI Automation'이 쓸 만하면(최신 앱) win_uia_tree로 요소를 번호로 보고 \
+win_uia_do(click/toggle/select/set)로 조작하는 것이 가장 정확합니다. 표준 컨트롤은 win_controls의 번호(win_read, win_type, win_click)로, \
+그 외 자체 그림으로 그려진 부분은 win_screenshot으로 보고 그림 속 좌표(x, y)로 win_click 합니다. 클릭·동작에는 무엇을 하는지 label을 꼭 적습니다.
+2. **조작마다 결과를 확인합니다.** 클릭·입력 뒤에는 win_screenshot(필요하면 region으로 확대)이나 win_read로 기대한 대로 되었는지 \
+봅니다. 확인하지 않고 다음 단계로 가지 않습니다. 글자가 작거나 흐리면 확대해서 다시 보고, 읽히지 않으면 추측하지 말고 묻습니다.
+3. 클릭으로 새 창이 열리면(예: 채팅창) 결과의 new_windows를 보고 win_use_window로 바꿉니다.
+4. 처음 조작할 때와 전송·삭제·저장·확정(Enter 포함)을 할 때는 도구가 사용자 승인을 받습니다. 거절되면 다시 시도하지 않습니다. \
+메시지 전송처럼 되돌릴 수 없는 동작은 보낼 내용과 받는 사람이 맞는지 화면으로 확인한 뒤에 합니다.
+5. 같은 이름이 여럿이거나(동명이인 등) 어느 것인지 확신이 없으면 ask_user로 묻습니다.
+6. 비밀번호 칸에는 입력하지 않습니다. 개인정보(대화 내용, 연락처)는 요청에 필요한 만큼만 읽고 요약에도 불필요하게 옮기지 않습니다.
+"""
+
+
+def system_prompt(targets_text: str, generic: bool = False) -> str:
+    return SYSTEM.format(targets=targets_text) + (GENERIC if generic else "")
