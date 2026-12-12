@@ -21,14 +21,17 @@ def test_build_zip_has_expected_layout_and_no_dev_files(tmp_path):
     with zipfile.ZipFile(zp) as z:
         names = z.namelist()
     assert "EasyWinWork/app/python/python.exe" in names
-    assert "EasyWinWork/app/src/easywinwork/__main__.py" in names
-    assert "EasyWinWork/EasyWinWork.bat" in names and "EasyWinWork/읽어보세요.txt" in names
+    # 릴리즈: 소스(.py) 없이 컴파일본(.pyc)만, 맨 위는 exe 런처
+    assert "EasyWinWork/app/src/easywinwork/__main__.pyc" in names
+    assert not [n for n in names if n.startswith("EasyWinWork/app/src/") and n.endswith(".py")]
+    assert "EasyWinWork/EasyWinWork.exe" in names and "EasyWinWork/읽어보세요.txt" in names
     assert "EasyWinWork/app/파일목록_SHA256.txt" in names
     assert "EasyWinWork/app/webext/manifest.json" in names and "EasyWinWork/app/webext/page_agent.js" in names and "EasyWinWork/app/웹확장_등록.bat" in names
     assert any(n.startswith("EasyWinWork/app/screenmaps/mockapp/") for n in names)
     bad = [n for n in names if "/learned/" in n or "/__pycache__/" in n or "_pytest" in n or n.startswith("EasyWinWork/app/tests/")
            or n.startswith("EasyWinWork/app/data/") or "claude_agent_sdk/_bundled" in n]
     assert not bad, bad[:5]
+    assert not [n for n in names if "Qt6QuickControls2Material" in n or "opengl32sw" in n]  # 안 쓰는 Qt 스타일·소프트웨어 GL은 뺌
     pth = zipfile.ZipFile(zp).read("EasyWinWork/app/python/python312._pth").decode()
     assert "..\\src" in pth and "import site" in pth
 

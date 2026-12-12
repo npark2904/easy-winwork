@@ -1,0 +1,116 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0}
+body{width:1280px;height:800px;overflow:hidden;font-family:var(--font);color:var(--text);background:var(--bg);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+.app{display:grid;grid-template-columns:232px 1fr;height:800px}
+.side{background:var(--side);border-right:1px solid var(--line);padding:14px 12px;display:flex;flex-direction:column;gap:4px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;padding:4px 8px 12px}
+.logo{width:26px;height:26px;border-radius:var(--r);background:var(--accent);color:var(--onaccent);display:grid;place-items:center}
+.newbtn{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:var(--r);background:var(--accent);color:var(--onaccent);font-weight:600;margin-bottom:10px}
+.sec{font-size:11px;color:var(--sub);letter-spacing:.04em;padding:8px 10px 4px;font-weight:600}
+.conv{padding:8px 10px;border-radius:var(--r);color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;gap:8px;align-items:center}
+.conv.on{background:var(--sel);color:var(--text);font-weight:600}
+.sp{flex:1}
+.nav{display:flex;gap:9px;align-items:center;padding:8px 10px;border-radius:var(--r);color:var(--sub)}
+.main{display:flex;flex-direction:column;min-width:0}
+.top{height:54px;display:flex;align-items:center;gap:10px;padding:0 24px;border-bottom:1px solid var(--line);background:var(--topbg)}
+.top h1{font-size:15px;font-weight:700}
+.badge{font-size:11px;padding:2px 8px;border-radius:99px;background:var(--sel);color:var(--sub)}
+.btn{display:inline-flex;gap:7px;align-items:center;padding:7px 12px;border-radius:var(--r);border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:13px;font-weight:500}
+.btn.p{background:var(--accent);color:var(--onaccent);border-color:transparent}
+.btn.d{background:var(--danger);color:#fff;border-color:transparent}
+.feed{flex:1;overflow:hidden;padding:26px 0 8px;display:flex;flex-direction:column;gap:18px;align-items:center}
+.col{width:min(760px,calc(100% - 64px));display:flex;flex-direction:column;gap:18px}
+.me{align-self:flex-end;max-width:78%;background:var(--me);color:var(--meText);padding:10px 15px;border-radius:var(--rb) var(--rb) 4px var(--rb);box-shadow:var(--shadow)}
+.ai{display:flex;gap:12px;align-items:flex-start}
+.av{width:28px;height:28px;border-radius:var(--r);background:var(--avbg);color:var(--avfg);display:grid;place-items:center;flex:none;margin-top:1px}
+.ai .body{flex:1;min-width:0;}
+.steps{display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--sub)}
+.step{display:flex;gap:8px;align-items:center}
+.step .ok{color:var(--ok)} .step b{font-weight:600;color:var(--text);font-family:var(--stepfont)}
+.step .dur{margin-left:auto;font-variant-numeric:tabular-nums}
+table{border-collapse:collapse;width:100%;margin:10px 0;font-size:13px;border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+th{text-align:left;font-weight:600;color:var(--sub);background:var(--th);padding:7px 12px;font-size:12px}
+td{padding:8px 12px;border-top:1px solid var(--line)}
+td.k{color:var(--sub);width:140px}
+.mono{font-family:var(--mono);font-size:12.5px}
+.card{border:1px solid var(--line);background:var(--surface);border-radius:var(--rc);box-shadow:var(--shadow);overflow:hidden}
+.card .h{display:flex;gap:9px;align-items:center;padding:12px 16px;font-weight:700}
+.card .h .tag{margin-left:auto;font-size:11px;color:var(--danger);background:var(--dangerbg);padding:2px 9px;border-radius:99px;font-weight:600}
+.card .c{padding:0 16px 4px}
+.card .f{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line);align-items:center}
+.diff{color:var(--danger);font-weight:600}
+.bar{padding:9px 0 9px;display:flex;justify-content:center;border-top:1px solid var(--line);background:var(--barbg)}
+.chips{width:min(760px,calc(100% - 64px));display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:7px;padding:4px 10px 4px 9px;border-radius:99px;border:1px solid var(--line);background:var(--surface);font-size:12.5px;font-weight:600}
+.chip .dot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.chip small{font-weight:500;color:var(--sub);display:inline-flex;align-items:center;gap:4px}
+.chip.w{border-color:var(--accent);background:var(--accentweak)}
+.chip.add{border-style:dashed;color:var(--accent);border-color:var(--accent);background:transparent}
+.compose{display:flex;justify-content:center;padding:4px 0 10px;background:var(--barbg)}
+.box{width:min(760px,calc(100% - 64px));border:1px solid var(--line2);border-radius:var(--rc);background:var(--surface);box-shadow:var(--shadow);padding:12px 12px 10px 16px}
+.box .t{color:var(--text);min-height:22px} .box .t .at{color:var(--accent);font-weight:600;background:var(--accentweak);padding:0 4px;border-radius:4px}
+.box .r{display:flex;align-items:center;gap:8px;margin-top:6px;color:var(--sub);font-size:12px}
+.send{margin-left:auto;width:34px;height:34px;border-radius:var(--r);background:var(--accent);color:var(--onaccent);display:grid;place-items:center}
+.status{height:26px;display:flex;align-items:center;padding:0 24px;font-size:11.5px;color:var(--sub);gap:14px;background:var(--side);border-top:1px solid var(--line)}
+.ic{flex:none}
+.pop{position:absolute;left:556px;top:586px;width:420px;background:var(--surface);border:1px solid var(--line2);border-radius:var(--rc);box-shadow:0 12px 32px rgba(0,0,0,.16);padding:5px}
+.pop .i{display:flex;gap:9px;align-items:center;padding:7px 10px;border-radius:calc(var(--r) - 1px);font-size:13px}
+.pop .i.on{background:var(--sel)} .pop .i span{margin-left:auto;font-size:11.5px;color:var(--sub)}
+.label{position:absolute;left:50%;transform:translateX(-50%);top:14px;font-size:12px;padding:4px 10px;border-radius:99px;background:rgba(0,0,0,.72);color:#fff;z-index:9}
+
+:root{--font:"Segoe UI Variable","Segoe UI","Malgun Gothic",sans-serif;--mono:"Cascadia Mono",Consolas,monospace;--stepfont:var(--font);
+--bg:#ffffff;--surface:#fff;--side:#f7f7f5;--topbg:#fff;--barbg:#fff;--line:#e8e8e4;--line2:#d9d9d3;--text:#1c1c1a;--sub:#76766f;--sel:#ececE8;--th:#fafaf8;
+--accent:#0d7a6b;--onaccent:#fff;--accentweak:#e6f3f1;--ok:#12a150;--danger:#c4321f;--dangerbg:#fdecea;
+--me:#efefeb;--meText:#1c1c1a;--avbg:#0d7a6b;--avfg:#fff;--r:8px;--rb:14px;--rc:12px;--shadow:0 1px 2px rgba(20,20,10,.05)}
+
+</style><body>
+<div class="label">A  Quiet Pro — 차분한 업무용 (Linear/Notion 결)</div>
+<div class="app">
+ <aside class="side">
+  <div class="brand"><div class="logo"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg></div>EasyWinWork</div>
+  <div class="newbtn"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg> 새 대화</div>
+  <div class="sec">오늘</div>
+  <div class="conv on"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> TEST-001 접수 확인</div>
+  <div class="conv"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> 가상바이어 일괄 조회</div>
+  <div class="sec">어제</div>
+  <div class="conv"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> 시험 일정 엑셀 대조</div>
+  <div class="conv"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> 성적서 발행 현황</div>
+  <div class="sp"></div>
+  <div class="nav"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15"/><path d="M15 6v15"/></svg> 화면 지도 편집</div>
+  <div class="nav"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg> 규칙 사전</div>
+  <div class="nav"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg> 설정</div>
+ </aside>
+ <section class="main">
+  <div class="top"><h1>TEST-001 접수 확인</h1><span class="badge">claude-haiku-5-5</span><div class="sp" style="flex:1"></div>
+   <span class="btn"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg> 웹 열기</span><span class="btn">패널</span></div>
+  <div class="feed"><div class="col">
+   <div class="me">메모장에 적어 둔 바이어랑 Style No를 Fiti 접수 화면에 입력해 줘. 등록은 내가 확인하고 누를게.</div>
+   <div class="ai"><div class="av"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg></div><div class="body">
+     <div class="steps">
+      <div class="step"><span class="ok"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>메모장</b> 내용 읽기<span class="dur">0.4s</span></div>
+      <div class="step"><span class="ok"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>fiti</b> 화면 읽기<span class="dur">0.6s</span></div>
+      <div class="step"><span class="ok"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>fiti</b> 칸 입력 · 2개 확인됨<span class="dur">1.1s</span></div>
+     </div>
+     <p style="margin-top:12px">메모장에서 읽은 값을 <b>fiti 접수</b> 화면에 입력하고 다시 읽어 확인했습니다.</p>
+     <table><tr><th>칸</th><th>입력한 값</th><th>화면에서 읽은 값</th></tr>
+      <tr><td class="k">바이어</td><td>가상바이어(주)</td><td>가상바이어(주)</td></tr>
+      <tr><td class="k">Style No</td><td class="mono">TEST-001</td><td class="mono">TEST-001</td></tr></table>
+    </div></div>
+   <div class="ai"><div class="av"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg></div><div class="body" style="padding:0;background:none;border:0;box-shadow:none">
+     <div class="card"><div class="h"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg> 이렇게 등록할까요?<span class="tag">되돌릴 수 없음</span></div>
+      <div class="c"><table style="margin:0 0 10px"><tr><td class="k">바이어</td><td>가상바이어(주)</td><td>화면: 가상바이어(주)</td></tr>
+       <tr><td class="k">접수일자</td><td>2026-12-12</td><td class="diff">화면: (비어 있음)</td></tr></table></div>
+      <div class="f"><span class="btn p"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg> 승인하고 등록</span><span class="btn">거절</span><span style="margin-left:auto;font-size:12px;color:var(--sub)">9분 안에 승인</span></div></div>
+   </div></div>
+  </div></div>
+  <div class="bar"><div class="chips">
+    <span style="font-size:12px;color:var(--sub);margin-right:2px">사용 중인 창</span>
+    <span class="chip w"><i class="dot"></i>fiti <small><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.04 4.69a.5.5 0 0 1 .65-.65l16 6.5a.5.5 0 0 1-.06.95l-6.13 1.58a2 2 0 0 0-1.44 1.43l-1.58 6.13a.5.5 0 0 1-.95.06z"/></svg> 조작</small></span>
+    <span class="chip"><i class="dot"></i>메모장 <small><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg> 참조</small></span>
+    <span class="chip add"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg> 창 추가</span></div></div>
+  <div class="compose"><div class="box"><div class="t"><span class="at">@fiti</span> 에 접수일자도 오늘 날짜로 넣어 줘</div>
+    <div class="r"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg> 첨부 <span>· Enter 전송 · Shift+Enter 줄바꿈 · @로 창 지정</span><span class="send"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg></span></div></div></div>
+  <div class="status"><span>claude-haiku-5-5 · high</span><span>연결됨</span><span style="margin-left:auto">비상정지 Ctrl+Alt+Q</span></div>
+ </section>
+</div>
+</body></html>

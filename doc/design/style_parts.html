@@ -1,0 +1,111 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0}
+body{width:1280px;height:800px;overflow:hidden;font-family:var(--font);color:var(--text);background:var(--bg);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+.app{display:grid;grid-template-columns:232px 1fr;height:800px}
+.side{background:var(--side);border-right:1px solid var(--line);padding:14px 12px;display:flex;flex-direction:column;gap:4px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;padding:4px 8px 12px}
+.logo{width:26px;height:26px;border-radius:var(--r);background:var(--accent);color:var(--onaccent);display:grid;place-items:center}
+.newbtn{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:var(--r);background:var(--accent);color:var(--onaccent);font-weight:600;margin-bottom:10px}
+.sec{font-size:11px;color:var(--sub);letter-spacing:.04em;padding:8px 10px 4px;font-weight:600}
+.conv{padding:8px 10px;border-radius:var(--r);color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;gap:8px;align-items:center}
+.conv.on{background:var(--sel);color:var(--text);font-weight:600}
+.sp{flex:1}
+.nav{display:flex;gap:9px;align-items:center;padding:8px 10px;border-radius:var(--r);color:var(--sub)}
+.main{display:flex;flex-direction:column;min-width:0}
+.top{height:54px;display:flex;align-items:center;gap:10px;padding:0 24px;border-bottom:1px solid var(--line);background:var(--topbg)}
+.top h1{font-size:15px;font-weight:700}
+.badge{font-size:11px;padding:2px 8px;border-radius:99px;background:var(--sel);color:var(--sub)}
+.btn{display:inline-flex;gap:7px;align-items:center;padding:7px 12px;border-radius:var(--r);border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:13px;font-weight:500}
+.btn.p{background:var(--accent);color:var(--onaccent);border-color:transparent}
+.btn.d{background:var(--danger);color:#fff;border-color:transparent}
+.feed{flex:1;overflow:hidden;padding:26px 0 8px;display:flex;flex-direction:column;gap:18px;align-items:center}
+.col{width:min(760px,calc(100% - 64px));display:flex;flex-direction:column;gap:18px}
+.me{align-self:flex-end;max-width:78%;background:var(--me);color:var(--meText);padding:10px 15px;border-radius:var(--rb) var(--rb) 4px var(--rb);box-shadow:var(--shadow)}
+.ai{display:flex;gap:12px;align-items:flex-start}
+.av{width:28px;height:28px;border-radius:var(--r);background:var(--avbg);color:var(--avfg);display:grid;place-items:center;flex:none;margin-top:1px}
+.ai .body{flex:1;min-width:0;{aibody}}
+.steps{display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--sub)}
+.step{display:flex;gap:8px;align-items:center}
+.step .ok{color:var(--ok)} .step b{font-weight:600;color:var(--text);font-family:var(--stepfont)}
+.step .dur{margin-left:auto;font-variant-numeric:tabular-nums}
+table{border-collapse:collapse;width:100%;margin:10px 0;font-size:13px;border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+th{text-align:left;font-weight:600;color:var(--sub);background:var(--th);padding:7px 12px;font-size:12px}
+td{padding:8px 12px;border-top:1px solid var(--line)}
+td.k{color:var(--sub);width:140px}
+.mono{font-family:var(--mono);font-size:12.5px}
+.card{border:1px solid var(--line);background:var(--surface);border-radius:var(--rc);box-shadow:var(--shadow);overflow:hidden}
+.card .h{display:flex;gap:9px;align-items:center;padding:12px 16px;font-weight:700}
+.card .h .tag{margin-left:auto;font-size:11px;color:var(--danger);background:var(--dangerbg);padding:2px 9px;border-radius:99px;font-weight:600}
+.card .c{padding:0 16px 4px}
+.card .f{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line);align-items:center}
+.diff{color:var(--danger);font-weight:600}
+.bar{padding:9px 0 9px;display:flex;justify-content:center;border-top:1px solid var(--line);background:var(--barbg)}
+.chips{width:min(760px,calc(100% - 64px));display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:7px;padding:4px 10px 4px 9px;border-radius:99px;border:1px solid var(--line);background:var(--surface);font-size:12.5px;font-weight:600}
+.chip .dot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.chip small{font-weight:500;color:var(--sub);display:inline-flex;align-items:center;gap:4px}
+.chip.w{border-color:var(--accent);background:var(--accentweak)}
+.chip.add{border-style:dashed;color:var(--accent);border-color:var(--accent);background:transparent}
+.compose{display:flex;justify-content:center;padding:4px 0 10px;background:var(--barbg)}
+.box{width:min(760px,calc(100% - 64px));border:1px solid var(--line2);border-radius:var(--rc);background:var(--surface);box-shadow:var(--shadow);padding:12px 12px 10px 16px}
+.box .t{color:var(--text);min-height:22px} .box .t .at{color:var(--accent);font-weight:600;background:var(--accentweak);padding:0 4px;border-radius:4px}
+.box .r{display:flex;align-items:center;gap:8px;margin-top:6px;color:var(--sub);font-size:12px}
+.send{margin-left:auto;width:34px;height:34px;border-radius:var(--r);background:var(--accent);color:var(--onaccent);display:grid;place-items:center}
+.status{height:26px;display:flex;align-items:center;padding:0 24px;font-size:11.5px;color:var(--sub);gap:14px;background:var(--side);border-top:1px solid var(--line)}
+.ic{flex:none}
+.pop{position:absolute;left:556px;top:586px;width:420px;background:var(--surface);border:1px solid var(--line2);border-radius:var(--rc);box-shadow:0 12px 32px rgba(0,0,0,.16);padding:5px}
+.pop .i{display:flex;gap:9px;align-items:center;padding:7px 10px;border-radius:calc(var(--r) - 1px);font-size:13px}
+.pop .i.on{background:var(--sel)} .pop .i span{margin-left:auto;font-size:11.5px;color:var(--sub)}
+.label{position:absolute;left:50%;transform:translateX(-50%);top:14px;font-size:12px;padding:4px 10px;border-radius:99px;background:rgba(0,0,0,.72);color:#fff;z-index:9}
+
+:root{--font:"Segoe UI Variable","Segoe UI","Malgun Gothic",sans-serif;--mono:"Cascadia Mono",Consolas,monospace;--stepfont:var(--font);
+--bg:#ffffff;--surface:#fff;--side:#f7f7f5;--topbg:#fff;--barbg:#fff;--line:#e8e8e4;--line2:#d9d9d3;--text:#1c1c1a;--sub:#76766f;--sel:#ececE8;--th:#fafaf8;
+--accent:#0d7a6b;--onaccent:#fff;--accentweak:#e6f3f1;--ok:#12a150;--danger:#c4321f;--dangerbg:#fdecea;
+--me:#efefeb;--meText:#1c1c1a;--avbg:#0d7a6b;--avfg:#fff;--r:8px;--rb:14px;--rc:12px;--shadow:0 1px 2px rgba(20,20,10,.05)}
+.ai .body{}
+
+.tA{--font:"Segoe UI Variable","Segoe UI","Malgun Gothic",sans-serif;--mono:"Cascadia Mono",Consolas,monospace;--stepfont:var(--font);
+--bg:#ffffff;--surface:#fff;--side:#f7f7f5;--topbg:#fff;--barbg:#fff;--line:#e8e8e4;--line2:#d9d9d3;--text:#1c1c1a;--sub:#76766f;--sel:#ececE8;--th:#fafaf8;
+--accent:#0d7a6b;--onaccent:#fff;--accentweak:#e6f3f1;--ok:#12a150;--danger:#c4321f;--dangerbg:#fdecea;
+--me:#efefeb;--meText:#1c1c1a;--avbg:#0d7a6b;--avfg:#fff;--r:8px;--rb:14px;--rc:12px;--shadow:0 1px 2px rgba(20,20,10,.05)}
+
+.tB{--font:"Segoe UI Variable","Segoe UI","Malgun Gothic",sans-serif;--mono:"Cascadia Mono",Consolas,monospace;--stepfont:var(--font);
+--bg:#f3f3f3;--surface:#fff;--side:#eaeaea;--topbg:#f3f3f3;--barbg:#f3f3f3;--line:#e3e3e3;--line2:#cfcfcf;--text:#1a1a1a;--sub:#5f5f5f;--sel:#dcdcdc;--th:#f7f7f7;
+--accent:#0f6cbd;--onaccent:#fff;--accentweak:#e3effa;--ok:#107c10;--danger:#c42b1c;--dangerbg:#fde7e9;
+--me:#0f6cbd;--meText:#fff;--avbg:#fff;--avfg:#0f6cbd;--r:6px;--rb:8px;--rc:8px;--shadow:0 2px 6px rgba(0,0,0,.07)}
+
+.av{border:1px solid var(--line)}
+.tC{--font:"Segoe UI Variable","Segoe UI","Malgun Gothic",sans-serif;--mono:"Cascadia Mono",Consolas,monospace;--stepfont:var(--mono);
+--bg:#0e1116;--surface:#151a21;--side:#0b0e12;--topbg:#0e1116;--barbg:#0e1116;--line:#232a33;--line2:#2f3945;--text:#e6e9ee;--sub:#8b95a3;--sel:#1b222b;--th:#10151b;
+--accent:#3dd6a5;--onaccent:#06251c;--accentweak:#133a2f;--ok:#3dd6a5;--danger:#ff6b5e;--dangerbg:#3a1a18;
+--me:#1b222b;--meText:#e6e9ee;--avbg:#133a2f;--avfg:#3dd6a5;--r:7px;--rb:12px;--rc:10px;--shadow:none}
+.me{border:1px solid var(--line2)} .chip.w{border-color:#2a7a62}
+.pop{box-shadow:0 12px 32px rgba(0,0,0,.5)}
+.btn.p{font-weight:700}body{display:grid;grid-template-columns:repeat(3,1fr);background:#ddd}</style><body><div class="tA" style="background:var(--bg);color:var(--text);font-family:var(--font);padding:18px 18px 16px;border-right:1px solid #ccc;position:relative">
+ <div style="font-size:12px;font-weight:700;margin-bottom:12px;color:var(--sub)">A Quiet Pro</div>
+ <div class="pop" style="position:static;width:auto;margin-bottom:10px"><div class="i on"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.04 4.69a.5.5 0 0 1 .65-.65l16 6.5a.5.5 0 0 1-.06.95l-6.13 1.58a2 2 0 0 0-1.44 1.43l-1.58 6.13a.5.5 0 0 1-.95.06z"/></svg> fiti — 시험관리시스템 접수<span>사용 중</span></div>
+  <div class="i"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M2 8h20"/><path d="M6 4v4"/></svg> 계산기 — calc.exe<span>＋ 추가해서 사용</span></div></div>
+ <div class="chips" style="width:auto;margin-bottom:10px"><span class="chip w"><i class="dot"></i>fiti <small><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.04 4.69a.5.5 0 0 1 .65-.65l16 6.5a.5.5 0 0 1-.06.95l-6.13 1.58a2 2 0 0 0-1.44 1.43l-1.58 6.13a.5.5 0 0 1-.95.06z"/></svg> 조작</small></span>
+  <span class="chip"><i class="dot"></i>메모장 <small><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg> 참조</small></span><span class="chip add"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg> 창 추가</span></div>
+ <div class="box" style="width:auto"><div class="t"><span class="at">@fiti</span> 에 접수일자도 넣어 줘</div>
+  <div class="r"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg> 첨부<span class="send"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg></span></div></div>
+ <div style="display:flex;gap:8px;margin-top:12px"><span class="btn p"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg> 승인하고 등록</span><span class="btn">거절</span><span class="btn d"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> 중지</span></div>
+</div><div class="tB" style="background:var(--bg);color:var(--text);font-family:var(--font);padding:18px 18px 16px;border-right:1px solid #ccc;position:relative">
+ <div style="font-size:12px;font-weight:700;margin-bottom:12px;color:var(--sub)">B Fluent</div>
+ <div class="pop" style="position:static;width:auto;margin-bottom:10px"><div class="i on"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.04 4.69a.5.5 0 0 1 .65-.65l16 6.5a.5.5 0 0 1-.06.95l-6.13 1.58a2 2 0 0 0-1.44 1.43l-1.58 6.13a.5.5 0 0 1-.95.06z"/></svg> fiti — 시험관리시스템 접수<span>사용 중</span></div>
+  <div class="i"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M2 8h20"/><path d="M6 4v4"/></svg> 계산기 — calc.exe<span>＋ 추가해서 사용</span></div></div>
+ <div class="chips" style="width:auto;margin-bottom:10px"><span class="chip w"><i class="dot"></i>fiti <small><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.04 4.69a.5.5 0 0 1 .65-.65l16 6.5a.5.5 0 0 1-.06.95l-6.13 1.58a2 2 0 0 0-1.44 1.43l-1.58 6.13a.5.5 0 0 1-.95.06z"/></svg> 조작</small></span>
+  <span class="chip"><i class="dot"></i>메모장 <small><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg> 참조</small></span><span class="chip add"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg> 창 추가</span></div>
+ <div class="box" style="width:auto"><div class="t"><span class="at">@fiti</span> 에 접수일자도 넣어 줘</div>
+  <div class="r"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg> 첨부<span class="send"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg></span></div></div>
+ <div style="display:flex;gap:8px;margin-top:12px"><span class="btn p"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg> 승인하고 등록</span><span class="btn">거절</span><span class="btn d"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> 중지</span></div>
+</div><div class="tC" style="background:var(--bg);color:var(--text);font-family:var(--font);padding:18px 18px 16px;border-right:1px solid #ccc;position:relative">
+ <div style="font-size:12px;font-weight:700;margin-bottom:12px;color:var(--sub)">C Dark Console</div>
+ <div class="pop" style="position:static;width:auto;margin-bottom:10px"><div class="i on"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.04 4.69a.5.5 0 0 1 .65-.65l16 6.5a.5.5 0 0 1-.06.95l-6.13 1.58a2 2 0 0 0-1.44 1.43l-1.58 6.13a.5.5 0 0 1-.95.06z"/></svg> fiti — 시험관리시스템 접수<span>사용 중</span></div>
+  <div class="i"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M2 8h20"/><path d="M6 4v4"/></svg> 계산기 — calc.exe<span>＋ 추가해서 사용</span></div></div>
+ <div class="chips" style="width:auto;margin-bottom:10px"><span class="chip w"><i class="dot"></i>fiti <small><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.04 4.69a.5.5 0 0 1 .65-.65l16 6.5a.5.5 0 0 1-.06.95l-6.13 1.58a2 2 0 0 0-1.44 1.43l-1.58 6.13a.5.5 0 0 1-.95.06z"/></svg> 조작</small></span>
+  <span class="chip"><i class="dot"></i>메모장 <small><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg> 참조</small></span><span class="chip add"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg> 창 추가</span></div>
+ <div class="box" style="width:auto"><div class="t"><span class="at">@fiti</span> 에 접수일자도 넣어 줘</div>
+  <div class="r"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg> 첨부<span class="send"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg></span></div></div>
+ <div style="display:flex;gap:8px;margin-top:12px"><span class="btn p"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg> 승인하고 등록</span><span class="btn">거절</span><span class="btn d"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> 중지</span></div>
+</div></body></html>

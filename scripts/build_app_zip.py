@@ -1,12 +1,12 @@
 """사내 PC 배포용 EasyWinWork 패키지(zip)를 만든다. 설치 없이 풀어서 쓰는 방식.
 
-    uv run python scripts/build_app_zip.py [--out release] [--no-cli] [--x86-python 폴더]
+    uv run python scripts/build_app_zip.py [--out release] [--no-cli] [--keep-source] [--x86-python 폴더]
 
-구성(zip 안의 맨 위 폴더 EasyWinWork/. 사용자가 보는 것은 EasyWinWork.bat·읽어보세요.txt 둘뿐이고 나머지는 app/ 안):
-    python/            임베디드 Python 3.12(64bit) + 필요한 라이브러리(.venv에서 복사, 개발용·시험용은 뺌)
-    src/easywinwork/   프로그램 코드
+구성(zip 안의 맨 위 폴더 EasyWinWork/. 사용자가 보는 것은 EasyWinWork.exe·읽어보세요.txt 둘뿐이고 나머지는 app/ 안):
+    python/            임베디드 Python 3.12(64bit) + 필요한 라이브러리(.venv에서 복사, 개발용·시험용·안 쓰는 Qt 부품은 뺌)
+    src/easywinwork/   프로그램 코드 — 릴리즈는 .py 소스 없이 컴파일된 .pyc만 넣는다(--keep-source로 소스 포함)
     screenmaps/        화면 지도(학습 폴더 learned/ 는 뺌)
-    (맨 위) EasyWinWork.bat, 읽어보세요.txt / (app 안) 문서/보안팀_자료.md 등
+    (맨 위) EasyWinWork.exe(런처, csc.exe로 빌드), 읽어보세요.txt / (app 안) 문서/보안팀_자료.md 등
     python32/          (선택, --x86-python) 32bit 워커용 Python. 32bit 프로그램을 조작해야 할 때만.
 
 사전 준비: doc/EasyWinProbe/python(임베디드 3.12.8 64bit, HANDOFF 7장)과 .venv(uv sync)가 있어야 한다.
@@ -18,7 +18,10 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import importlib.util
+import marshal
 import os
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -40,6 +43,17 @@ PYSIDE_SKIP_NAMES = {"translations", "include", "typesystems", "glue", "scripts"
                      "pyside6-designer.exe", "balsam.exe", "balsamui.exe", "qsb.exe", "rcc.exe", "uic.exe",
                      "qtdiag.exe", "qmlimportscanner.exe", "qmltestrunner.exe", "lconvert.exe", "qdbus.exe",
                      "qtpaths.exe", "qmake.exe", "tracegen.exe", "qdbuscpp2xml.exe", "qdbusxml2cpp.exe"}
+# 릴리즈 용량 줄이기: 화면은 Basic 스타일만 쓰므로 다른 Qt Quick 스타일·애니메이션·테스트용 부품과 소프트웨어 OpenGL(D3D11 사용)을 뺀다
+PYSIDE_SLIM_PREFIX = ("Qt6QuickControls2Fusion", "Qt6QuickControls2Imagine", "Qt6QuickControls2Material",
+                      "Qt6QuickControls2Universal", "Qt6QuickControls2FluentWinUI3", "Qt6QuickControls2Windows",
+                      "Qt6QuickControls2Native", "Qt6QuickNativeStyle", "Qt6LabsStyleKit", "Qt6Lottie", "Qt6QuickParticles",
+                      "Qt6QuickTimeline", "Qt6QuickVectorImageGenerator", "Qt6QuickVectorImageHelpers", "Qt6QuickTest",
+                      "Qt6QuickWidgets", "Qt6SvgWidgets", "Qt6UiTools", "Qt6QmlDesignSupport", "Qt6OpenGLWidgets", "Qt6Xml",
+                      "Qt6Concurrent", "Qt6LabsWavefrontMesh", "Qt6LabsAnimation", "opengl32sw",
+                      "QtDesigner", "QtHelp", "QtLabsStyleKit", "QtOpenGLWidgets", "QtQuickTest", "QtQuickWidgets", "QtSql", "QtSvgWidgets",
+                      "QtTest", "QtUiTools", "QtXml", "QtConcurrent", "QtDBus", "QtQmlFeatures")
+PYSIDE_SLIM_QML_CONTROLS = {"Fusion", "Imagine", "Material", "Universal", "FluentWinUI3", "Windows", "Native", "designer"}
+SKIP_TOP_SLIM = {"isapi", "adodbapi"}  # pywin32 부속(IIS·ADO). pythonwin/은 win32ui(pywinauto가 씀)가 있어 둔다
 PYSIDE_SKIP_PREFIX = ("Qt6Designer", "Qt6Help", "Qt6Test", "Qt6Sql", "Qt6Quick3D", "Qt63D", "Qt6Pdf", "Qt6Location",
                       "Qt6Charts", "Qt6DataVis", "Qt6WebEngine", "Qt6Multimedia", "Qt6Bluetooth", "Qt6Nfc", "Qt6Sensors",
                       "Qt6SerialPort", "Qt6RemoteObjects", "Qt6Scxml", "Qt6TextToSpeech", "Qt6VirtualKeyboard")
@@ -55,6 +69,79 @@ set "PYTHONIOENCODING=utf-8"
 set "PYTHONDONTWRITEBYTECODE=1"
 start "" "python\pythonw.exe" -m easywinwork gui %*
 """
+
+LAUNCHER_SRC = ROOT / "scripts" / "launcher" / "EasyWinWork.cs"
+CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+BUILD_TMP = ROOT / ".tmp" / "launcher"
+
+
+def build_launcher() -> bytes | None:
+    """EasyWinWork.exe(런처)를 Windows 기본 컴파일러 csc.exe로 만든다. csc.exe가 없으면 None(그러면 .bat을 넣는다)."""
+    if not CSC.is_file() or not LAUNCHER_SRC.is_file():
+        return None
+    BUILD_TMP.mkdir(parents=True, exist_ok=True)
+    out = BUILD_TMP / "EasyWinWork.exe"
+    ico = BUILD_TMP / "app.ico"
+    args = [str(CSC), "/nologo", "/target:winexe", "/optimize+", "/platform:anycpu", "/r:System.Windows.Forms.dll",
+            f"/out:{out}", str(LAUNCHER_SRC)]
+    if make_icon(ico):
+        args.insert(-1, f"/win32icon:{ico}")
+    r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0 or not out.is_file():
+        raise SystemExit("런처 빌드 실패:\n" + r.stdout + r.stderr)
+    return out.read_bytes()
+
+
+def make_icon(dst: Path) -> bool:
+    """프로그램 아이콘(파란 둥근 사각형 + E)을 PNG 내장 .ico로 만든다. PySide6가 없으면 아이콘 없이 간다."""
+    try:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+        from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPixmap
+    except Exception:  # noqa: BLE001
+        return False
+    app = QGuiApplication.instance() or QGuiApplication([])
+    images = []
+    for size in (256, 48, 32, 16):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(QColor("#2f6fed"))
+        p.setPen(Qt.PenStyle.NoPen)
+        m = size * 4 / 64
+        p.drawRoundedRect(m, m, size - 2 * m, size - 2 * m, size * 14 / 64, size * 14 / 64)
+        p.setPen(QColor("white"))
+        f = QFont("Malgun Gothic")
+        f.setPixelSize(int(size * 0.5))
+        f.setBold(True)
+        p.setFont(f)
+        p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, "E")
+        p.end()
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        pm.save(buf, "PNG")
+        images.append((size, bytes(ba)))
+    head = (0).to_bytes(2, "little") + (1).to_bytes(2, "little") + len(images).to_bytes(2, "little")
+    offset = 6 + 16 * len(images)
+    entries, blobs = b"", b""
+    for size, data in images:
+        entries += bytes([size % 256, size % 256, 0, 0]) + (1).to_bytes(2, "little") + (32).to_bytes(2, "little")
+        entries += len(data).to_bytes(4, "little") + (offset + len(blobs)).to_bytes(4, "little")
+        blobs += data
+    dst.write_bytes(head + entries + blobs)
+    del app
+    return True
+
+
+def compile_pyc(path: Path, rel: str) -> bytes:
+    """소스 없이 쓰는 .pyc(검사 없는 해시 방식). 파일 이름은 상대 경로로 넣어 개발 PC 경로가 남지 않게 한다."""
+    src = path.read_bytes()
+    code = compile(src, rel, "exec", dont_inherit=True, optimize=0)
+    flags = (0b01).to_bytes(4, "little")  # 해시 기반 + 원본 검사 안 함(UNCHECKED_HASH)
+    return importlib.util.MAGIC_NUMBER + flags + importlib.util.source_hash(src) + marshal.dumps(code)
+
 
 WEB_BAT = r"""@echo off
 chcp 65001 >nul
@@ -73,7 +160,7 @@ README = """EasyWinWork — 처음 읽어 보세요
 AI가 업무 프로그램(Fiti 등)의 창을 대신 조작해 입력·조회를 도와 줍니다. 설치가 필요 없습니다.
 
 1. 압축을 풉니다. 쓰기 권한이 있는 폴더(바탕화면·문서 등)에 푸세요. Program Files 같은 곳은 피하세요.
-2. EasyWinWork.bat 를 더블클릭합니다. (이 파일 하나면 됩니다. 나머지는 app 폴더 안의 부품입니다.)
+2. EasyWinWork.exe 를 더블클릭합니다. (이 파일 하나면 됩니다. 나머지는 app 폴더 안의 부품이니 지우거나 옮기지 마세요.)
    - Windows 보안 경고가 뜨면 "추가 정보 → 실행". 회사 보안 프로그램이 막으면 우회하지 말고 보안팀에 허용을 요청하세요(app\\문서\\보안팀_자료.md).
 3. 처음 한 번: 화면 왼쪽 아래 "설정 → AI 연결 → 로그인"을 눌러 Claude 계정으로 로그인합니다(브라우저가 열립니다).
 4. 입력창 위의 "＋ 창 추가"(또는 입력창에서 @)로 AI가 쓸 창을 고르고(읽기만 하려면 "참조", 입력까지 맡기려면 "조작"), 채팅으로 요청합니다. 창은 여러 개를 동시에 쓸 수 있습니다.
@@ -90,9 +177,18 @@ SECURITY = ROOT / "doc" / "SECURITY_BRIEFING.md"
 WEB_DOC = ROOT / "doc" / "WEB_EXTENSION.md"
 
 
-def skip_site(rel: Path) -> bool:
+def skip_site(rel: Path, slim: bool = True) -> bool:
     parts = rel.parts
     top = parts[0]
+    if slim and top in SKIP_TOP_SLIM:
+        return True
+    if slim and top == "PySide6" and len(parts) >= 2:
+        if parts[1].startswith(PYSIDE_SLIM_PREFIX):
+            return True
+        if len(parts) >= 5 and parts[1] == "qml" and parts[2:4] == ("QtQuick", "Controls") and parts[4] in PYSIDE_SLIM_QML_CONTROLS:
+            return True
+        if len(parts) >= 4 and parts[1] == "qml" and parts[2:4] == ("QtQuick", "NativeStyle"):
+            return True
     if top in SKIP_TOP or top.startswith(SKIP_TOP_PREFIX) or "__pycache__" in parts or rel.suffix in (".pyc", ".pyo"):
         return True
     if top == "PySide6" and len(parts) >= 2:
@@ -110,7 +206,7 @@ def crlf(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
 
 
-def collect(no_cli: bool, x86: Path | None) -> list[tuple[Path | bytes, str]]:
+def collect(no_cli: bool, x86: Path | None, keep_source: bool = False) -> list[tuple[Path | bytes, str]]:
     items: list[tuple[Path | bytes, str]] = []
     if not (EMB / "python.exe").is_file():
         raise SystemExit(f"임베디드 Python이 없습니다: {EMB} (HANDOFF 7장)")
@@ -130,15 +226,20 @@ def collect(no_cli: bool, x86: Path | None) -> list[tuple[Path | bytes, str]]:
         if not p.is_file():
             continue
         rel = p.relative_to(SITE)
-        if skip_site(rel):
+        if skip_site(rel, slim=not keep_source):
             continue
         if no_cli and rel.parts[:2] == ("claude_agent_sdk", "_bundled"):
             continue
         items.append((p, f"{TOP}/app/python/Lib/site-packages/{rel.as_posix()}"))
     # 3) 프로그램 코드와 화면 지도
-    for p in sorted((ROOT / "src" / "easywinwork").rglob("*")):
+    pkg = ROOT / "src" / "easywinwork"
+    for p in sorted(pkg.rglob("*")):
         if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".pyc", ".pyo"):
-            items.append((p, f"{TOP}/app/src/easywinwork/{p.relative_to(ROOT / 'src' / 'easywinwork').as_posix()}"))
+            rel = p.relative_to(pkg).as_posix()
+            if p.suffix == ".py" and not keep_source:  # 릴리즈: 소스 대신 컴파일본(.pyc)만
+                items.append((compile_pyc(p, f"easywinwork/{rel}"), f"{TOP}/app/src/easywinwork/{rel}c"))
+            else:
+                items.append((p, f"{TOP}/app/src/easywinwork/{rel}"))
     for p in sorted((ROOT / "screenmaps").rglob("*")):
         rel = p.relative_to(ROOT / "screenmaps")
         if p.is_file() and "learned" not in rel.parts and "__pycache__" not in rel.parts:
@@ -147,7 +248,12 @@ def collect(no_cli: bool, x86: Path | None) -> list[tuple[Path | bytes, str]]:
         if p.is_file() and "__pycache__" not in p.parts:
             items.append((p, f"{TOP}/app/webext/{p.relative_to(ROOT / 'webext').as_posix()}"))
     # 4) 안내문·실행 파일
-    items.append((crlf(LAUNCHER.encode("utf-8")), f"{TOP}/EasyWinWork.bat"))
+    exe = build_launcher()
+    if exe is not None:
+        items.append((exe, f"{TOP}/EasyWinWork.exe"))
+    else:
+        print("경고: csc.exe가 없어 EasyWinWork.bat으로 대신합니다.")
+        items.append((crlf(LAUNCHER.encode("utf-8")), f"{TOP}/EasyWinWork.bat"))
     items.append((crlf(WEB_BAT.encode("utf-8")), f"{TOP}/app/웹확장_등록.bat"))
     items.append((crlf(README.encode("utf-8")), f"{TOP}/읽어보세요.txt"))
     if WEB_DOC.is_file():
@@ -164,8 +270,9 @@ def collect(no_cli: bool, x86: Path | None) -> list[tuple[Path | bytes, str]]:
     return items
 
 
-def build(out_dir: Path, no_cli: bool = False, x86: Path | None = None, stamp: str | None = None) -> Path:
-    items = collect(no_cli, x86)
+def build(out_dir: Path, no_cli: bool = False, x86: Path | None = None, stamp: str | None = None,
+          keep_source: bool = False) -> Path:
+    items = collect(no_cli, x86, keep_source)
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = stamp or dt.date.today().strftime("%Y%m%d")
     name = f"EasyWinWork_{stamp}{'_nocli' if no_cli else ''}.zip"
@@ -173,7 +280,7 @@ def build(out_dir: Path, no_cli: bool = False, x86: Path | None = None, stamp: s
     if zp.exists():
         zp.unlink()
     manifest = []
-    with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+    with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for src, arc in items:
             data = src if isinstance(src, bytes) else None
             zi = zipfile.ZipInfo(arc, date_time=(2026, 1, 1, 0, 0, 0))
@@ -219,13 +326,14 @@ def main() -> int:
     ap.add_argument("--out", default=str(ROOT / "release"))
     ap.add_argument("--no-tree", action="store_true", help="풀린 폴더는 만들지 않고 zip만")
     ap.add_argument("--no-cli", action="store_true", help="Claude CLI(약 295MB)를 넣지 않는다")
+    ap.add_argument("--keep-source", action="store_true", help="소스(.py)를 그대로 넣고 Qt 부품도 줄이지 않는다(개발 확인용)")
     ap.add_argument("--x86-python", default=None, help="32bit 임베디드 Python 폴더(선택)")
     a = ap.parse_args()
-    zp = build(Path(a.out), a.no_cli, Path(a.x86_python) if a.x86_python else None)
+    zp = build(Path(a.out), a.no_cli, Path(a.x86_python) if a.x86_python else None, keep_source=a.keep_source)
     mb = zp.stat().st_size / 1e6
     print(f"만들었습니다: {zp} ({mb:.0f} MB)")
     if not a.no_tree:
-        print("실행 폴더:", make_tree(zp, Path(a.out)), "→ EasyWinWork.bat")
+        print("실행 폴더:", make_tree(zp, Path(a.out)), "→ EasyWinWork.exe")
     return 0
 
 

@@ -99,18 +99,21 @@ def run(py: Path, code: str, root: Path, timeout=120, env_extra=None):
 
 
 def check_launcher(top: Path, log=print) -> list[str]:
-    """맨 위의 EasyWinWork.bat을 실제로 실행해(화면 없이 offscreen) 프로세스가 뜨고 오류 로그가 비어 있는지 본다. 띄운 프로세스는 pid로만 끈다."""
+    """맨 위의 EasyWinWork.exe(없으면 .bat)를 실제로 실행해(화면 없이 offscreen) 프로세스가 뜨고 오류 로그가 비어 있는지 본다. 띄운 프로세스는 pid로만 끈다."""
     import os
     import time
 
-    bat = top / "EasyWinWork.bat"
+    bat = top / "EasyWinWork.exe"
+    if not bat.is_file():
+        bat = top / "EasyWinWork.bat"
     top_files = sorted(p.name for p in top.iterdir())
     if not bat.is_file():
-        return ["EasyWinWork.bat이 없다"]
+        return ["EasyWinWork.exe가 없다"]
     if len(top_files) != 3 or "app" not in top_files:
-        return ["맨 위 폴더에는 EasyWinWork.bat·읽어보세요.txt·app 만 있어야 한다: %s" % top_files]
+        return ["맨 위 폴더에는 EasyWinWork.exe·읽어보세요.txt·app 만 있어야 한다: %s" % top_files]
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
-    subprocess.run(["cmd", "/c", str(bat), "--demo"], env=env, cwd=str(top), stdin=subprocess.DEVNULL, timeout=30)
+    cmd = [str(bat), "--demo"] if bat.suffix == ".exe" else ["cmd", "/c", str(bat), "--demo"]
+    subprocess.run(cmd, env=env, cwd=str(top), stdin=subprocess.DEVNULL, timeout=30)
     pyw = str((top / "app" / "python" / "pythonw.exe")).lower()
     ps = ("Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLower() -eq '%s' } "
           "| ForEach-Object { $_.ProcessId }" % pyw.replace("'", "''"))
@@ -132,10 +135,10 @@ def check_launcher(top: Path, log=print) -> list[str]:
             subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
     errlog = top / "app" / "data" / "logs" / "gui-stderr.txt"
     err = errlog.read_text(encoding="utf-8", errors="replace").strip() if errlog.is_file() else ""
-    log("[6] 실행 파일(EasyWinWork.bat):", "프로세스 %d개 실행 중" % len(alive_after), "오류 로그 %d자" % len(err))
+    log("[6] 실행 파일(%s):" % bat.name, "프로세스 %d개 실행 중" % len(alive_after), "오류 로그 %d자" % len(err))
     out = []
     if not alive_after:
-        out.append("EasyWinWork.bat을 실행했지만 프로그램이 떠 있지 않다. 오류 로그: " + err[-800:])
+        out.append("%s을 실행했지만 프로그램이 떠 있지 않다. 오류 로그: " % bat.name + err[-800:])
     elif err:
         out.append("오류 로그에 내용이 있다: " + err[-800:])
     return out
@@ -161,9 +164,10 @@ def verify(zip_path: Path, keep: bool = False, log=print) -> list[str]:
             rel = p.relative_to(root).as_posix()
             if rel.startswith(("data/", "test_result/", "doc/", ".venv", "tests/", "mockapp/")) or "/learned/" in rel:
                 bad.append(rel)
-            if rel.startswith("src/") and p.suffix == ".py" and "C:\\dev\\easy-winwork" in p.read_text(encoding="utf-8", errors="ignore"):
+            if rel.startswith("src/") and p.suffix in (".py", ".pyc") and b"C:\\dev\\easy-winwork" in p.read_bytes():
                 bad.append(rel + " (개발 PC 경로 포함)")
-        log("[0] 섞여 들어간 파일:", len(bad))
+        py_src = [p.relative_to(root).as_posix() for p in (root / "src").rglob("*.py")]
+        log("[0] 섞여 들어간 파일:", len(bad), "· src 안 .py 소스:", len(py_src))
         if bad:
             fails.append("들어가면 안 되는 파일:\n" + "\n".join(bad[:10]))
 
