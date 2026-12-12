@@ -37,6 +37,15 @@ def test_pick_flow_with_real_worker():
     run("pick", 240)
 
 
+def test_focus_marker_shown_and_hidden_by_tool_events():
+    run("focus")
+
+
+@pytest.mark.mockapp
+def test_focus_marker_real_window_is_click_through_and_not_self_occluding():
+    run("focus_real", 240)
+
+
 @pytest.mark.mockapp
 def test_live_overlay_highlight_click_does_not_leak():
     run("overlay", 240)

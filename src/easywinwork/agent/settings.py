@@ -17,6 +17,7 @@ class Settings:
     allow_screenshots: bool = True  # 화면 캡처를 AI에게 보내도 되는가
     preapprove_plan: bool = True  # 계획 승인 후 그 버튼은 다시 묻지 않음(끄면 위험 버튼마다 매번 묻는다)
     allow_real_input: bool = False  # 창 메시지가 안 먹는 프로그램에 실제 키보드·마우스 입력을 써도 되는가(창이 앞으로 나오고 커서가 움직임)
+    highlight_active: bool = True  # AI가 조작 중인 칸을 대상 창 위에 강조 표시
     allowed_apps: list[str] = field(default_factory=list)  # 비어 있으면 화면 지도가 있는 모든 앱
     hide_to_tray: bool = True  # 창을 닫으면 트레이로
     dark: bool = False  # 어두운 화면

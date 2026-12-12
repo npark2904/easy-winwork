@@ -178,6 +178,14 @@
 4. **임시 칸 등록·해제**(6-4).
 > 에이전트 쪽: `INTERACTIVE_SPECS`에 `pick_target(question, kind, candidates[], reason, program)` 추가, `UserIO`에 `pick(request) -> response` 추가(콘솔은 번호 선택으로 구현).
 
+### 6-1. 진행 칸 강조 (S4, 2026-12-12)
+AI가 도구를 쓰는 동안 **지금 조작 중인 칸**을 대상 창 위에 파란 테두리와 이름표로 보여 준다(`app/overlay.py`의 `FocusMarker`).
+- 흐름: 실행층이 `tool_start`에 `focus` 힌트(칸 이름·컨트롤 번호·UIA 요소 번호·클릭 좌표. **값은 넣지 않음**)를 담는다 → GUI가 제어 연결(`WorkerClient.control`, 도구 호출 중에도 막히지 않음)로 워커 `focus_rects`를 부른다(읽기 전용) → 위치(물리 픽셀)를 받아 표시 → `tool_end` 700ms 뒤 지움. 모든 표시는 최신 요청만 유효(토큰).
+- **입력 투명**: 창 플래그(`WindowTransparentForInput`, `WindowDoesNotAcceptFocus`)로 클릭·키·포커스를 가로채지 않는다. 사용자는 표시 중에도 그 창을 그대로 쓸 수 있다.
+- 대상 창이 **가려졌거나 최소화**돼 있으면(워커가 칸 중앙의 최상위 창으로 판정, `exposed=false`) 표시하지 않는다 → 다른 창 위에 엉뚱한 상자를 그리지 않음. 표시 중인 상자 자체는 가림으로 판정되지 않는다(시험으로 확인).
+- 설정 "조작 중인 칸 강조"(`highlight_active`, 기본 켜짐). 실제 화면 클릭 지정 중에는 표시하지 않는다.
+- 시험: 워커 위치 조회 `tests/test_focus.py`, GUI 이벤트 흐름 `ui_scenarios.py focus`, 실제 창 `focus_real`(입력 통과·자기 가림 없음).
+
 ## 7. 입력창
 
 - 한 줄 시작, 글이 길면 위로 늘어남(최대 6줄). **Enter 전송, Shift+Enter 줄바꿈.** 한글 입력 중(조합 중)의 Enter는 전송이 아니라 글자 확정이므로 전송하지 않는다.

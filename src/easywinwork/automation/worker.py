@@ -154,6 +154,12 @@ class Worker:
         self.generic.allow_real = bool(allow)
         return {"allow_foreground": self.tools.allow_foreground}
 
+    def m_focus_rects(self, hint=None):
+        """진행 칸 강조용 위치(읽기 전용, 잠금 없이 즉시). GUI가 제어 연결로 부른다. 명세: doc/specs/chat-ui.md"""
+        from .focus import focus_rects
+
+        return focus_rects(self, hint or {})
+
     def m_stop(self, reason="요청"):
         self.stop.stop(reason)
         return {"stopped": True}

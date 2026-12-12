@@ -47,6 +47,9 @@ Dialog {
             Text { text: "계획 승인 후 같은 버튼"; color: Theme.text; font.family: Theme.fontFamily }
             Switch { checked: dlg.s.preapprove_plan; onToggled: controller.setSetting("preapprove_plan", checked)
                      text: checked ? "다시 묻지 않음" : "매번 묻기"; font.family: Theme.fontFamily }
+            Text { text: "조작 중인 칸 강조"; color: Theme.text; font.family: Theme.fontFamily }
+            Switch { checked: dlg.s.highlight_active; onToggled: controller.setSetting("highlight_active", checked)
+                     text: checked ? "대상 창 위에 표시" : "표시 안 함"; font.family: Theme.fontFamily }
             Text { text: "실제 키보드·마우스 입력"; color: Theme.text; font.family: Theme.fontFamily }
             Switch { checked: dlg.s.allow_real_input; onToggled: controller.setSetting("allow_real_input", checked)
                      text: checked ? "허용(창이 앞으로 나옴)" : "금지(창 메시지만)"; font.family: Theme.fontFamily }

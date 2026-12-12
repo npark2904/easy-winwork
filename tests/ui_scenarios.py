@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 SCEN = sys.argv[1] if len(sys.argv) > 1 else "render"
-if SCEN != "overlay":
+if SCEN not in ("overlay", "focus_real"):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["QT_QUICK_BACKEND"] = "software"
     os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
@@ -371,6 +371,79 @@ def s_overlay(tmp):
         pump(lambda: lp2.overlay.isVisible(), 5)
         QTest.keyClick(lp2.overlay, Qt.Key.Key_Escape)
         pump(lambda: cancelled, 5, "취소")
+    finally:
+        client.close()
+        mock.close()
+
+
+def s_focus(tmp):
+    """도구가 시작되면 칸 위치를 받아 대상 창 위에 입력 투명 강조 상자를 띄우고, 끝나면 지운다. 설정이 꺼지면 요청하지 않는다."""
+    from PySide6.QtCore import Qt
+
+    asked = []
+
+    class Client(FakeClient):
+        def control(self, method, **p):
+            asked.append((method, p))
+            return {"boxes": [{"rect": [100, 120, 300, 150], "label": "접수바이어"}], "frame": 1,
+                    "frame_rect": [50, 50, 900, 700], "exposed": True}
+
+    gui, ctl = make_gui(tmp)
+    ctl.session.targets = [Target("mock", Client(), "시험")]
+    hint = {"fields": ["접수바이어"], "program": None}
+    ctl._on_tool_start({"name": "set_field", "args": {"field": "접수바이어"}, "focus": hint})
+    pump(lambda: ctl._focus is not None and ctl._focus.boxes, 5, "강조 상자")
+    assert asked and asked[0][0] == "focus_rects" and asked[0][1]["hint"] == {"fields": ["접수바이어"]}, asked
+    f = ctl._focus
+    assert f.boxes[0]["label"] == "접수바이어" and f.area == (50, 50, 900, 700)
+    assert f.windowFlags() & Qt.WindowType.WindowTransparentForInput, "입력 투명이 아님(클릭을 가로챔)"
+    assert f.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
+    ctl._on_tool_end({"name": "set_field", "ok": True, "elapsed": 0.1})
+    pump(lambda: f.isVisible(), 1, "아직 보임")
+    pump(lambda: not f.isVisible(), 3, "끝난 뒤 숨김")
+    # 가려진 대상(exposed=False)이면 표시하지 않는다
+    Client.control = lambda self, method, **p: {"boxes": [], "frame": 1, "exposed": False}
+    ctl._on_tool_start({"name": "set_field", "args": {}, "focus": hint})
+    pump(lambda: False, 0.4) if False else [QCoreApplication.processEvents() or time.sleep(0.02) for _ in range(30)]
+    assert not f.isVisible()
+    # 설정이 꺼지면 워커에 묻지도 않는다
+    n = len(asked)
+    ctl.setSetting("highlight_active", False)
+    ctl._on_tool_start({"name": "set_field", "args": {}, "focus": hint})
+    [QCoreApplication.processEvents() or time.sleep(0.02) for _ in range(20)]
+    assert len(asked) == n
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_focus_real(tmp):
+    """실제 창 플랫폼: MockApp의 칸 위치를 받아 상자를 띄우고, 그 위에서도 대상 창이 가려지지 않은 것으로 보이며, 클릭이 통과한다."""
+    import ctypes
+
+    from easywinwork.automation import win32 as w
+
+    if not ctypes.windll.user32.GetSystemMetrics(80):
+        print("모니터 없음: 건너뜀")
+        return
+    mock, client = _real_worker(tmp, drop=())
+    try:
+        res = client.control("focus_rects", hint={"fields": ["접수일자", "등록", "없는칸"]})
+        assert res["exposed"] and {b["label"] for b in res["boxes"]} == {"접수일자", "등록"}, res
+        from easywinwork.app.overlay import FocusMarker
+
+        m = FocusMarker()
+        m.show_boxes(res["frame_rect"], res["boxes"])
+        pump(lambda: m.isVisible(), 5, "상자 표시")
+        time.sleep(0.3)
+        # 상자가 떠 있어도: 다시 물으면 여전히 가려지지 않은 것으로 보인다(깜빡임 방지)
+        res2 = client.control("focus_rects", hint={"fields": ["접수일자"]})
+        assert res2["exposed"], "강조 상자가 대상 창을 가린 것으로 판정됨"
+        # 클릭이 통과해 대상 창이 받는다: 상자 중앙 위치의 최상위 창 아래 창이 MockApp
+        b = res["boxes"][0]["rect"]
+        cx, cy = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+        under = w.WindowFromPoint(w.POINT(cx, cy))
+        assert w.root_of(under) == w.root_of(mock.frame), "상자가 입력을 가로챔"
+        m.hide()
     finally:
         client.close()
         mock.close()

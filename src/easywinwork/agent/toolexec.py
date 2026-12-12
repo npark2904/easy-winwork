@@ -136,7 +136,7 @@ class ToolExecutor:
     def run(self, name: str, args: dict | None) -> ToolOutput:
         args = dict(args or {})
         with self._lock:
-            self.io.event(Event("tool_start", {"name": name, "args": _short(args)}))
+            self.io.event(Event("tool_start", {"name": name, "args": _short(args), "focus": focus_hint(name, args)}))
             t0 = time.time()
             try:
                 out = self._run(name, args)
@@ -291,6 +291,27 @@ class ToolExecutor:
 # ------------------------------------------------------------ 보조
 def _same(a: str, b: str) -> bool:
     return "".join(a.split()).lower() == "".join(b.split()).lower()
+
+
+def focus_hint(name: str, args: dict) -> dict | None:
+    """GUI가 '지금 조작 중인 칸'을 대상 창 위에 표시할 수 있게 하는 힌트(칸 이름·컨트롤 번호 등). 값은 넣지 않는다."""
+    a = args or {}
+    label = str(a.get("label") or "")[:40]
+    if name in ("set_fields",):
+        names = [str(i.get("field")) for i in (a.get("items") or []) if isinstance(i, dict) and i.get("field")]
+        return {"fields": names[:8], "program": a.get(PROGRAM)} if names else None
+    fields = [str(a[k]) for k in ("field", "button", "grid") if a.get(k)]
+    if name == "click" and a.get("button"):
+        fields = [str(a["button"])]
+    if fields:
+        return {"fields": fields[:3], "program": a.get(PROGRAM)}
+    if a.get("control") is not None and name.startswith("win_"):
+        return {"control": a["control"], "label": label, "program": a.get(PROGRAM)}
+    if a.get("element") is not None:
+        return {"element": a["element"], "label": label, "program": a.get(PROGRAM)}
+    if a.get("x") is not None and a.get("y") is not None and name == "win_click":
+        return {"point": [a["x"], a["y"]], "label": label, "program": a.get(PROGRAM)}
+    return None
 
 
 def _short(args: dict) -> dict:

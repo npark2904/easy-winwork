@@ -105,6 +105,51 @@ class _Overlay(QWidget):
             self.escaped.emit()
 
 
+class FocusMarker(QWidget):
+    """AI가 지금 조작 중인 칸을 대상 창 위에 테두리로 보여 준다(S4). **클릭·키 입력을 가로채지 않는다**(입력 투명, 포커스 없음).
+
+    좌표는 모두 물리 픽셀. 대상 창이 가려져 있으면 워커가 exposed=False로 알려 주므로 표시하지 않는다."""
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+                         | Qt.WindowType.WindowTransparentForInput | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.area = (0, 0, 1, 1)  # 덮는 물리 픽셀 영역
+        self.boxes: list[dict] = []
+
+    def show_boxes(self, area, boxes: list[dict]) -> None:
+        self.area, self.boxes = tuple(area), list(boxes)
+        l, t, r, b = self.area
+        self.show()
+        user32.SetWindowPos(int(self.winId()), HWND_TOPMOST, l, t, r - l, b - t, SWP_NOACTIVATE | SWP_SHOWWINDOW)
+        self.update()
+
+    def _local(self, x: int, y: int) -> QPoint:
+        dpr = self.devicePixelRatioF()
+        return QPoint(round((x - self.area[0]) / dpr), round((y - self.area[1]) / dpr))
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        f = QFont("Malgun Gothic", 9)
+        f.setBold(True)
+        p.setFont(f)
+        for b in self.boxes:
+            r = b["rect"]
+            box = QRect(self._local(r[0], r[1]), self._local(r[2], r[3])).adjusted(-2, -2, 2, 2)
+            p.fillRect(box, QColor(47, 111, 237, 40))
+            p.setPen(QPen(QColor(47, 111, 237), 3))
+            p.drawRect(box)
+            label = b.get("label") or ""
+            if label:
+                w = p.fontMetrics().horizontalAdvance(label) + 12
+                tag = QRect(box.left(), max(0, box.top() - 20), w, 18)
+                p.fillRect(tag, QColor(47, 111, 237))
+                p.setPen(QColor("white"))
+                p.drawText(tag, Qt.AlignmentFlag.AlignCenter, label)
+
+
 class LivePicker(QObject):
     picked = Signal(int, int)  # 화면 좌표(물리 픽셀)
     cancelled = Signal()

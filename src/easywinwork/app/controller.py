@@ -92,6 +92,7 @@ class ChatController(QObject):
     _attReady = Signal(str, object, str)  # 첨부 key, Prepared|None, 오류
     _targetDone = Signal(object, str)  # attach 결과, 오류
     _turnFinished = Signal()
+    _focusReady = Signal(int, object)  # 토큰, focus_rects 결과(S4)
 
     busyChanged = Signal()
     targetChanged = Signal()
@@ -139,10 +140,13 @@ class ChatController(QObject):
         self._prepared: dict[str, A.Prepared] = {}
         self._clip_dir: str | None = None
         self._live = None
+        self._focus = None  # FocusMarker(진행 칸 강조)
+        self._focus_token = 0
 
         self._evt.connect(self._apply)
         self._attReady.connect(self._on_att_ready)
         self._targetDone.connect(self._on_target_done)
+        self._focusReady.connect(self._on_focus_ready)
         self._turnFinished.connect(self._on_turn_finished)
         self._flush_timer = QTimer(self, interval=33, timeout=self._flush)  # 글자 늘어남은 초당 약 30번만 그린다
         self._flush_timer.start()
@@ -175,7 +179,7 @@ class ChatController(QObject):
         s = self.settings
         return {"model": s.model, "effort": s.effort, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
-                "preapprove_plan": s.preapprove_plan, "allow_real_input": s.allow_real_input, "allowed_apps": ", ".join(s.allowed_apps),
+                "preapprove_plan": s.preapprove_plan, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "dark": s.dark}
 
     @Property(str, constant=True)
@@ -313,6 +317,7 @@ class ChatController(QObject):
         name = d.get("name", "")
         if name in ("ask_user", "propose_plan", "pick_target"):  # 카드가 따로 나오므로 진행 줄에는 안 넣음
             return
+        self._request_focus(d.get("focus"))
         step = {"label": _label(name), "name": name, "done": False, "ok": True, "elapsed": 0.0}
         if self._progress_row is None:
             self._progress_row = self._add(kind="progress", steps=[step], expanded=False)
@@ -323,8 +328,46 @@ class ChatController(QObject):
                             "elapsed": 0.0, "args": json.dumps(d.get("args", {}), ensure_ascii=False)[:300],
                             "summary": "", "write": name in WRITE_TOOLS, "done": False})
 
+    # --- 진행 칸 강조(S4): 도구 시작 때 칸 위치를 물어 대상 창 위에 표시, 끝나면 잠시 뒤 지움
+    def _request_focus(self, hint) -> None:
+        self._focus_token += 1
+        if not hint or not self.settings.highlight_active or not self.session.targets or self._live is not None:
+            self._hide_focus()
+            return
+        token = self._focus_token
+        t = next((x for x in self.session.targets if x.name == hint.get("program")), self.session.targets[0])
+        client = t.client
+
+        def work():
+            try:
+                res = getattr(client, "control", client.request)("focus_rects", hint={k: v for k, v in hint.items() if k != "program"})
+            except Exception:  # noqa: BLE001 - 강조는 부가 기능
+                return
+            self._focusReady.emit(token, res)
+
+        threading.Thread(target=work, daemon=True, name="eww-focus").start()
+
+    def _on_focus_ready(self, token: int, res) -> None:
+        if token != self._focus_token or not isinstance(res, dict):
+            return
+        boxes, fr = res.get("boxes") or [], res.get("frame_rect")
+        if not res.get("exposed") or not boxes or not fr:
+            self._hide_focus()
+            return
+        from .overlay import FocusMarker
+
+        if self._focus is None:
+            self._focus = FocusMarker()
+        self._focus.show_boxes(fr, boxes)
+
+    def _hide_focus(self) -> None:
+        if self._focus is not None:
+            self._focus.hide()
+
     def _on_tool_end(self, d: dict) -> None:
         name = d.get("name", "")
+        tok = self._focus_token
+        QTimer.singleShot(700, lambda: self._hide_focus() if tok == self._focus_token else None)
         if name in ("ask_user", "propose_plan", "pick_target"):
             return
         if self._progress_row is not None:
@@ -434,6 +477,8 @@ class ChatController(QObject):
 
     @Slot()
     def stop(self) -> None:
+        self._focus_token += 1
+        self._hide_focus()
         self.io.stop()  # 열린 카드는 취소로 풀린다
         threading.Thread(target=self.session.stop_workers, args=("사용자 중지",), daemon=True).start()
         r = self._runner
@@ -779,6 +824,10 @@ class ChatController(QObject):
 
     def shutdown(self) -> None:
         self._finish_live()
+        if self._focus is not None:
+            self._focus.hide()
+            self._focus.deleteLater()
+            self._focus = None
         self.io.stop()
         self.core.put(("quit",))
         time.sleep(0.2)
