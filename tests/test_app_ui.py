@@ -65,3 +65,7 @@ def test_map_editor_saves_learned_name_with_real_worker():
 
 def test_auth_status_notice_and_settings_dialog():
     run("auth")
+
+
+def test_web_open_dialog_and_attach_notice():
+    run("web_open")

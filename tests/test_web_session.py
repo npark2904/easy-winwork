@@ -25,10 +25,10 @@ def test_no_extension_falls_back_to_generic_with_notice(mock, tmp_path, monkeypa
     monkeypatch.setenv("EWW_WEB_DIR", str(tmp_path / "web"))
     monkeypatch.setattr(S, "is_browser_window", lambda h: True)
     monkeypatch.setattr(S, "WEB_WAIT", 0.5)
-    ses = S.AgentSession(NullIO(), Settings())
+    ses = S.AgentSession(NullIO(), Settings(use_web_extension=True))
     try:
         res = ses.add_target(mock.frame, None, title_hint="브라우저")
-        assert "확장 미설치" in res["adapter"] and res.get("generic") and not res.get("web")
+        assert "읽기 위주" in res["adapter"] and res.get("generic") and not res.get("web")
         t = ses.targets[0]
         assert t.generic and not t.web
         names = {d["name"] for d in t.client.request("list_tools")}
@@ -44,7 +44,7 @@ def test_setting_off_skips_web_attempt(mock, tmp_path, monkeypatch):
     ses = S.AgentSession(NullIO(), Settings(use_web_extension=False))
     try:
         res = ses.add_target(mock.frame, None)
-        assert "확장 미설치" not in res["adapter"]
+        assert "읽기 위주" in res["adapter"] and not res.get("web")  # 평소 브라우저 안내는 항상 붙는다
     finally:
         ses.clear_targets()
 
@@ -82,7 +82,7 @@ def test_extension_connected_becomes_web_target_and_tools_work(mock, tmp_path, m
 
     th = threading.Thread(target=fake_extension, daemon=True)
     th.start()
-    ses = S.AgentSession(NullIO(), Settings())
+    ses = S.AgentSession(NullIO(), Settings(use_web_extension=True))
     try:
         res = ses.add_target(mock.frame, None, title_hint="브라우저")
         assert res["web"] and res["connected"] and "정확도 높음" in res["adapter"]

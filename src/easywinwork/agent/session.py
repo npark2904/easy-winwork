@@ -78,7 +78,8 @@ class AgentSession:
         """
         generic = app is None
         web_client = None
-        if generic and self.settings.use_web_extension and is_browser_window(hwnd):
+        browser_win = generic and is_browser_window(hwnd)
+        if browser_win and self.settings.use_web_extension:
             web_client, web_res = self._try_web(hwnd, name, title_hint, elevated)
             if web_res is not None:
                 return web_res
@@ -88,8 +89,9 @@ class AgentSession:
         client = web_client or launch_worker("admin" if elevated else "normal", "generic" if generic else app)
         try:
             res = client.request("attach_generic", hwnd=hwnd) if generic else client.request("attach", hwnd=hwnd)
-            if web_client is not None:  # 확장이 없어 일반 모드로 돌아온 경우: 사용자에게 현재 방식을 알린다
-                res["adapter"] = "확장 미설치: 접근성 방식(정확도 보통). 설치 안내: doc/WEB_EXTENSION.md — " + str(res.get("adapter", ""))
+            if browser_win:  # 평소 브라우저 창: 읽기 위주. 직접 조작은 전용 브라우저 버튼으로
+                res["adapter"] = ("평소 브라우저는 읽기 위주(정확도 보통). 직접 조작하려면 상단 '웹 열기'로 전용 브라우저를 쓰세요. — "
+                                  + str(res.get("adapter", "")))
         except Exception:
             client.close()
             raise
@@ -120,6 +122,28 @@ class AgentSession:
         desc = "브라우저 탭 (웹 모드: 확장으로 DOM을 읽고 조작, 화면 지도 없음. 브라우저: %s)" % ((r.get("extension") or {}).get("browser") or "?")
         self.targets.append(Target(name or "브라우저", client, desc, generic=True, web=True))
         return client, r
+
+    def open_web_browser(self, url: str | None = None) -> dict:
+        """전용 브라우저(Edge/Chrome, 전용 프로필)를 띄우거나 재사용하고, 그 브라우저를 웹 모드 대상으로 추가한다.
+
+        사용자의 평소 브라우저는 건드리지 않는다. 사내 시스템은 이 창에서 한 번 로그인하면 유지된다.
+        """
+        from ..web.browser import launch
+
+        info = launch(url or None)
+        client = launch_worker("normal", "generic")
+        try:
+            res = client.request("attach_cdp", port=info["port"], allow_screenshots=bool(self.settings.allow_screenshots))
+            if not res.get("connected"):
+                raise WorkerError({"code": "browser_unreachable", "message": res.get("adapter", "전용 브라우저에 연결하지 못했습니다")})
+        except Exception:
+            client.close()
+            raise
+        self.clients.append(client)
+        desc = "전용 웹 브라우저 (웹 모드: 페이지 요소(DOM)를 직접 읽고 조작, 화면 지도 없음. 브라우저: %s)" % info.get("browser", "")
+        self.targets.append(Target("웹 브라우저", client, desc, generic=True, web=True))
+        res["browser_reused"] = bool(info.get("reused"))
+        return res
 
     def clear_targets(self) -> None:
         for c in self.clients:

@@ -66,6 +66,7 @@ ApplicationWindow {
                     Text { text: controller.conversationTitle; elide: Text.ElideRight; Layout.maximumWidth: 320
                            color: Theme.text; font.bold: true; font.pixelSize: Theme.fs + 1; font.family: Theme.fontFamily }
                     Item { Layout.fillWidth: true }
+                    AppButton { text: "🌐 웹 열기"; enabled: !controller.busy; onClicked: webDlg.open() }
                     AppButton {
                         text: (controller.targetTitle.length > 0 ? "● " + controller.targetTitle : "대상 선택") + "  ▾"
                         enabled: !controller.busy
@@ -110,6 +111,7 @@ ApplicationWindow {
     }
 
     SettingsDialog { id: settings; objectName: "settingsDlg" }
+    WebOpenDialog { id: webDlg; objectName: "webDlg" }
     RulesDialog { id: rulesDlg; objectName: "rulesDlg" }
     MapEditorDialog { id: mapEditor; objectName: "mapEditor" }
     PreviewPopup { id: preview }

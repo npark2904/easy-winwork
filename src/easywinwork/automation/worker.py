@@ -108,6 +108,26 @@ class Worker:
         return {"connected": True, "extension": info, "title": "브라우저 (%s)" % (info.get("browser") or "?"),
                 "adapter": "브라우저 확장(DOM, 정확도 높음)", "generic": True, "web": True}
 
+    def m_attach_cdp(self, port, allow_screenshots=True):
+        """앱이 띄운 전용 브라우저(원격 제어 포트)에 연결해 web 모드로 쓴다. 명세: doc/WEB_BROWSER.md"""
+        from ..web.cdp import CdpBridge
+        from ..web.tools import WebToolbox
+
+        with self.lock:
+            if self.web_bridge is not None:
+                self.web_bridge.close()
+            self.web_bridge = CdpBridge(int(port))
+            if not self.web_bridge.wait_connected(5.0):
+                self.web_bridge = None
+                return {"connected": False, "adapter": "전용 브라우저에 연결하지 못했습니다"}
+            self.web_bridge.stop_event = self.stop.event
+            self.web = WebToolbox(self.web_bridge, log=self.tools.log, approvals=self.tools.approvals, stop=self.stop,
+                                  allow_screenshots=bool(allow_screenshots))
+            self.mode = "web"
+        info = self.web_bridge.info()
+        return {"connected": True, "extension": info, "title": "웹 브라우저 (%s)" % info.get("browser"),
+                "adapter": "전용 브라우저(페이지 요소를 직접 제어, 정확도 높음)", "generic": True, "web": True}
+
     def m_detect_adapter(self, hwnd):
         """창 하나의 조작 방식 판정(읽기 전용). GUI가 연결 전에 정확도를 보여 줄 때 쓴다."""
         from .adapters import detect_adapter

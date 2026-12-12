@@ -596,6 +596,27 @@ def s_auth(tmp):
     ctl.shutdown()
 
 
+def s_web_open(tmp):
+    """'웹 열기': 대화상자가 QML 오류 없이 열리고, 주소를 정리해 저장한 뒤 전용 브라우저 연결 안내가 나온다(브라우저는 가짜로 대체)."""
+    gui, ctl = make_gui(tmp)
+    calls = []
+
+    def fake_open(url=None):
+        calls.append(url)
+        return {"title": "웹 브라우저", "web": True, "generic": True, "adapter": "웹 모드"}
+
+    ctl.session.open_web_browser = fake_open
+    _open_dialog(gui, "webDlg")
+    check_qml(gui)
+    ctl.openWebBrowser("intranet.example.test/home")
+    pump(lambda: any(it["kind"] == "notice" and "전용 웹 브라우저" in it.get("text", "") for it in ctl.chat.items), 5, "연결 안내")
+    assert calls == ["https://intranet.example.test/home"]
+    assert ctl.settings.web_home_url == "https://intranet.example.test/home"
+    assert ctl.settingsMap["web_home_url"] == "https://intranet.example.test/home"
+    check_qml(gui)
+    ctl.shutdown()
+
+
 if __name__ == "__main__":
     tmp = Path(tempfile.mkdtemp(prefix="eww-ui-"))
     globals()["s_" + SCEN](tmp)

@@ -258,7 +258,7 @@ class ChatController(QObject):
         s = self.settings
         return {"model": s.model, "effort": s.effort, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
-                "preapprove_plan": s.preapprove_plan, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
+                "preapprove_plan": s.preapprove_plan, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "dark": s.dark}
 
     @Property(str, constant=True)
@@ -636,6 +636,36 @@ class ChatController(QObject):
             return
         self.attachWindow(win.hwnd, win.cls, win.title, bool(win.elevated))
 
+    @Slot(str)
+    def openWebBrowser(self, url: str) -> None:
+        """'웹 열기': 전용 브라우저(Edge/Chrome, 전용 프로필)를 띄우고 그 브라우저를 웹 모드 대상으로 연결한다."""
+        if self._busy:
+            self.toast.emit("요청을 처리하는 중에는 대상을 바꿀 수 없습니다. 먼저 중지하세요.")
+            return
+        url = (url or "").strip()
+        if url and "://" not in url:
+            url = "https://" + url
+        if url != self.settings.web_home_url:
+            self.settings.web_home_url = url
+            self.applySettings_quiet()
+        self._set("_status", "전용 브라우저를 여는 중…", self.statusChanged)
+
+        def work():
+            try:
+                self.session.clear_targets()
+                res = self.session.open_web_browser(url or None)
+                self._targetDone.emit(res, "")
+            except Exception as e:  # noqa: BLE001
+                self._targetDone.emit(None, "%s: %s" % (type(e).__name__, e))
+
+        threading.Thread(target=work, daemon=True, name="eww-web-open").start()
+
+    def applySettings_quiet(self) -> None:
+        try:
+            self.settings.save(self._settings_path) if self._settings_path else self.settings.save()
+        except OSError:
+            pass
+
     def attachWindow(self, hwnd: int, cls: str, title: str, elevated: bool = False) -> None:
         app = find_app_for_window(cls, title)  # None이면 화면 지도가 없는 프로그램 → 일반 모드
         self._set("_status", "'%s'에 연결하는 중…" % title, self.statusChanged)
@@ -660,8 +690,9 @@ class ChatController(QObject):
         self._set("_status", "연결됨", self.statusChanged)
         if res.get("web"):
             self._add(kind="notice", level="info",
-                      text="브라우저 확장으로 연결했습니다(**웹 모드**, 페이지 요소를 직접 읽음 — 정확도 높음). "
-                           "처음 클릭·입력할 때와 제출·전송·삭제 같은 동작은 승인을 받습니다. 비밀번호 칸은 읽지 않습니다.")
+                      text="전용 웹 브라우저에 연결했습니다(**웹 모드**: 페이지 요소를 직접 읽고 조작 — 정확도 높음). "
+                           "이 창에서 사내 시스템에 로그인하고 업무 화면을 연 뒤 요청하세요(로그인은 이 전용 브라우저에 유지됩니다). "
+                           "처음 클릭·입력할 때와 제출·전송·삭제 같은 동작은 승인을 받고, 비밀번호 칸은 읽지 않습니다.")
         elif res.get("generic"):
             self._add(kind="notice", level="info",
                       text="화면 지도가 없는 프로그램이라 **일반 모드**로 연결했습니다. 조작 방식: %s. "

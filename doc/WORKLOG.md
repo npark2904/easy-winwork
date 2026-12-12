@@ -5,6 +5,22 @@
 
 ---
 
+## 2026-12-12 (32) — "웹 열기" 전용 브라우저(CDP)로 웹 조작 방식 변경
+
+**한 일** (사용자 결정: 확장 설치·호스트 등록은 일반 사용자에게 시킬 수 없다. 직접 조작은 앱 버튼으로 연 브라우저로, 평소 브라우저는 읽기만)
+- `web/ws.py`(표준 라이브러리 WebSocket, loopback만), `web/browser.py`(Edge→Chrome, 전용 프로필 `data/browser-profile`, `--remote-debugging-port=0` + `DevToolsActivePort`, 재사용·종료), `web/cdp.py`(`CdpBridge`: 기존 `WebBridge`와 같은 표면, 페이지 부품을 격리된 세계에서 실행, 탭·이동·스크린샷)
+- 워커 `m_attach_cdp`, 세션 `open_web_browser`, 컨트롤러 `openWebBrowser`, QML `WebOpenDialog` + 상단 "🌐 웹 열기" 버튼, 설정 `web_home_url`, `use_web_extension` 기본 꺼짐. 평소 브라우저 창은 "읽기 위주, 직접 조작은 웹 열기" 안내. 프롬프트의 웹 섹션 문구를 전용 브라우저에 맞춤
+- 문서: `doc/WEB_BROWSER.md` 신규, adapters.md·WEB_EXTENSION.md·SECURITY_BRIEFING.md·USER_CHECKLIST.md·PLAN.md 갱신
+
+**결과·발견**
+- `tests/test_web_cdp.py` 3개 × (Edge, Chrome) 통과, `test_web_session.py` 3개 통과, UI `web_open` 시나리오 통과
+- Edge는 이 PC에서 `--headless --dump-dom`은 빈 출력이지만 `--remote-debugging-port`는 정상. Edge가 띄우는 `edge://sync-confirmation-dialog` 탭이 맨 앞이 되는 문제 → 내부 주소 탭 제외 + `--disable-sync` 옵션으로 해결
+- 한계/확인 필요: 사내 정책이 원격 디버깅을 막는지, 사내 사이트의 IE 모드·공동인증서 요구(USER_CHECKLIST 6)
+
+**다음 할 일**: 배포본 재빌드·확인(`webext/page_agent.js` 포함 여부), 필요해지면 사용자에게 실제 사내 웹 확인 요청.
+
+---
+
 ## 2026-12-12 (31) — 배포 단일 실행 파일(release/)과 로그인 통합
 
 **한 일** (사용자 요청: bat 파일이 너무 많고, 배포 수준의 파일 하나로 시험하고 싶다)
