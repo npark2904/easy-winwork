@@ -7,7 +7,7 @@
 ## 1. 한눈에 보기
 
 ```
-GUI / 콘솔 채팅 (agent/chat.py, AI_채팅.bat)
+GUI / 콘솔 채팅 (agent/chat.py, dev\AI_채팅.bat)
    │  UserIO: 이벤트 표시(글, 도구 시작·끝, 경고, 토큰), 질문 카드, 승인 카드
    ▼
 Runner (대화 진행자) ── 바꿀 수 있는 단위 ①
@@ -98,7 +98,7 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 ### Claude API
 - `AgentLoop`(도구 루프) + `backends/claude.py`. 작성 전에 `claude-api` 스킬과 공식 문서를 확인한다.
 - 토큰 절약 규칙(PLAN 3장: 요청 1회 입력 10만 토큰 이하, 이미지 정리, 캐싱 순서)을 여기서 구현한다.
-- 키: `API키_저장.bat`(keyring).
+- 키: `dev\API키_저장.bat`(keyring).
 
 ### Gemini API
 - `backends/gemini.py`: 메시지·도구 호출 형식 변환, 도구 스키마 변환(지원 범위 확인), 캐싱 방식, 추론 설정, 안전 차단을 오류로 바꾸기, 단가와 토큰 상한.

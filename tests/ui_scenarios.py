@@ -580,6 +580,22 @@ def s_map_editor(tmp):
         mock.close()
 
 
+def s_auth(tmp):
+    """로그인 상태 표시: 안 돼 있으면 시작 안내가 한 번 나오고, 설정 창이 QML 오류 없이 열린다."""
+    gui, ctl = make_gui(tmp)
+    ctl._startup_auth = True
+    ctl._authDone.emit({"logged_in": False, "method": "", "plan": "", "error": ""})
+    pump(lambda: any(it["kind"] == "notice" and "로그인" in it.get("text", "") for it in ctl.chat.items), 5, "로그인 안내")
+    assert not ctl.authOk and "필요" in ctl.authText
+    n = len(ctl.chat.items)
+    ctl._authDone.emit({"logged_in": True, "method": "claude.ai", "plan": "max", "error": ""})
+    pump(lambda: ctl.authOk, 5, "로그인됨")
+    assert "로그인됨" in ctl.authText and len(ctl.chat.items) == n  # 안내는 한 번만
+    _open_dialog(gui, "settingsDlg")
+    check_qml(gui)
+    ctl.shutdown()
+
+
 if __name__ == "__main__":
     tmp = Path(tempfile.mkdtemp(prefix="eww-ui-"))
     globals()["s_" + SCEN](tmp)

@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
-title MockApp
-cd /d "%~dp0"
+title EasyWinWork
+cd /d "%~dp0.."
 call scripts\env.bat || (pause & exit /b 1)
-"%PY%" scripts\menu.py mockapp
+"%PY%" -m easywinwork gui %*
 if errorlevel 1 pause

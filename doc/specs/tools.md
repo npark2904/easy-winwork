@@ -99,7 +99,7 @@
 - 구현: `automation/worker.py`(서버), `automation/client.py`(`WorkerClient`, `launch_worker(mode)`)
 - 워커 실행기(`launcher.py`): 일반 권한 / 관리자 권한(ShellExecuteEx `runas`) / 32bit Python 선택
 
-## 4. 디버그 콘솔 (`도구_콘솔.bat`)
+## 4. 디버그 콘솔 (`dev\도구_콘솔.bat`)
 
 AI 없이 도구를 한글 명령으로 직접 부른다.
 

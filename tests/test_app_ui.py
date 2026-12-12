@@ -61,3 +61,7 @@ def test_rules_dialog_add_edit_delete_search():
 
 def test_map_editor_saves_learned_name_with_real_worker():
     run("map_editor", 240)
+
+
+def test_auth_status_notice_and_settings_dialog():
+    run("auth")

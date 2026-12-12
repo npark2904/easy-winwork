@@ -130,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     gui = App()
     if a.demo:
         gui.controller.loadDemo()
+    else:
+        gui.controller.startupAuthCheck()
     if a.auto_attach:
         _auto_attach(gui.controller)
     try:

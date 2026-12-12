@@ -37,6 +37,45 @@ DEFAULT_EFFORT = "high"  # Haiku 5.5 기본값은 medium이라 명시(사용자 
 WORK_DIR = Path(__file__).resolve().parents[4] / "data" / "agent"  # CLI 작업 폴더(프로젝트 파일과 분리)
 
 
+def cli_exe() -> str | None:
+    """번들된 Claude CLI(없으면 PATH의 claude) 경로."""
+    import shutil
+
+    import claude_agent_sdk
+
+    p = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude.exe"
+    return str(p) if p.is_file() else shutil.which("claude")
+
+
+def auth_status(timeout: float = 30.0) -> dict:
+    """로그인 상태: {"logged_in": bool, "method": str, "plan": str, "error": str}. 이메일 등 개인 정보는 돌려주지 않는다."""
+    import json
+    import subprocess
+
+    exe = cli_exe()
+    if not exe:
+        return {"logged_in": False, "method": "", "plan": "", "error": "Claude CLI를 찾지 못했습니다."}
+    try:
+        r = subprocess.run([exe, "auth", "status"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        d = json.loads(r.stdout or "{}")
+    except Exception as e:  # noqa: BLE001
+        return {"logged_in": False, "method": "", "plan": "", "error": "%s" % type(e).__name__}
+    return {"logged_in": bool(d.get("loggedIn")), "method": str(d.get("authMethod") or ""),
+            "plan": str(d.get("subscriptionType") or ""), "error": ""}
+
+
+def start_login():
+    """브라우저가 열리는 로그인(`claude auth login`)을 시작한다. 끝나기를 기다리지 않고 Popen을 돌려준다."""
+    import subprocess
+
+    exe = cli_exe()
+    if not exe:
+        raise RuntimeError("Claude CLI를 찾지 못했습니다.")
+    return subprocess.Popen([exe, "auth", "login"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
 def _mcp_result(out: ToolOutput) -> dict:
     content = [{"type": "text", "text": out.text}]
     content += [{"type": "image", "data": b64, "mimeType": mime} for mime, b64 in out.images]

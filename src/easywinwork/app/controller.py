@@ -118,6 +118,8 @@ class ChatController(QObject):
     titleChanged = Signal()
     scrollToEnd = Signal()
     toast = Signal(str)
+    authChanged = Signal()
+    _authDone = Signal(object)
     previewReady = Signal("QVariantMap")
     pickingChanged = Signal()
     quitRequested = Signal()
@@ -166,6 +168,8 @@ class ChatController(QObject):
         self._attReady.connect(self._on_att_ready)
         self._targetDone.connect(self._on_target_done)
         self._focusReady.connect(self._on_focus_ready)
+        self._authDone.connect(self._on_auth_done)
+        self._auth_text, self._auth_ok, self._startup_auth = "확인 중…", False, False
         self._turnFinished.connect(self._on_turn_finished)
         self._flush_timer = QTimer(self, interval=33, timeout=self._flush)  # 글자 늘어남은 초당 약 30번만 그린다
         self._flush_timer.start()
@@ -192,6 +196,62 @@ class ChatController(QObject):
 
     def _get_picking(self): return self._picking
     picking = Property(bool, _get_picking, notify=pickingChanged)
+
+    # ---- AI 연결(로그인) 상태. 설정 창과 첫 실행 안내가 쓴다
+    def _get_auth_text(self) -> str:
+        return self._auth_text
+
+    authText = Property(str, _get_auth_text, notify=authChanged)
+
+    def _get_auth_ok(self) -> bool:
+        return self._auth_ok
+
+    authOk = Property(bool, _get_auth_ok, notify=authChanged)
+
+    @Slot()
+    def startupAuthCheck(self) -> None:
+        """앱을 켤 때 한 번: 로그인이 안 돼 있으면 안내 문구를 대화에 띄운다."""
+        self._startup_auth = True
+        self.refreshAuth()
+
+    @Slot()
+    def refreshAuth(self) -> None:
+        """로그인 상태를 백그라운드에서 확인한다."""
+        def work():
+            from ..agent.backends.claude_cli import auth_status
+
+            self._authDone.emit(auth_status())
+
+        threading.Thread(target=work, daemon=True, name="eww-auth").start()
+
+    @Slot(object)
+    def _on_auth_done(self, st) -> None:
+        self._auth_ok = bool(st.get("logged_in"))
+        plan = ("(%s)" % st["plan"]) if st.get("plan") else ""
+        if self._startup_auth and not self._auth_ok:
+            self._add(kind="notice", level="warn", text="AI에 로그인되어 있지 않습니다. 왼쪽 아래 **설정 → AI 연결 → 로그인**을 눌러 Claude 계정으로 로그인하세요(브라우저가 열립니다).")
+        self._startup_auth = False
+        self._auth_text = ("로그인됨 %s" % plan).strip() if self._auth_ok else "로그인이 필요합니다" + (": " + st["error"] if st.get("error") else "")
+        self.authChanged.emit()
+
+    @Slot()
+    def login(self) -> None:
+        """브라우저를 열어 Claude 로그인을 시작하고, 끝날 때까지 기다렸다가 상태를 다시 확인한다."""
+        def work():
+            try:
+                from ..agent.backends.claude_cli import auth_status, start_login
+
+                p = start_login()
+                self.toast.emit("브라우저에서 Claude 로그인을 마쳐 주세요.")
+                try:
+                    p.wait(timeout=300)
+                except Exception:  # noqa: BLE001
+                    p.kill()
+                self._authDone.emit(auth_status())
+            except Exception as e:  # noqa: BLE001
+                self.toast.emit("로그인을 시작하지 못했습니다: %s" % e)
+
+        threading.Thread(target=work, daemon=True, name="eww-login").start()
 
     @Property("QVariantMap", notify=settingsChanged)
     def settingsMap(self):

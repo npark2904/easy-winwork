@@ -108,7 +108,7 @@ Item {
                     placeholderText: "이 칸을 부를 이름 (이름이 없던 칸이면 입력)"
                     font.family: Theme.fontFamily; font.pixelSize: Theme.fs
                 }
-                CheckBox { id: remember; text: "다음에도 쓰게 저장"; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
+                CheckBox { id: remember; checked: true; text: "다음에도 쓰게 저장"; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
                 AppButton { text: "해당 없음"; onClicked: controller.pickNone(root.cardId) }
             }
             Text {

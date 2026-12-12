@@ -13,7 +13,23 @@ import argparse
 import sys
 
 
+def _redirect_std_if_windowed() -> None:
+    """pythonw(콘솔 없음)로 뜨면 stdout/stderr가 None이다 → 오류를 data/logs/gui-stderr.txt에 남긴다."""
+    if sys.stderr is not None and sys.stdout is not None:
+        return
+    try:
+        from .automation.safety import LOG_DIR
+
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        f = open(LOG_DIR / "gui-stderr.txt", "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stdout or f
+        sys.stderr = sys.stderr or f
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _redirect_std_if_windowed()
     p = argparse.ArgumentParser(prog="easywinwork")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("gui", help="채팅 화면(GUI)")

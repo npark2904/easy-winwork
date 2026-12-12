@@ -1,4 +1,4 @@
-"""AI 채팅 콘솔(GUI 전 단계): 터미널에서 요청하면 AI가 도구로 프로그램을 조작한다(AI_채팅.bat).
+"""AI 채팅 콘솔(GUI 전 단계): 터미널에서 요청하면 AI가 도구로 프로그램을 조작한다(dev/AI_채팅.bat).
 
 지금 방식: Claude CLI(Claude Agent SDK, 구독 로그인). 대상 프로그램마다 워커를 하나씩 띄운다.
 예) easywinwork chat                                  # MockApp 하나

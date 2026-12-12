@@ -93,7 +93,7 @@ def demo():
 
 
 def console():
-    print("먼저 MockApp_실행.bat 으로 MockApp을 띄워 두세요.\n")
+    print("먼저 dev/MockApp_실행.bat 으로 MockApp을 띄워 두세요.\n")
     mode = worker_mode("도구 콘솔 - AI 없이 자동화 도구를 한글 명령으로 직접 실행")
     from easywinwork.automation.console import main as run
 
@@ -101,7 +101,7 @@ def console():
 
 
 def chat():
-    print("먼저 MockApp_실행.bat 으로 MockApp을 띄워 두세요.")
+    print("먼저 dev/MockApp_실행.bat 으로 MockApp을 띄워 두세요.")
     print("AI는 Claude Code 로그인(구독)으로 동작합니다. 처음이면 Claude Code에서 로그인해 두세요.\n")
     mode = worker_mode("AI 채팅 - 요청하면 AI가 MockApp을 조작합니다")
     from easywinwork.agent.chat import main as run

@@ -23,7 +23,7 @@ python -m mockapp [--screen general|il_general|none] [--db 경로] [--no-grid-co
 | `--state-file` | `%TEMP%\mockapp_state_<pid>.json` | 테스트 전용 내부 상태 덤프 파일 |
 | `--show` | `normal` | 시작 창 상태(시험용). `noactivate`: 맨 앞으로 나오지 않음, `minimized`: 화면을 연 뒤 최소화. 가려짐·비활성·최소화 상태 동작 시험(`tests/test_background.py`)에 씀 |
 
-- 표준 라이브러리(ctypes, sqlite3)만 쓴다 → **32bit Python으로도 실행**된다(`MockApp_실행.bat`에서 선택).
+- 표준 라이브러리(ctypes, sqlite3)만 쓴다 → **32bit Python으로도 실행**된다(`dev\MockApp_실행.bat`에서 선택).
 - DPI 인식을 켜지 않는다(VB6 프로그램과 같은 DPI-unaware).
 - "관리자 권한으로 실행"은 bat에서 선택한다(UIPI 재현).
 

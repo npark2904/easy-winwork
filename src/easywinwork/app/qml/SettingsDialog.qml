@@ -9,13 +9,21 @@ Dialog {
     anchors.centerIn: parent
     width: Math.min(560, parent.width - 40)
     standardButtons: Dialog.NoButton
+    onAboutToShow: controller.refreshAuth()
     readonly property var s: controller.settingsMap
     background: Rectangle { radius: 12; color: Theme.panel; border.color: Theme.border }
     header: Text { text: "설정"; padding: 16; font.bold: true; font.pixelSize: Theme.fs + 2; color: Theme.text; font.family: Theme.fontFamily }
 
     contentItem: ColumnLayout {
         spacing: 12
-        Text { text: "AI 연결: Claude 구독 로그인(CLI 방식). API 키는 나중에 Claude API 방식을 쓸 때 설정합니다."
+        RowLayout {
+            Layout.fillWidth: true; spacing: 10
+            Text { text: "AI 연결"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
+            Text { text: controller.authText; Layout.fillWidth: true; font.family: Theme.fontFamily
+                   color: controller.authOk ? "#2e9e5b" : Theme.warn }
+            AppButton { text: controller.authOk ? "다시 로그인" : "로그인"; primary: !controller.authOk; onClicked: controller.login() }
+        }
+        Text { text: "Claude 구독 계정으로 로그인합니다(브라우저가 열립니다). API 키 방식은 나중에 필요할 때 설정합니다."
                wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
         GridLayout {
             columns: 2; columnSpacing: 12; rowSpacing: 8; Layout.fillWidth: true

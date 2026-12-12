@@ -109,7 +109,7 @@ ApplicationWindow {
                     Text { anchors.centerIn: parent; text: "여기에 놓으면 첨부됩니다"; color: Theme.accent; font.pixelSize: 22; font.bold: true } }
     }
 
-    SettingsDialog { id: settings }
+    SettingsDialog { id: settings; objectName: "settingsDlg" }
     RulesDialog { id: rulesDlg; objectName: "rulesDlg" }
     MapEditorDialog { id: mapEditor; objectName: "mapEditor" }
     PreviewPopup { id: preview }
