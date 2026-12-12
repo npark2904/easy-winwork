@@ -23,7 +23,7 @@ from ..agent import attachments as A
 from ..agent import events as E
 from ..agent.gui_io import GuiIO
 from ..agent.history import HistoryRecorder, HistoryStore
-from ..agent.session import AgentSession, find_app_for_window
+from ..agent.session import AgentSession, find_app_for_window, known_apps
 from ..agent.settings import Settings
 from ..agent.types import Event
 from ..knowledge.rules import RuleStore
@@ -41,6 +41,13 @@ TOOL_LABEL = {
 WRITE_TOOLS = {"set_field", "set_fields", "select_option", "toggle", "set_date", "lookup", "click",
                "set_dialog_field", "answer_dialog", "open_screen"}
 MAX_IMG_SIDE = 1568
+_apps_cache: dict = {}
+
+
+def _known_apps_cache() -> dict:
+    if not _apps_cache:
+        _apps_cache.update(known_apps())
+    return _apps_cache
 
 
 def _label(name: str) -> str:
@@ -108,6 +115,8 @@ class ChatController(QObject):
     _targetDone = Signal(object, str)  # attach 결과, 오류
     _turnFinished = Signal()
     _focusReady = Signal(int, object)  # 토큰, focus_rects 결과(S4)
+    _winsListed = Signal(object)  # 열린 창 목록(백그라운드 조회 결과)
+    _useRefresh = Signal()  # 사용 중인 창이 바뀜(AI가 request_window로 더한 경우 포함, 어느 스레드에서든)
 
     busyChanged = Signal()
     targetChanged = Signal()
@@ -134,6 +143,8 @@ class ChatController(QObject):
         self.chat = DictModel(CHAT_ROLES, self)
         self.convs = DictModel(["id", "title", "updated", "active"], self)
         self.attach = DictModel(["key", "name", "kind", "size", "state", "note"], self)
+        self.use = DictModel(["name", "title", "access", "kind", "alive", "note"], self)  # 지금 AI가 쓰는 창
+        self.openwins = DictModel(["hwnd", "title", "exe", "cls", "elevated", "badges", "mapped", "label"], self)  # 사용 중이 아닌 열린 창
         self.runlog = DictModel(["ts", "label", "name", "ok", "elapsed", "args", "summary", "write", "done"], self)
         self.io = GuiIO(self._emit)
         self.session = AgentSession(self.io, self.settings)
@@ -141,6 +152,11 @@ class ChatController(QObject):
         self.learn = LearnController(self, RuleStore(rules_path) if rules_path else RuleStore())
         self.learn.toast.connect(self.toast)
         self.session.rules = self.learn.store
+        self.session.on_windows_changed = self._useRefresh.emit  # 도구 스레드에서 불려도 신호라서 안전하다
+        self._lister = None  # 열린 창 조회 함수(시험에서 바꿔 끼운다). 기본은 winpick.list_windows
+        self._alive = None  # 창이 아직 있는지 확인하는 함수(시험용)
+        self._polling = False
+        self._win_timer = QTimer(self, interval=2500, timeout=self._poll_windows)
         self._store = store
         self._recorder = HistoryRecorder(None, None, enabled=False)
         self._conv_id: str | None = None
@@ -167,6 +183,8 @@ class ChatController(QObject):
         self._evt.connect(self._apply)
         self._attReady.connect(self._on_att_ready)
         self._targetDone.connect(self._on_target_done)
+        self._winsListed.connect(self._on_wins_listed)
+        self._useRefresh.connect(self._on_use_refresh)
         self._focusReady.connect(self._on_focus_ready)
         self._authDone.connect(self._on_auth_done)
         self._auth_text, self._auth_ok, self._startup_auth = "확인 중…", False, False
@@ -487,10 +505,7 @@ class ChatController(QObject):
             return
         if not text and not ready:
             return
-        if not self.session.targets:
-            self.toast.emit("먼저 조작할 프로그램 창을 선택하세요(상단 '대상 선택').")
-            return
-        self._ensure_conversation()
+        self._ensure_conversation()  # 사용 중인 창이 없어도 보낸다: AI가 request_window로 어느 창인지 묻는다
         if self._title == "새 대화":
             self._title = (text or ready[0].att.name)[:30]
             self.titleChanged.emit()
@@ -527,7 +542,7 @@ class ChatController(QObject):
             if kind == "turn":
                 try:
                     if self._runner is None:
-                        self._runner = self.session.make_runner(stream=True)
+                        self._runner = self.session.make_runner(stream=True, dynamic=True)
                         await self._runner.start()
                     await asyncio.to_thread(self.session.resume_workers)
                     await self._runner.send(cmd[1], cmd[2])
@@ -623,12 +638,145 @@ class ChatController(QObject):
             lp.deleteLater()
         self._set("_picking", False, self.pickingChanged)
 
-    # ----------------------------------------------------------------- 대상 선택
+    # ----------------------------------------------------------------- 여러 창 (열린 창 파악 · 사용할 창 고르기)
+    @Slot()
+    def startWindowWatch(self) -> None:
+        """열린 창을 계속 파악한다(2.5초마다). 사용 중인 창이 닫히면 알리고 사용을 끝낸다."""
+        self._poll_windows()
+        self._win_timer.start()
+
+    @Slot()
+    def refreshWindows(self) -> None:
+        self._poll_windows()
+
+    def _poll_windows(self) -> None:
+        if self._polling:
+            return
+        self._polling = True
+
+        def work():
+            try:
+                lister = self._lister
+                if lister is None:
+                    from ..winpick.wininfo import list_windows as lister
+                wins = list(lister())
+            except Exception:  # noqa: BLE001 - 조회 실패는 다음 주기에 다시
+                wins = None
+            self._winsListed.emit(wins)
+
+        threading.Thread(target=work, daemon=True, name="eww-winlist").start()
+
+    def _is_alive(self, hwnd: int) -> bool:
+        if self._alive is not None:
+            return bool(self._alive(hwnd))
+        from ..winpick.wininfo import IsWindow
+
+        return bool(IsWindow(hwnd))
+
+    @Slot(object)
+    def _on_wins_listed(self, wins) -> None:
+        self._polling = False
+        if wins is None:
+            return
+        try:
+            self._apply_wins(wins)
+        except Exception:  # noqa: BLE001 - 화면 갱신 문제로 앱이 멈추면 안 된다
+            pass
+
+    def _apply_wins(self, wins) -> None:
+        used = {t.hwnd: t for t in self.session.targets if t.hwnd}
+        closed = [t for t in self.session.targets if t.hwnd and not self._is_alive(t.hwnd)]
+        for t in closed:
+            self.session.remove_target(t.name)
+            self._add(kind="notice", level="warn",
+                      text="'%s' 창이 닫혀 사용을 끝냈습니다. 다시 열면 '＋ 창 추가'로 다시 고르세요." % t.name)
+        if closed:
+            used = {t.hwnd: t for t in self.session.targets if t.hwnd}
+        retitled = False
+        for w in wins:  # 창 제목이 바뀌었으면 칩에도 반영
+            t = used.get(w.hwnd)
+            if t is not None and w.title and w.title != t.title:
+                t.title, retitled = w.title, True
+        rows = []
+        known = _known_apps_cache()
+        for w in wins:
+            if w.hwnd in used:
+                continue
+            app = find_app_for_window(w.cls, w.title)
+            rows.append({"hwnd": int(w.hwnd), "title": w.title or "(제목 없음)", "exe": w.exe_name, "cls": w.cls,
+                         "elevated": bool(w.elevated), "badges": " · ".join(w.badges()),
+                         "mapped": (known.get(app, {}).get("title", app) if app else ""),
+                         "label": "%s — %s" % (w.title or "(제목 없음)", w.exe_name)})
+        rows.sort(key=lambda r: not r["mapped"])  # 화면 지도가 있는 프로그램을 위로(나머지는 화면 위쪽 창 순서 유지)
+        if [r["hwnd"] for r in rows] != [r["hwnd"] for r in self.openwins.items] or \
+                [r["title"] for r in rows] != [r["title"] for r in self.openwins.items]:
+            self.openwins.clear()
+            for r in rows:
+                self.openwins.append(r)
+        if closed or retitled:
+            self._refresh_use()
+
+    def _refresh_use(self) -> None:
+        self.use.clear()
+        for t in self.session.targets:
+            self.use.append({"name": t.name, "title": t.title or t.name, "access": t.access,
+                             "kind": "web" if t.web else "generic" if t.generic else "mapped", "alive": True,
+                             "note": t.description})
+        names = [t.name for t in self.session.targets]
+        self._set("_target_title", ", ".join(names), self.targetChanged)
+
+    @Slot()
+    def _on_use_refresh(self) -> None:
+        """AI가 request_window로 창을 더한 경우: 칩을 갱신하고 알린다."""
+        before = {r["name"] for r in self.use.items}
+        self._refresh_use()
+        for t in self.session.targets:
+            if t.name not in before:
+                self._add(kind="notice", level="info",
+                          text="AI 요청으로 '%s' 창을 %s로 추가했습니다. 입력창 위의 칩에서 바꾸거나 끝낼 수 있습니다."
+                               % (t.name, "참조 전용(읽기만)" if t.access == "read" else "조작 가능"))
+        self._poll_windows()
+
+    @Slot(int, str)
+    def useWindow(self, hwnd: int, access: str) -> None:
+        """열린 창을 AI가 쓸 창으로 추가한다. access: read(참조) | write(조작)."""
+        row = next((r for r in self.openwins.items if r["hwnd"] == hwnd), None)
+        if row is None:
+            self.toast.emit("그 창은 이미 닫혔거나 목록에 없습니다.")
+            return
+        self.attachWindow(hwnd, row["cls"], row["title"], bool(row["elevated"]), access)
+
+    @Slot(str, str)
+    def setAccess(self, name: str, access: str) -> None:
+        if self.session.set_access(name, access):
+            self._refresh_use()
+
+    @Slot(str)
+    def releaseWindow(self, name: str) -> None:
+        if self.session.remove_target(name):
+            self._refresh_use()
+            self._poll_windows()
+
+    @Slot(str, result="QVariantList")
+    def mentionSearch(self, query: str) -> list:
+        """입력창에서 '@'를 칠 때 보일 후보: 사용 중인 창이 먼저, 그다음 열린 창."""
+        q = (query or "").strip().casefold()
+        out = []
+        for r in self.use.items:
+            if not q or q in r["name"].casefold() or q in r["title"].casefold():
+                out.append({"kind": "use", "hwnd": 0, "name": r["name"], "label": "%s — %s" % (r["name"], r["title"]),
+                            "access": r["access"]})
+        for r in self.openwins.items:
+            if not q or q in r["title"].casefold() or q in r["exe"].casefold() or q in r["mapped"].casefold():
+                app = find_app_for_window(r["cls"], r["title"])
+                base = self.session.window_name(r["hwnd"], app) or "프로그램"
+                out.append({"kind": "open", "hwnd": r["hwnd"], "name": self.session.unique_name(base),
+                            "label": r["label"], "access": "write"})
+        return out[:8]
+
     @Slot()
     def chooseTarget(self) -> None:
-        if self._busy:
-            self.toast.emit("요청을 처리하는 중에는 대상을 바꿀 수 없습니다. 먼저 중지하세요.")
-            return
+        """화면에서 직접 찍어 창을 고른다(미리보기 대화상자)."""
         from .target_dialog import TargetDialog
 
         win = TargetDialog.choose()
@@ -638,10 +786,7 @@ class ChatController(QObject):
 
     @Slot(str)
     def openWebBrowser(self, url: str) -> None:
-        """'웹 열기': 전용 브라우저(Edge/Chrome, 전용 프로필)를 띄우고 그 브라우저를 웹 모드 대상으로 연결한다."""
-        if self._busy:
-            self.toast.emit("요청을 처리하는 중에는 대상을 바꿀 수 없습니다. 먼저 중지하세요.")
-            return
+        """'웹 열기': 전용 브라우저(Edge/Chrome, 전용 프로필)를 띄우고 그 브라우저를 웹 모드 창으로 추가한다."""
         url = (url or "").strip()
         if url and "://" not in url:
             url = "https://" + url
@@ -652,7 +797,6 @@ class ChatController(QObject):
 
         def work():
             try:
-                self.session.clear_targets()
                 res = self.session.open_web_browser(url or None)
                 self._targetDone.emit(res, "")
             except Exception as e:  # noqa: BLE001
@@ -666,14 +810,13 @@ class ChatController(QObject):
         except OSError:
             pass
 
-    def attachWindow(self, hwnd: int, cls: str, title: str, elevated: bool = False) -> None:
+    def attachWindow(self, hwnd: int, cls: str, title: str, elevated: bool = False, access: str = "write") -> None:
         app = find_app_for_window(cls, title)  # None이면 화면 지도가 없는 프로그램 → 일반 모드
         self._set("_status", "'%s'에 연결하는 중…" % title, self.statusChanged)
 
         def work():
             try:
-                self.session.clear_targets()
-                res = self.session.add_target(hwnd, app, elevated, title_hint=title)
+                res = self.session.add_target(hwnd, app, elevated, title_hint=title, access=access)
                 self._targetDone.emit(res, "")
             except Exception as e:  # noqa: BLE001
                 self._targetDone.emit(None, "%s: %s" % (type(e).__name__, e))
@@ -684,22 +827,29 @@ class ChatController(QObject):
     def _on_target_done(self, res, err: str) -> None:
         if err or res is None:
             self._set("_status", "", self.statusChanged)
-            self._add(kind="error", text="대상에 연결하지 못했습니다: %s" % err)
+            self._add(kind="error", text="창에 연결하지 못했습니다: %s" % err)
             return
-        self._set("_target_title", res.get("title", ""), self.targetChanged)
         self._set("_status", "연결됨", self.statusChanged)
+        self._refresh_use()
+        if res.get("already"):
+            self.toast.emit("'%s'은(는) 이미 사용 중입니다. 권한만 바꿨습니다." % res.get("name", ""))
+            return
+        name, ro = res.get("name", ""), res.get("access") == "read"
+        mode = "참조 전용(읽기만)" if ro else "조작 가능"
         if res.get("web"):
             self._add(kind="notice", level="info",
-                      text="전용 웹 브라우저에 연결했습니다(**웹 모드**: 페이지 요소를 직접 읽고 조작 — 정확도 높음). "
-                           "이 창에서 사내 시스템에 로그인하고 업무 화면을 연 뒤 요청하세요(로그인은 이 전용 브라우저에 유지됩니다). "
-                           "처음 클릭·입력할 때와 제출·전송·삭제 같은 동작은 승인을 받고, 비밀번호 칸은 읽지 않습니다.")
+                      text="'%s'을(를) 추가했습니다 (웹 모드, %s). 이 창에서 사내 시스템에 로그인하고 업무 화면을 연 뒤 요청하세요"
+                           "(로그인은 이 전용 브라우저에 유지됩니다). 처음 클릭·입력할 때와 제출·전송·삭제는 승인을 받고, 비밀번호 칸은 읽지 않습니다."
+                           % (name, mode))
         elif res.get("generic"):
             self._add(kind="notice", level="info",
-                      text="화면 지도가 없는 프로그램이라 **일반 모드**로 연결했습니다. 조작 방식: %s. "
-                           "처음 클릭·입력할 때와 전송·삭제 같은 동작은 승인을 받습니다." % res.get("adapter", ""))
+                      text="'%s'을(를) 추가했습니다 (화면 지도 없음 · 일반 모드, %s). 조작 방식: %s. 처음 조작할 때와 전송·삭제 같은 동작은 승인을 받습니다."
+                           % (name, mode, res.get("adapter", "")))
+        else:
+            self._add(kind="notice", level="info", text="'%s'을(를) 추가했습니다 (화면 지도 사용, %s)." % (name, mode))
         if res.get("warning"):
             self._add(kind="notice", level="warn", text=res["warning"])
-        self.core.put(("reset",))  # 새 대상으로 AI 연결을 새로 만든다
+        self._poll_windows()  # 방금 추가한 창을 '열린 창' 목록에서 빼려고
 
     # ----------------------------------------------------------------- 대화
     @Slot()
@@ -942,6 +1092,7 @@ class ChatController(QObject):
         return bool(self.session.targets)
 
     def shutdown(self) -> None:
+        self._win_timer.stop()
         self._finish_live()
         if self._focus is not None:
             self._focus.hide()

@@ -119,8 +119,8 @@ Item {
         Text { anchors.horizontalCenter: parent.horizontalCenter; text: "무엇을 도와드릴까요?"
                font.pixelSize: 22; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
         Text { anchors.horizontalCenter: parent.horizontalCenter
-               text: controller.targetTitle.length > 0 ? "'" + controller.targetTitle + "' 프로그램을 조작할 수 있습니다.\n예) 현재 화면을 알려줘 / Style No에 TEST-001 입력해줘"
-                                                       : "먼저 위쪽의 '대상 선택'으로 조작할 프로그램 창을 고르세요."
+               text: controller.targetTitle.length > 0 ? "사용 중인 창: " + controller.targetTitle + "\n예) 현재 화면을 알려줘 / @이름 으로 창을 지정할 수도 있습니다."
+                                                       : "아래의 '＋ 창 추가'(또는 입력창에서 @)로 AI가 쓸 창을 고르세요.\n창을 안 골라도 요청하면 AI가 어느 창인지 물어봅니다."
                horizontalAlignment: Text.AlignHCenter
                color: Theme.sub; font.pixelSize: Theme.fs; font.family: Theme.fontFamily }
     }

@@ -87,7 +87,7 @@ class FakeRunner:
 
 def install(ctl, runner):
     ctl.session.targets = [Target("mock", FakeClient(), "시험")]
-    ctl.session.make_runner = lambda stream=True: runner
+    ctl.session.make_runner = lambda stream=True, **kw: runner
     ctl._target_title = "시험 대상"
     ctl.targetChanged.emit()
 
@@ -603,16 +603,114 @@ def s_web_open(tmp):
 
     def fake_open(url=None):
         calls.append(url)
-        return {"title": "웹 브라우저", "web": True, "generic": True, "adapter": "웹 모드"}
+        ctl.session._register(Target("웹 브라우저", FakeClient(), "전용 웹 브라우저", generic=True, web=True, title="전용 웹 브라우저"))
+        return {"title": "웹 브라우저", "web": True, "generic": True, "adapter": "웹 모드", "name": "웹 브라우저", "access": "write"}
 
     ctl.session.open_web_browser = fake_open
     _open_dialog(gui, "webDlg")
     check_qml(gui)
     ctl.openWebBrowser("intranet.example.test/home")
-    pump(lambda: any(it["kind"] == "notice" and "전용 웹 브라우저" in it.get("text", "") for it in ctl.chat.items), 5, "연결 안내")
+    pump(lambda: any(it["kind"] == "notice" and "웹 모드" in it.get("text", "") for it in ctl.chat.items), 5, "연결 안내")
+    assert [r["name"] for r in ctl.use.items] == ["웹 브라우저"]
     assert calls == ["https://intranet.example.test/home"]
     assert ctl.settings.web_home_url == "https://intranet.example.test/home"
     assert ctl.settingsMap["web_home_url"] == "https://intranet.example.test/home"
+    check_qml(gui)
+    ctl.shutdown()
+
+
+class FakeWin:
+    def __init__(self, hwnd, title, exe, cls="Cls", elevated=False):
+        self.hwnd, self.title, self.cls, self.elevated = hwnd, title, cls, elevated
+        self.exe_name, self.is32, self.hung, self.minimized = exe, False, False, False
+
+    def badges(self):
+        return []
+
+
+def s_multi_window(tmp):
+    """여러 창: 열린 창 목록이 늘 갱신되고, 칩·창 추가 목록·@ 멘션이 QML 오류 없이 동작하며, 닫힌 창은 자동으로 빠진다."""
+    gui, ctl = make_gui(tmp)
+    wins = [FakeWin(101, "시험관리 - 접수", "fiti.exe"), FakeWin(102, "메모장", "notepad.exe"), FakeWin(103, "계산기", "calc.exe")]
+    alive = {101, 102, 103}
+    ctl._lister = lambda: list(wins)
+    ctl._alive = lambda h: h in alive
+    ctl.refreshWindows()
+    pump(lambda: len(ctl.openwins.items) == 3, 5, "열린 창 목록")
+    assert [r["exe"] for r in ctl.openwins.items][:3] and ctl.use.items == []
+    check_qml(gui)
+
+    # 창 추가 목록(대화상자)을 열어도 오류가 없다
+    _open_dialog(gui, "winPopup")
+    check_qml(gui)
+    shot(gui, "multi_popup")
+    from PySide6.QtCore import QMetaObject as _QM, Qt as _Qt
+    _QM.invokeMethod(gui.window.findChild(__import__("PySide6.QtCore", fromlist=["QObject"]).QObject, "winPopup"), "close", _Qt.ConnectionType.DirectConnection)
+
+    # 사용 창 두 개: 하나는 조작, 하나는 참조. 실제 워커 대신 가짜 연결을 쓴다.
+    def fake_add(hwnd, app, elevated=False, name=None, title_hint="", access="write"):
+        t = ctl.session._register(Target(name or ctl.session.window_name(hwnd, app) or "프로그램", FakeClient(), "창 '%s'" % title_hint,
+                                         generic=True, access=access, hwnd=hwnd, title=title_hint))
+        return {"title": title_hint, "generic": True, "adapter": "가짜", "name": t.name, "access": t.access}
+
+    ctl.session.add_target = fake_add
+    ctl.session.window_name = staticmethod(lambda h, app=None: {101: "fiti", 102: "notepad", 103: "calc"}.get(h))
+    ctl.useWindow(101, "write")
+    pump(lambda: len(ctl.use.items) == 1, 5, "첫 창 추가")
+    ctl.useWindow(102, "read")
+    pump(lambda: len(ctl.use.items) == 2, 5, "둘째 창 추가")
+    assert [(r["name"], r["access"]) for r in ctl.use.items] == [("fiti", "write"), ("notepad", "read")]
+    pump(lambda: [r["hwnd"] for r in ctl.openwins.items] == [103], 5, "사용 중인 창은 열린 창 목록에서 빠진다")
+    assert ctl.targetTitle == "fiti, notepad"
+    # 같은 창을 다시 추가해도 중복되지 않고 권한만 바뀐다(실제 세션 로직)
+    # 권한 전환·사용 끝
+    ctl.setAccess("notepad", "write")
+    assert ctl.session.find_target("notepad").access == "write" and ctl.use.items[1]["access"] == "write"
+    # @ 멘션 후보: 사용 중인 창 → 열린 창
+    got = ctl.mentionSearch("")
+    assert [g["kind"] for g in got] == ["use", "use", "open"] and got[2]["name"] == "calc"
+    assert [g["name"] for g in ctl.mentionSearch("메모")] == ["notepad"]
+    check_qml(gui)
+
+    # 입력창에 @를 치면 후보가 뜨고, 고르면 이름이 들어가고 필요하면 창이 추가된다
+    from PySide6.QtCore import QObject
+    bar = gui.window.findChild(QObject, "winBar")
+    assert bar is not None
+    inp = gui.window.findChild(QObject, "mentionPopup")
+    assert inp is not None
+    root_bar = inp.parent()
+    inp_text = gui.window.findChild(QObject, "inputText")
+    assert inp_text is not None
+    inp_text.setProperty("text", "이거 @계산")
+    inp_text.setProperty("cursorPosition", 6)
+    pump(lambda: inp.property("opened"), 5, "멘션 팝업")
+    shot(gui, "multi_mention")
+    from PySide6.QtCore import QMetaObject, Qt, Q_ARG
+    QMetaObject.invokeMethod(root_bar if False else gui.window.findChild(QObject, "inputBar"), "pickMention", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", 0))
+    pump(lambda: "@calc " in inp_text.property("text"), 5, "멘션 삽입")
+    pump(lambda: any(r["name"] == "calc" for r in ctl.use.items), 5, "멘션으로 창 추가")
+
+    # 창이 닫히면 사용이 끝나고 알려 준다
+    alive.discard(102)
+    wins[:] = [w for w in wins if w.hwnd != 102]
+    ctl.refreshWindows()
+    pump(lambda: all(r["name"] != "notepad" for r in ctl.use.items), 5, "닫힌 창 제거")
+    assert any(it["kind"] == "notice" and "notepad" in it.get("text", "") and "닫혀" in it.get("text", "") for it in ctl.chat.items)
+    shot(gui, "multi_bar")
+    ctl.releaseWindow("fiti")
+    assert [r["name"] for r in ctl.use.items] == ["calc"]
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_window_watch_real(tmp):
+    """진짜 열린 창 조회(읽기만 한다): 감시를 켜면 열린 창 목록이 채워지고 자기 자신(앱 창)은 빠진다."""
+    gui, ctl = make_gui(tmp)
+    ctl.startWindowWatch()
+    pump(lambda: len(ctl.openwins.items) > 0, 15, "열린 창 목록")
+    r = ctl.openwins.items[0]
+    assert r["title"] and r["exe"] and isinstance(r["hwnd"], int)
+    assert all(x["hwnd"] != int(gui.window.winId()) for x in ctl.openwins.items)
     check_qml(gui)
     ctl.shutdown()
 

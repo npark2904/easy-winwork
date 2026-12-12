@@ -55,6 +55,8 @@ class App(QObject):
         ctx.setContextProperty("chatModel", c.chat)
         ctx.setContextProperty("convModel", c.convs)
         ctx.setContextProperty("attachModel", c.attach)
+        ctx.setContextProperty("useModel", c.use)
+        ctx.setContextProperty("openWinModel", c.openwins)
         ctx.setContextProperty("runLogModel", c.runlog)
         ctx.setContextProperty("learn", c.learn)
         self.engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
@@ -132,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         gui.controller.loadDemo()
     else:
         gui.controller.startupAuthCheck()
+        gui.controller.startWindowWatch()
     if a.auto_attach:
         _auto_attach(gui.controller)
     try:

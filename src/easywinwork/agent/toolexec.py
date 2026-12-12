@@ -45,6 +45,9 @@ class Target:
     description: str = ""
     generic: bool = False  # 화면 지도 없는 일반 모드(win_* 도구)
     web: bool = False  # 브라우저 확장으로 DOM을 다루는 웹 모드(web_* 도구). generic도 True로 둔다(칸 이름 도구 없음)
+    access: str = "write"  # "write"(조작 가능, 위험 동작은 승인) | "read"(참조 전용: 읽기 도구만, 실행층이 막음)
+    title: str = ""  # 화면에 보일 창 제목(칩 표시용)
+    hwnd: int = 0  # 창 번호(여러 창 사용 시 같은 창을 두 번 추가하지 않으려고 기억)
 
 
 def _strip_approval(schema: dict) -> dict:
@@ -91,6 +94,17 @@ INTERACTIVE_SPECS = [
 ]
 
 
+WINDOW_SPEC = ToolSpec(
+    "request_window",
+    "지금 [사용 중인 창]에 없는 창이 필요할 때 사용자에게 어느 창인지 고르게 한다(열린 창 목록은 AI에게 보이지 않고 사용자만 본다). "
+    "hint에 찾는 프로그램·창 이름 일부, reason에 왜 필요한지, mode는 읽기만 필요하면 read(기본), 입력·클릭이 필요하면 write. "
+    "사용자가 고르면 그 창이 사용 중 목록에 들어가고 돌려준 name을 이후 도구의 program에 쓴다. 사용자가 거절하거나 "
+    "찾는 창이 없다고 하면 추측하지 말고 안내한다.",
+    {"type": "object", "properties": {
+        "hint": {"type": "string"}, "reason": {"type": "string"},
+        "mode": {"type": "string", "enum": ["read", "write"]}},
+     "required": ["reason"]})
+
 RULE_SPECS = [
     ToolSpec("find_rules",
              "규칙 사전(사용자가 가르쳐 준 동의어·값 변환·예외 메모)에서 검색한다. 요청에 이미 '규칙 사전' 블록이 붙어 있으면 "
@@ -110,11 +124,18 @@ RULE_SPECS = [
 
 
 class ToolExecutor:
-    def __init__(self, targets: list[Target], io: UserIO, worker_specs: list[dict] | None = None):
-        if not targets:
+    def __init__(self, targets: list[Target], io: UserIO, worker_specs: list[dict] | None = None,
+                 catalogs: dict[str, list[dict]] | None = None):
+        """catalogs를 주면 **동적 모드**(GUI): 창을 대화 중에 추가·제거·권한 변경해도 AI 연결(대화 기억)을 새로 만들지 않는다.
+        도구 목록은 {"mapped","generic","web"} 도구를 모두 합쳐 한 번 정해 두고, 어느 창에 어떤 도구를 쓸 수 있는지는 실행할 때 검사한다."""
+        self.catalogs = catalogs
+        self.dynamic = catalogs is not None
+        if not targets and not self.dynamic:
             raise ValueError("대상이 하나 이상 있어야 합니다.")
         self.targets = {t.name: t for t in targets}
-        self.default = targets[0].name
+        self.default = targets[0].name if targets else ""
+        self.windows = None  # 창 서비스(candidates(hint), attach(id, access)). 있으면 request_window 도구를 쓴다
+        self._brief_sig = None
         self.io = io
         self._lock = threading.Lock()  # 워커 연결은 한 번에 하나씩(병렬 도구 호출 대비)
         self._pre: dict | None = None  # 계획 승인으로 미리 허락된 위험 동작
@@ -125,25 +146,67 @@ class ToolExecutor:
         # 대상마다 워커가 주는 도구가 다르다(화면 지도 방식은 get_state 등, 일반 모드는 win_*). 합쳐서 AI에게 보여 준다.
         self.target_tools: dict[str, set[str]] = {}
         merged: dict[str, ToolSpec] = {}
-        for t in targets:
-            raw = worker_specs if worker_specs is not None else t.client.request("list_tools")
-            self.target_tools[t.name] = {d["name"] for d in raw}
-            for d in raw:
-                merged.setdefault(d["name"], ToolSpec(d["name"], d["description"], _strip_approval(d["input_schema"])))
+        if self.dynamic:
+            for fam in catalogs.values():
+                for d in fam:
+                    merged.setdefault(d["name"], ToolSpec(d["name"], d["description"], _strip_approval(d["input_schema"])))
+            for t in targets:
+                self.target_tools[t.name] = self._family_tools(t)
+        else:
+            for t in targets:
+                raw = worker_specs if worker_specs is not None else t.client.request("list_tools")
+                self.target_tools[t.name] = {d["name"] for d in raw}
+                for d in raw:
+                    merged.setdefault(d["name"], ToolSpec(d["name"], d["description"], _strip_approval(d["input_schema"])))
         self.worker_tools = list(merged.values())
         self.worker_names = set(merged)
+
+    # ------------------------------------------------------------ 사용 중인 창(동적 모드)
+    def _family_tools(self, t: Target) -> set[str]:
+        fam = "web" if t.web else "generic" if t.generic else "mapped"
+        return {d["name"] for d in self.catalogs.get(fam, [])}
+
+    def add_target(self, t: Target) -> None:
+        self.target_tools[t.name] = self._family_tools(t)
+        self.targets = {**self.targets, t.name: t}  # 통째로 바꿔 끼운다(실행 중인 도구 호출과 겹쳐도 안전)
+        if not self.default or self.default not in self.targets:
+            self.default = t.name
+
+    def remove_target(self, name: str) -> None:
+        self.targets = {k: v for k, v in self.targets.items() if k != name}
+        self.target_tools.pop(name, None)
+        if self.default == name:
+            self.default = next(iter(self.targets), "")
+
+    def set_access(self, name: str, access: str) -> None:
+        if name in self.targets:
+            self.targets[name].access = "read" if access == "read" else "write"
+
+    def window_brief(self) -> str:
+        if not self.targets:
+            return "[사용 중인 창] 없음. 창이 필요하면 request_window로 사용자에게 고르게 하세요."
+        lines = []
+        for t in self.targets.values():
+            lines.append("- %s: %s%s" % (t.name, t.description or "(설명 없음)",
+                                         " — 참조 전용(읽기 도구만 가능)" if t.access == "read" else ""))
+        return "[사용 중인 창]\n" + "\n".join(lines)
 
     # ------------------------------------------------------------ 도구 목록
     def specs(self) -> list[ToolSpec]:
         multi = len(self.targets) > 1
         out = []
         all_generic = all(t.generic for t in self.targets.values())
-        for t in self.worker_tools + INTERACTIVE_SPECS + (RULE_SPECS if self.rules is not None else []):
-            if all_generic and t.name in ("propose_plan", "pick_target"):
+        extra = [WINDOW_SPEC] if self.dynamic else []
+        for t in self.worker_tools + INTERACTIVE_SPECS + extra + (RULE_SPECS if self.rules is not None else []):
+            if all_generic and not self.dynamic and t.name in ("propose_plan", "pick_target"):
                 continue  # 칸 이름 기반 도구는 일반 모드에서 쓸 수 없다
             schema = json.loads(json.dumps(t.input_schema))
             props = schema.setdefault("properties", {})
-            if multi and t.name not in ("ask_user", "find_rules"):
+            if self.dynamic:
+                if t.name not in ("ask_user", "find_rules", "request_window"):
+                    props[PROGRAM] = {"type": "string",
+                                      "description": "조작할 창 이름([사용 중인 창]의 이름). 창이 둘 이상이면 반드시 적는다"}
+            elif multi and t.name not in ("ask_user", "find_rules"):
                 props[PROGRAM] = {"type": "string", "enum": list(self.targets),
                                   "description": "조작할 프로그램(생략하면 %s)" % self.default}
             elif not multi:
@@ -152,7 +215,13 @@ class ToolExecutor:
         return out
 
     def augment_request(self, text: str) -> str:
-        """요청 글에 관련된 규칙 사전 항목만 붙인다(토큰 절약). 규칙 사전이 없거나 관련 규칙이 없으면 그대로."""
+        """요청 글에 관련된 규칙 사전 항목만 붙인다(토큰 절약). 규칙 사전이 없거나 관련 규칙이 없으면 그대로.
+        동적 모드면 [사용 중인 창] 목록을 처음과 바뀔 때만 붙인다(대화 기록에 이미 있으면 다시 보내지 않음)."""
+        if self.dynamic:
+            brief = self.window_brief()
+            if brief != self._brief_sig:
+                self._brief_sig = brief
+                text = text + "\n\n" + brief
         if self.rules is None:
             return text
         try:
@@ -163,6 +232,8 @@ class ToolExecutor:
             return text
 
     def describe_targets(self) -> str:
+        if self.dynamic:
+            return "(사용할 창은 사용자가 대화 중에 추가·제거합니다. 요청 뒤에 붙는 [사용 중인 창] 목록의 이름을 program에 씁니다. 목록에 없는 창이 필요하면 request_window.)"
         return "\n".join("- %s: %s" % (t.name, t.description or "(설명 없음)") for t in self.targets.values())
 
     # ------------------------------------------------------------ 실행
@@ -186,7 +257,15 @@ class ToolExecutor:
             return _ok_out({"answer": ans})
         if name in ("find_rules", "save_rule"):
             return self._rules_tool(name, args)
+        if name == "request_window":
+            return self._request_window(args)
         target = self._target(args.pop(PROGRAM, None))
+        if target.access == "read" and (name not in READ_ONLY and name != "pick_target"):
+            return _err_out("read_only_window", "'%s'은(는) 사용자가 참조 전용으로 열었습니다. 읽기만 할 수 있고 입력·클릭은 못 합니다. "
+                            "조작이 필요하면 사용자에게 그 창을 '조작'으로 바꿔 달라고 안내하세요." % target.name)
+        if name in ("propose_plan", "pick_target") and target.generic:
+            return _err_out("wrong_program", "'%s'은(는) 화면 지도가 없는 창이라 %s를 쓸 수 없습니다. 이 창의 도구(win_*/web_*)를 쓰세요."
+                            % (target.name, name))
         if name == "propose_plan":
             return self._propose_plan(target, args)
         if name == "pick_target":
@@ -213,7 +292,29 @@ class ToolExecutor:
                 break
         return _to_output(res)
 
+    def _request_window(self, args: dict) -> ToolOutput:
+        svc = self.windows
+        if svc is None:
+            return _err_out("unavailable", "창을 고르게 할 수 없는 환경입니다. 사용자에게 창을 직접 추가해 달라고 안내하세요.")
+        mode = "write" if args.get("mode") == "write" else "read"
+        hint = str(args.get("hint") or "")
+        cands = svc.candidates(hint)  # 사용 중이 아닌 열린 창(이름 일치가 먼저). 목록은 사용자에게만 보인다
+        if not cands:
+            return _err_out("no_window", "열려 있는 창 중에 맞는 것이 없습니다. 사용자에게 그 프로그램을 열어 달라고 안내하세요.")
+        none_label = "찾는 창이 없음"
+        q = "AI가 창이 더 필요합니다 (%s): %s\n어느 창인가요?" % ("읽기만" if mode == "read" else "입력·클릭 포함", args.get("reason") or hint or "")
+        ans = self.io.ask(q, [c["label"] for c in cands[:8]] + [none_label])
+        picked = next((c for c in cands if c["label"] == ans), None)
+        if picked is None:
+            return _ok_out({"attached": False, "message": "사용자가 창을 고르지 않았습니다. 추측하지 말고 다시 안내하세요."})
+        res = svc.attach(picked["id"], mode)
+        return _ok_out({"attached": True, "name": res["name"], "mode": mode, "description": res.get("description", "")})
+
     def _target(self, name: str | None) -> Target:
+        if not self.targets:
+            raise KeyError("사용 중인 창이 없습니다. request_window로 사용자에게 창을 고르게 하세요.")
+        if not name and self.dynamic and len(self.targets) > 1:
+            raise KeyError("창이 여럿입니다. program에 창 이름을 적으세요 (가능: %s)" % ", ".join(self.targets))
         if not name:
             return self.targets[self.default]
         if name not in self.targets:

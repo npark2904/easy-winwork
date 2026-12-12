@@ -64,5 +64,16 @@ WEB = """
 """
 
 
-def system_prompt(targets_text: str, generic: bool = False, web: bool = False) -> str:
-    return SYSTEM.format(targets=targets_text) + (GENERIC if generic else "") + (WEB if web else "")
+MULTI = """
+## 여러 창 (사용자가 대화 중에 창을 더하고 뺍니다)
+- 요청 뒤에 붙는 **[사용 중인 창]** 목록이 지금 쓸 수 있는 창입니다. 창 이름을 도구의 program에 적습니다. 창이 둘 이상이면 program을 꼭 적습니다(안 적으면 오류).
+- 창마다 쓰는 도구가 다릅니다(화면 지도 창: get_state·set_field 등, 일반 창: win_*, 웹 브라우저: web_*). 그 창에 맞는 도구만 씁니다.
+- '참조 전용'이라고 적힌 창은 **읽기만** 합니다(입력·클릭은 막혀 있음). 조작이 필요하면 사용자에게 그 창을 '조작'으로 바꿔 달라고 말합니다.
+- 필요한 창이 목록에 없으면 request_window로 사용자에게 고르게 합니다(열린 창 목록은 당신에게 보이지 않습니다). 목록에 없는 창은 사용하지 않습니다.
+- 한 창에서 읽은 값을 다른 창에 옮길 때는 읽은 값과 받는 창·칸을 사용자에게 한 번 확인받고(중요한 값이면), 두 번째 창은 값을 입력한 뒤 다시 읽어 확인합니다.
+- 사용자가 '@이름'으로 창을 가리키면 그 창(이름)을 뜻합니다.
+"""
+
+
+def system_prompt(targets_text: str, generic: bool = False, web: bool = False, multi: bool = False) -> str:
+    return SYSTEM.format(targets=targets_text) + (GENERIC if generic else "") + (WEB if web else "") + (MULTI if multi else "")

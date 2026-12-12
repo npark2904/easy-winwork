@@ -68,20 +68,131 @@ class AgentSession:
         self.clients: list[WorkerClient] = []
         self.rules = None  # RuleStore(GUI·콘솔이 설정). 없으면 규칙 사전 기능을 끈다
         self.conversation_name = ""
+        self.execu: ToolExecutor | None = None  # 동적 모드(GUI)에서만: 창을 더하고 빼도 유지되는 실행층
+        self.on_windows_changed = None  # AI가 request_window로 창을 더했을 때 GUI에 알리는 콜백(없어도 됨)
+
+    # ------------------------------------------------------------ 여러 창(GUI)
+    @staticmethod
+    def catalogs() -> dict[str, list[dict]]:
+        """방식별 도구 목록(워커를 띄우지 않고 읽는다). 동적 모드의 도구 목록은 이것을 합쳐 한 번만 정한다."""
+        from ..automation.generic import TOOL_SPECS as G
+        from ..automation.tools import TOOL_SPECS as M
+        from ..web.tools import TOOL_SPECS as W
+
+        def conv(specs):
+            return [{"name": n, "description": d, "input_schema": sc} for n, d, sc in specs]
+
+        return {"mapped": conv(M), "generic": conv(G), "web": conv(W)}
+
+    @staticmethod
+    def window_name(hwnd: int, app: str | None = None) -> str | None:
+        if app:
+            return app
+        try:
+            from ..winpick.wininfo import window_info
+
+            stem = window_info(int(hwnd)).exe_name
+            if stem.startswith("("):
+                return None
+            return stem[:-4] if stem.lower().endswith(".exe") else stem
+        except Exception:  # noqa: BLE001
+            return None
+
+    def unique_name(self, base: str) -> str:
+        base = (base or "프로그램").strip() or "프로그램"
+        names = {t.name for t in self.targets}
+        if base not in names:
+            return base
+        i = 2
+        while "%s %d" % (base, i) in names:
+            i += 1
+        return "%s %d" % (base, i)
+
+    def _register(self, t: Target) -> Target:
+        t.name = self.unique_name(t.name)
+        self.targets.append(t)
+        if self.execu is not None:
+            self.execu.add_target(t)
+        return t
+
+    def find_target(self, name: str) -> Target | None:
+        return next((t for t in self.targets if t.name == name), None)
+
+    def remove_target(self, name: str) -> bool:
+        t = self.find_target(name)
+        if t is None:
+            return False
+        self.targets = [x for x in self.targets if x is not t]
+        self.clients = [c for c in self.clients if c is not t.client]
+        try:
+            t.client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if self.execu is not None:
+            self.execu.remove_target(name)
+        return True
+
+    def set_access(self, name: str, access: str) -> bool:
+        t = self.find_target(name)
+        if t is None:
+            return False
+        t.access = "read" if access == "read" else "write"
+        if self.execu is not None:
+            self.execu.set_access(name, t.access)
+        return True
+
+    # AI의 request_window 도구가 쓰는 창 서비스(ToolExecutor.windows)
+    def candidates(self, hint: str = "") -> list[dict]:
+        from ..winpick.wininfo import list_windows
+
+        used = {t.hwnd for t in self.targets if t.hwnd}
+        out = []
+        for w in list_windows():
+            if w.hwnd in used:
+                continue
+            label = "%s — %s" % (w.title or "(제목 없음)", w.exe_name)
+            out.append({"id": w.hwnd, "label": label, "hit": bool(hint) and hint.casefold() in label.casefold()})
+        out.sort(key=lambda c: not c["hit"])
+        seen, uniq = set(), []
+        for c in out:  # 같은 문구가 두 번이면 번호를 붙여 구별한다
+            n = sum(1 for u in uniq if u["label"].split(" #")[0] == c["label"])
+            if n:
+                c["label"] += " #%d" % (n + 1)
+            seen.add(c["label"]); uniq.append(c)
+        return uniq
+
+    def attach(self, hwnd: int, access: str = "write") -> dict:
+        from ..winpick.wininfo import window_info
+
+        w = window_info(int(hwnd))
+        res = self.add_target(w.hwnd, find_app_for_window(w.cls, w.title), bool(w.needs_admin), title_hint=w.title, access=access)
+        if self.on_windows_changed:
+            try:
+                self.on_windows_changed()
+            except Exception:  # noqa: BLE001
+                pass
+        return {"name": res.get("name", ""), "description": (self.find_target(res.get("name", "")) or Target("", None)).description}
 
     # ------------------------------------------------------------ 대상
     def add_target(self, hwnd: int, app: str | None, elevated: bool = False, name: str | None = None,
-                   title_hint: str = "") -> dict[str, Any]:
+                   title_hint: str = "", access: str = "write") -> dict[str, Any]:
         """창 하나를 대상으로 추가한다. 워커를 띄워 붙이고 attach 결과를 돌려준다.
 
         app이 None이면 화면 지도가 없는 프로그램으로 보고 **일반 모드**(doc/specs/adapters.md)로 연결한다.
         """
+        old = next((t for t in self.targets if t.hwnd and t.hwnd == int(hwnd)), None)
+        if old is not None:  # 이미 쓰는 창이면 새로 연결하지 않고 권한만 바꾼다
+            self.set_access(old.name, access)
+            return {"title": title_hint, "name": old.name, "access": old.access, "already": True}
+        if name is None:  # 창 이름은 프로그램 이름(화면 지도 앱 id 또는 exe 이름)으로 정한다
+            name = self.window_name(int(hwnd), app)
         generic = app is None
         web_client = None
         browser_win = generic and is_browser_window(hwnd)
         if browser_win and self.settings.use_web_extension:
             web_client, web_res = self._try_web(hwnd, name, title_hint, elevated)
             if web_res is not None:
+                web_res["name"] = self.targets[-1].name
                 return web_res
         if self.settings.allowed_apps and (generic or app not in self.settings.allowed_apps):
             raise WorkerError({"code": "app_not_allowed",
@@ -101,9 +212,10 @@ class AgentSession:
         title = res.get("title", title_hint)
         if generic:
             desc = "창 '%s' (일반 모드, 화면 지도 없음. 조작 방식: %s)" % (title, res.get("adapter", ""))
-            self.targets.append(Target(name or "프로그램", client, desc, generic=True))
+            t = self._register(Target(name or "프로그램", client, desc, generic=True, access=access, hwnd=int(hwnd), title=title))
         else:
-            self.targets.append(Target(name or app, client, "창 '%s' (화면 지도: %s)" % (title, app)))
+            t = self._register(Target(name or app, client, "창 '%s' (화면 지도: %s)" % (title, app), access=access, hwnd=int(hwnd), title=title))
+        res["name"], res["access"] = t.name, t.access
         return res
 
     def _try_web(self, hwnd: int, name: str | None, title_hint: str, elevated: bool):
@@ -120,7 +232,7 @@ class AgentSession:
         if self.settings.allow_real_input:
             client.request("set_allow_foreground", allow=True)
         desc = "브라우저 탭 (웹 모드: 확장으로 DOM을 읽고 조작, 화면 지도 없음. 브라우저: %s)" % ((r.get("extension") or {}).get("browser") or "?")
-        self.targets.append(Target(name or "브라우저", client, desc, generic=True, web=True))
+        self._register(Target(name or "브라우저", client, desc, generic=True, web=True, hwnd=int(hwnd), title="브라우저"))
         return client, r
 
     def open_web_browser(self, url: str | None = None) -> dict:
@@ -131,6 +243,9 @@ class AgentSession:
         from ..web.browser import launch
 
         info = launch(url or None)
+        old = next((t for t in self.targets if t.web and t.name.startswith("웹 브라우저")), None)
+        if old is not None:  # 다시 열면 이전 연결(창이 닫혔을 수 있음)을 걷어내고 새로 붙인다
+            self.remove_target(old.name)
         client = launch_worker("normal", "generic")
         try:
             res = client.request("attach_cdp", port=info["port"], allow_screenshots=bool(self.settings.allow_screenshots))
@@ -141,7 +256,8 @@ class AgentSession:
             raise
         self.clients.append(client)
         desc = "전용 웹 브라우저 (웹 모드: 페이지 요소(DOM)를 직접 읽고 조작, 화면 지도 없음. 브라우저: %s)" % info.get("browser", "")
-        self.targets.append(Target("웹 브라우저", client, desc, generic=True, web=True))
+        t = self._register(Target("웹 브라우저", client, desc, generic=True, web=True, title="전용 웹 브라우저"))
+        res["name"], res["access"] = t.name, t.access
         res["browser_reused"] = bool(info.get("reused"))
         return res
 
@@ -152,10 +268,14 @@ class AgentSession:
             except Exception:  # noqa: BLE001
                 pass
         self.clients, self.targets = [], []
+        self.execu = None
 
     # ------------------------------------------------------------ AI 연결
-    def make_runner(self, stream: bool = True):
-        """현재 대상과 설정으로 Runner를 만든다. (SDK는 backends 안에서만 import)"""
+    def make_runner(self, stream: bool = True, dynamic: bool = False):
+        """현재 대상과 설정으로 Runner를 만든다. (SDK는 backends 안에서만 import)
+
+        dynamic=True(GUI)면 창을 대화 중에 더하고 빼도 Runner를 다시 만들지 않는다(AI 대화 기억 유지).
+        """
         from .backends.claude_cli import ClaudeCliRunner
 
         for c in self.clients:  # 설정이 바뀌었을 수 있다
@@ -163,7 +283,14 @@ class AgentSession:
                 c.request("set_allow_foreground", allow=bool(self.settings.allow_real_input))
             except Exception:  # noqa: BLE001
                 pass
-        execu = ToolExecutor(self.targets, self.io)
+        if dynamic:
+            if self.execu is None:
+                self.execu = ToolExecutor(self.targets, self.io, catalogs=self.catalogs())
+                self.execu.windows = self
+            execu = self.execu
+            execu._brief_sig = None  # 새 AI 연결이므로 사용 중인 창 목록을 다시 알린다
+        else:
+            execu = ToolExecutor(self.targets, self.io)
         execu.allow_screenshots = self.settings.allow_screenshots
         execu.preapprove_plan = self.settings.preapprove_plan
         execu.rules = self.rules

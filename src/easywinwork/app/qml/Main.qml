@@ -66,13 +66,7 @@ ApplicationWindow {
                     Text { text: controller.conversationTitle; elide: Text.ElideRight; Layout.maximumWidth: 320
                            color: Theme.text; font.bold: true; font.pixelSize: Theme.fs + 1; font.family: Theme.fontFamily }
                     Item { Layout.fillWidth: true }
-                    AppButton { text: "🌐 웹 열기"; enabled: !controller.busy; onClicked: webDlg.open() }
-                    AppButton {
-                        text: (controller.targetTitle.length > 0 ? "● " + controller.targetTitle : "대상 선택") + "  ▾"
-                        enabled: !controller.busy
-                        Layout.maximumWidth: 360
-                        onClicked: controller.chooseTarget()
-                    }
+                    AppButton { text: "🌐 웹 열기"; onClicked: webDlg.open() }
                     AppButton { text: "■ 중지"; danger: true; visible: controller.busy; onClicked: controller.stop() }
                     AppButton { text: controller.panelOpen ? "▶ 패널" : "◀ 패널"; plain: true; onClicked: controller.togglePanel() }
                 }
@@ -80,6 +74,8 @@ ApplicationWindow {
             }
 
             ChatView { id: chat; Layout.fillWidth: true; Layout.fillHeight: true }
+
+            WindowBar { id: winBar; objectName: "winBar"; Layout.fillWidth: true; onAddRequested: winPopup.open() }
 
             InputBar { id: inputBar; Layout.fillWidth: true }
 
@@ -98,7 +94,7 @@ ApplicationWindow {
         }
 
         Rectangle { visible: controller.panelOpen; Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border }
-        RightPanel { visible: controller.panelOpen; Layout.preferredWidth: 300; Layout.fillHeight: true }
+        RightPanel { visible: controller.panelOpen; Layout.preferredWidth: 300; Layout.fillHeight: true; onAddWindow: winPopup.open() }
     }
 
     // 파일 끌어다 놓기
@@ -112,6 +108,7 @@ ApplicationWindow {
 
     SettingsDialog { id: settings; objectName: "settingsDlg" }
     WebOpenDialog { id: webDlg; objectName: "webDlg" }
+    WindowPopup { id: winPopup; objectName: "winPopup"; onOpenWeb: webDlg.open() }
     RulesDialog { id: rulesDlg; objectName: "rulesDlg" }
     MapEditorDialog { id: mapEditor; objectName: "mapEditor" }
     PreviewPopup { id: preview }

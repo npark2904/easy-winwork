@@ -69,3 +69,11 @@ def test_auth_status_notice_and_settings_dialog():
 
 def test_web_open_dialog_and_attach_notice():
     run("web_open")
+
+
+def test_multi_window_chips_popup_mention_and_closed_window():
+    run("multi_window")
+
+
+def test_real_window_watch_lists_open_windows():
+    run("window_watch_real")

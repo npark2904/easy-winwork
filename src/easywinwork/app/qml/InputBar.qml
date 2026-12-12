@@ -5,6 +5,7 @@ import QtQuick.Dialogs
 
 Item {
     id: root
+    objectName: "inputBar"
     implicitHeight: col.implicitHeight + 24
     function submit() {
         if (controller.busy || controller.readOnly) return
@@ -14,6 +15,63 @@ Item {
         input.clear()
     }
     function focusInput() { input.forceActiveFocus() }
+
+    // ---- '@'로 창 지정: 입력창에서 @를 치면 열린 창·사용 중인 창 후보가 뜬다
+    property var mentionItems: []
+    property int mentionStart: -1
+    function updateMention() {
+        var pos = input.cursorPosition
+        var m = /(^|\s)@([^\s@]{0,20})$/.exec(input.text.substring(0, pos))
+        if (!m || controller.readOnly) { mention.close(); return }
+        var items = controller.mentionSearch(m[2])
+        if (items.length === 0) { mention.close(); return }
+        mentionStart = pos - m[2].length - 1
+        mentionItems = items
+        if (mentionList.currentIndex < 0 || mentionList.currentIndex >= items.length) mentionList.currentIndex = 0
+        if (!mention.opened) mention.open()
+    }
+    function pickMention(i) {
+        if (i < 0 || i >= mentionItems.length) return
+        var it = mentionItems[i]
+        input.remove(mentionStart, input.cursorPosition)
+        input.insert(mentionStart, "@" + it.name + " ")
+        if (it.kind === "open") controller.useWindow(it.hwnd, "write")
+        mention.close()
+    }
+
+    Popup {
+        id: mention
+        objectName: "mentionPopup"
+        parent: input
+        x: 0; y: -height - 10
+        width: Math.min(root.width - 40, 520)
+        padding: 4
+        focus: false
+        closePolicy: Popup.CloseOnEscape
+        background: Rectangle { radius: 10; color: Theme.panel; border.color: Theme.accent }
+        contentItem: ListView {
+            id: mentionList
+            implicitHeight: Math.min(contentHeight, 260)
+            model: root.mentionItems
+            clip: true; currentIndex: 0
+            delegate: Rectangle {
+                width: mentionList.width; height: 34; radius: 6
+                color: index === mentionList.currentIndex ? Theme.hover : "transparent"
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
+                    Text { text: modelData.kind === "use" ? (modelData.access === "read" ? "📖" : "✋") : "＋"
+                           color: modelData.kind === "use" ? Theme.ok : Theme.accent; font.family: Theme.fontFamily }
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: modelData.label; color: Theme.text
+                           font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
+                    Text { text: modelData.kind === "use" ? "사용 중" : "추가해서 사용"; color: Theme.sub
+                           font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+                }
+                MouseArea { anchors.fill: parent; hoverEnabled: true
+                            onEntered: mentionList.currentIndex = index
+                            onClicked: { root.pickMention(index); input.forceActiveFocus() } }
+            }
+        }
+    }
 
     FileDialog {
         id: fileDlg
@@ -62,14 +120,25 @@ Item {
                     anchors.fill: parent; anchors.margins: 8
                     TextArea {
                         id: input
+                        objectName: "inputText"
                         enabled: !controller.readOnly
                         placeholderText: controller.readOnly ? "이전 대화는 읽기만 가능합니다. '새 대화'로 이어가세요."
-                                         : "요청을 입력하세요  (Enter 전송 · Shift+Enter 줄바꿈)"
+                                         : "요청을 입력하세요  (Enter 전송 · Shift+Enter 줄바꿈 · @로 창 지정)"
                         wrapMode: TextArea.Wrap
                         color: Theme.text; placeholderTextColor: Theme.sub
                         font.family: Theme.fontFamily; font.pixelSize: Theme.fs
                         background: null
+                        onTextChanged: root.updateMention()
+                        onCursorPositionChanged: root.updateMention()
                         Keys.onPressed: (e) => {
+                            if (mention.opened) {
+                                if (e.key === Qt.Key_Down) { mentionList.currentIndex = Math.min(mentionList.currentIndex + 1, root.mentionItems.length - 1); e.accepted = true; return }
+                                if (e.key === Qt.Key_Up) { mentionList.currentIndex = Math.max(mentionList.currentIndex - 1, 0); e.accepted = true; return }
+                                if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Tab) && !input.inputMethodComposing) {
+                                    root.pickMention(mentionList.currentIndex); e.accepted = true; return
+                                }
+                                if (e.key === Qt.Key_Escape) { mention.close(); e.accepted = true; return }
+                            }
                             if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && !(e.modifiers & Qt.ShiftModifier)) {
                                 if (input.inputMethodComposing) { e.accepted = false; return }  // 한글 조합 확정 중이면 전송하지 않음
                                 e.accepted = true

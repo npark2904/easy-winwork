@@ -6,6 +6,7 @@ import QtQuick.Dialogs
 Rectangle {
     id: root
     color: Theme.side
+    signal addWindow()
     property string filterText: ""
     property int filterMode: 0   // 0 전체, 1 실패만, 2 데이터를 바꾼 동작만
 
@@ -23,22 +24,32 @@ Rectangle {
         TabBar {
             id: tabs; Layout.fillWidth: true
             background: null
-            TabButton { text: "대상 창"; font.family: Theme.fontFamily }
+            TabButton { text: "사용 창"; font.family: Theme.fontFamily }
             TabButton { text: "실행 기록"; font.family: Theme.fontFamily }
         }
         StackLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
             currentIndex: tabs.currentIndex
 
-            // 대상 창 정보
+            // 사용 중인 창
             ColumnLayout {
                 spacing: 10
-                Text { text: controller.targetTitle.length > 0 ? controller.targetTitle : "선택된 프로그램이 없습니다."
+                Text { text: useModel.rowCount() > 0 ? "AI가 쓰는 창" : "사용 중인 창이 없습니다."
                        wrapMode: Text.Wrap; Layout.fillWidth: true; font.bold: true
                        color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs }
+                Repeater {
+                    model: useModel
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 0
+                        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.fs; color: Theme.text
+                               text: (access === "read" ? "📖 " : "✋ ") + name + "  —  " + (access === "read" ? "참조 전용" : "조작 가능") }
+                        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
+                               text: note }
+                    }
+                }
                 Text { text: controller.statusText; visible: text.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true
                        color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
-                AppButton { text: controller.targetTitle.length > 0 ? "다른 창 선택" : "대상 선택"; onClicked: controller.chooseTarget() }
+                AppButton { text: "＋ 창 추가"; onClicked: root.addWindow() }
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap
                        text: "승인 없이 등록·저장·삭제하지 않습니다. 비밀번호 칸은 읽지 않습니다.\n" + controller.hotkeyText
                        color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
