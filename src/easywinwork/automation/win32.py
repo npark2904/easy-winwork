@@ -179,6 +179,7 @@ RegisterHotKey = _f(user32, "RegisterHotKey", wt.BOOL, HWND, ctypes.c_int, wt.UI
 UnregisterHotKey = _f(user32, "UnregisterHotKey", wt.BOOL, HWND, ctypes.c_int)
 GetMessageW = _f(user32, "GetMessageW", wt.BOOL, ctypes.POINTER(wt.MSG), HWND, wt.UINT, wt.UINT)
 PostThreadMessageW = _f(user32, "PostThreadMessageW", wt.BOOL, wt.DWORD, wt.UINT, WPARAM, LPARAM)
+WindowFromPoint = _f(user32, "WindowFromPoint", HWND, POINT)
 ChildWindowFromPointEx = _f(user32, "ChildWindowFromPointEx", HWND, HWND, POINT, wt.UINT)
 CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT = 0x1, 0x4
 DPI_PER_MONITOR_V2 = -4  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
@@ -209,6 +210,10 @@ class AccessDenied(RuntimeError):
 
 class CaptureError(RuntimeError):
     """창 그림을 얻지 못함(최소화, 캡처 차단 등). 화면 복사로 대신하지 않는다(위에 덮인 다른 창이 찍히므로)."""
+
+
+class Stopped(RuntimeError):
+    """사용자 중지·비상정지로 긴 대기를 그만둠(S3). 워커가 stopped 오류로 바꿔 돌려준다."""
 
 
 class ForegroundLost(RuntimeError):
@@ -923,9 +928,24 @@ def owner(h) -> int:
     return hv(GetWindow(h, GW_OWNER))
 
 
-def wait(fn, timeout=2.0, step=0.05):
+_stop_event: "threading.Event | None" = None  # 워커가 StopSwitch의 이벤트를 등록한다
+
+
+def set_stop_event(ev) -> None:
+    global _stop_event
+    _stop_event = ev
+
+
+def wait(fn, timeout=2.0, step=0.05, stoppable=None):
+    """fn()이 참이 될 때까지 기다린다. 긴 대기(기본: 1.5초 초과)는 중지 신호가 오면 Stopped로 그만둔다.
+
+    뒤처리(창 되돌리기 등) 안의 짧은 대기는 중지돼도 끝까지 해야 하므로 stoppable=False(기본으로 1.5초 이하)."""
+    if stoppable is None:
+        stoppable = timeout > 1.5
     end = time.time() + timeout
     while True:
+        if stoppable and _stop_event is not None and _stop_event.is_set():
+            raise Stopped("사용자가 중지했습니다.")
         v = fn()
         if v or time.time() >= end:
             return v

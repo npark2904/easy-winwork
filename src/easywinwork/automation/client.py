@@ -42,6 +42,9 @@ class WorkerClient:
                 time.sleep(0.2)
         self._id = 0
         self._lock = threading.Lock()  # GUI(오버레이)와 도구 실행 스레드가 같은 연결을 쓸 수 있다
+        self._authkey = authkey
+        self._ctl = None  # 제어용 두 번째 연결(중지·재개). 도구 호출이 오래 걸려도 막히지 않는다
+        self._ctl_lock = threading.Lock()
 
     def request(self, method: str, **params):
         with self._lock:
@@ -49,6 +52,23 @@ class WorkerClient:
             req = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}
             self.conn.send_bytes(json.dumps(req, ensure_ascii=False).encode("utf-8"))
             res = json.loads(self.conn.recv_bytes().decode("utf-8"))
+        if "error" in res:
+            raise WorkerError(res["error"])
+        return res["result"]
+
+    def control(self, method: str, **params):
+        """중지·재개 같은 급한 요청. 도구 호출 중이어도 기다리지 않도록 별도 연결로 보낸다(워커는 연결마다 스레드)."""
+        with self._ctl_lock:
+            if self._ctl is None:
+                self._ctl = Client(self.address, family="AF_PIPE", authkey=self._authkey)
+            try:
+                self._id += 1
+                req = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}
+                self._ctl.send_bytes(json.dumps(req, ensure_ascii=False).encode("utf-8"))
+                res = json.loads(self._ctl.recv_bytes().decode("utf-8"))
+            except (OSError, EOFError):
+                self._ctl = None
+                raise
         if "error" in res:
             raise WorkerError(res["error"])
         return res["result"]
@@ -62,10 +82,12 @@ class WorkerClient:
                 self.request("shutdown")
         except Exception:  # noqa: BLE001
             pass
-        try:
-            self.conn.close()
-        except Exception:  # noqa: BLE001
-            pass
+        for cn in (self.conn, self._ctl):
+            try:
+                if cn is not None:
+                    cn.close()
+            except Exception:  # noqa: BLE001
+                pass
         if self.proc is not None and hasattr(self.proc, "wait"):
             try:
                 self.proc.wait(5)

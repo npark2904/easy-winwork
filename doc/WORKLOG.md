@@ -5,6 +5,37 @@
 
 ---
 
+## 2026-12-12 (24) — 자율 진행 S3: 중지 버튼 지연 개선
+
+**한 일**
+- 원인 두 가지를 모두 고침: ① `WorkerClient.request`가 연결 하나를 잠그고 있어 도구 호출이 끝나기 전에는 `stop` 요청도 못 보냈음 → 제어 전용 두 번째 연결(`WorkerClient.control`, 워커는 연결마다 스레드)로 중지·재개를 보냄(`AgentSession.stop_workers/resume_workers`가 사용). ② 워커 안에서도 중지 상태는 "다음 호출 시작 때"만 확인했음 → `win32.wait`의 긴 대기(1.5초 초과)가 중지 신호에 반응해 `Stopped`를 내고 도구는 `stopped` 오류로 즉시 끝남(`wait_for` 30초 대기 등). 뒤처리용 짧은 대기는 끝까지 함.
+- 시험 `tests/test_stop_latency.py` 3개: 30초짜리 `wait_for` 도중 중지 → 요청은 1초 안에 처리, 도구 호출은 1.5초 안에 `stopped`로 끝남, 재개 후 정상 동작, 호출 중에도 `control("status")` 즉시 응답.
+
+**결과·발견**
+- 한계: 이미 대상 프로그램에 보낸 메시지(SendMessageTimeout, 최대 몇 초)는 그 시간이 끝나야 돌아옴. 여러 칸 입력(`set_fields`)은 칸 사이에서 멈춤. AI(CLI)에게 가는 중단(`interrupt`)은 기존 그대로.
+
+**다음 할 일**
+- S4 진행 칸 강조.
+
+---
+
+## 2026-12-12 (23) — 자율 진행 S2: 사용자 입력 감지 + 실제 입력(SendInput) 대체 경로
+
+**한 일**
+- 일반 모드(`automation/generic.py`)에 사용자 방해 방지 추가: 사용자가 입력 중이면 새 창을 띄울 수 있는 동작(클릭·Enter·UIA 클릭)을 최대 3초 기다렸다가 미룸(`user_busy`), 호출 중 대상이 맨 앞을 가져가면 원래 창 복구(`foreground_restored`).
+- `real=true`(실제 키보드·마우스) 경로: 설정 `allow_real_input`(기본 꺼짐, 설정 화면에 스위치)일 때만. 사용자 휴지 확인, 클릭 위치가 가려졌으면 거부(`covered`), 끝나면 커서·맨 앞 창 복구, 글자마다 사용자 입력을 확인해 끼어들면 즉시 중단(`user_interrupted`). 워커 `set_allow_foreground`가 일반 모드에도 적용. AI 프롬프트에 안내 추가.
+- 시험 `tests/test_generic_real.py` 7개(WinForms 시험 창 2개, 내 시험 창만 사용).
+
+**결과·발견**
+- 시험 중 발견: `win_controls`가 WinForms 컨트롤(`WindowsForms10.EDIT.app…`)을 입력칸·버튼으로 알아보지 못했음 → 표준 종류로 매핑하도록 수정.
+- 시험 작성 중 주의: 시험에서 "대상이 스스로 앞으로 나옴"을 흉내 낼 때 `force_foreground`(Alt 키 SendInput)를 쓰면 사용자 입력 시각이 바뀌어 복구가 안 됨 → 키 입력 없는 `give_foreground`로 흉내.
+- 한계: 실제 카카오톡 같은 앱에서의 `real=true` 동작은 사람이 확인하지 않음(시험 창만). 사용자 입력 감지는 키보드·마우스 마지막 입력 시각(GetLastInputInfo) 기준이라, 게임 패드·터치 입력은 못 봄.
+
+**다음 할 일**
+- S3 중지 버튼 지연 개선.
+
+---
+
 ## 2026-12-12 (22) — 자율 진행 S1: 시나리오 시험 세트 + 토큰·비용 기록
 
 **한 일**

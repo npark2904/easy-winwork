@@ -175,6 +175,8 @@ class Toolbox:
             return _err("needs_foreground", str(e))
         except inputs.InputError as e:
             return _err("invalid_value", str(e))
+        except w.Stopped as e:
+            return _err("stopped", "사용자가 중지했습니다. 하던 동작을 멈췄습니다: %s" % e)
         except w.ForegroundLost as e:
             return _err("foreground_lost", str(e))
         except w.CaptureError as e:

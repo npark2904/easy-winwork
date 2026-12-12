@@ -29,6 +29,7 @@ class Worker:
     def __init__(self, app="mockapp", log_dir="default", hotkey=True):
         log = ActionLog() if log_dir == "default" else ActionLog(Path(log_dir) if log_dir else None)
         self.stop = StopSwitch()
+        w.set_stop_event(self.stop.event)  # 긴 대기가 중지 신호에 바로 반응하게
         self.tools = Toolbox(load_app("mockapp" if app == "generic" else app), log=log, approvals=Approvals(), stop=self.stop)
         self.picker = Picker(self.tools)
         self.generic = GenericToolbox(log=log, approvals=self.tools.approvals, stop=self.stop)
@@ -47,7 +48,7 @@ class Worker:
             return {"attached": bool(g.frame and w.IsWindow(g.frame)), "frame": g.frame, "pid": g.pid,
                     "title": w.caption(g.frame) if g.frame else "", "stopped": self.stop.stopped, "mode": "generic",
                     "hotkey": self.hotkey, "admin": bool(w.IsUserAnAdmin()), "bits": 64 if sys.maxsize > 2 ** 32 else 32,
-                    "python": platform.python_version(), "worker_pid": os.getpid()}
+                    "python": platform.python_version(), "worker_pid": os.getpid(), "allow_foreground": g.allow_real}
         s = self.tools.s
         return {"attached": bool(s.frame and w.IsWindow(s.frame)), "frame": s.frame, "pid": s.pid,
                 "title": w.caption(s.frame) if s.frame else "", "stopped": self.stop.stopped,
@@ -150,6 +151,7 @@ class Worker:
         GUI/콘솔만 부르는 특권 메서드(에이전트 도구 목록에는 없음). 기본은 금지.
         """
         self.tools.allow_foreground = bool(allow)
+        self.generic.allow_real = bool(allow)
         return {"allow_foreground": self.tools.allow_foreground}
 
     def m_stop(self, reason="요청"):

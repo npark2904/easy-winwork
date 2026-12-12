@@ -72,6 +72,8 @@ class AgentSession:
             client.close()
             raise
         self.clients.append(client)
+        if self.settings.allow_real_input:
+            client.request("set_allow_foreground", allow=True)
         title = res.get("title", title_hint)
         if generic:
             desc = "창 '%s' (일반 모드, 화면 지도 없음. 조작 방식: %s)" % (title, res.get("adapter", ""))
@@ -93,6 +95,11 @@ class AgentSession:
         """현재 대상과 설정으로 Runner를 만든다. (SDK는 backends 안에서만 import)"""
         from .backends.claude_cli import ClaudeCliRunner
 
+        for c in self.clients:  # 설정이 바뀌었을 수 있다
+            try:
+                c.request("set_allow_foreground", allow=bool(self.settings.allow_real_input))
+            except Exception:  # noqa: BLE001
+                pass
         execu = ToolExecutor(self.targets, self.io)
         execu.allow_screenshots = self.settings.allow_screenshots
         execu.preapprove_plan = self.settings.preapprove_plan
@@ -103,14 +110,14 @@ class AgentSession:
         """진행 중인 워커 동작을 멈춘다(비상정지와 같은 장치)."""
         for c in self.clients:
             try:
-                c.request("stop", reason=reason)
+                getattr(c, "control", c.request)("stop", reason=reason)
             except Exception:  # noqa: BLE001
                 pass
 
     def resume_workers(self) -> None:
         for c in self.clients:
             try:
-                c.request("resume")
+                getattr(c, "control", c.request)("resume")
             except Exception:  # noqa: BLE001
                 pass
 
