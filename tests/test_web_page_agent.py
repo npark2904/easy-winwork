@@ -25,6 +25,10 @@ def find_browser():
     return next((c for c in CANDIDATES if Path(c).is_file()), None)
 
 
+def all_browsers():
+    return [c for c in CANDIDATES if Path(c).is_file()]
+
+
 def test_js_files_have_valid_syntax():
     node = shutil.which("node")
     if not node:
@@ -35,7 +39,8 @@ def test_js_files_have_valid_syntax():
 
 
 @pytest.mark.skipif(find_browser() is None, reason="Chrome/Edge 없음")
-def test_page_agent_in_real_dom(tmp_path):
+@pytest.mark.parametrize("browser", all_browsers() or ["none"], ids=lambda b: Path(b).stem)
+def test_page_agent_in_real_dom(tmp_path, browser):
     page = (ROOT / "webext" / "testpage" / "index.html").read_text(encoding="utf-8")
     agent = (ROOT / "webext" / "page_agent.js").read_text(encoding="utf-8")
     test = (ROOT / "tests" / "web" / "selftest.js").read_text(encoding="utf-8")
@@ -44,12 +49,14 @@ def test_page_agent_in_real_dom(tmp_path):
     f.write_text(html, encoding="utf-8")
     prof = Path(tempfile.mkdtemp(prefix="eww-chrome-"))
     try:
-        r = subprocess.run([find_browser(), "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+        r = subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
                             "--user-data-dir=" + str(prof), "--virtual-time-budget=4000", "--dump-dom", f.as_uri()],
                            capture_output=True, timeout=90, stdin=subprocess.DEVNULL)
     finally:
         shutil.rmtree(prof, ignore_errors=True)
     dom = r.stdout.decode("utf-8", errors="replace")
+    if not dom.strip() and "msedge" in browser.lower():
+        pytest.skip("이 PC의 Edge는 헤드리스 실행이 바로 종료되어(출력 없음) 자동 시험 불가 — 같은 Chromium 엔진인 Chrome 시험으로 갈음")
     m = re.search(r'<pre id="eww-result">(.*?)</pre>', dom, re.S)
     assert m, "결과가 없다: " + dom[-600:] + r.stderr.decode("utf-8", errors="replace")[-600:]
     import html as H
