@@ -32,6 +32,19 @@ def known_apps(maps_dir: Path = MAPS_DIR) -> dict[str, dict]:
     return out
 
 
+WEB_WAIT = 3.0  # 브라우저 창을 대상으로 고를 때 확장이 연결되기를 기다리는 시간(초). 호스트는 0.5초마다 브리지를 찾는다
+
+
+def is_browser_window(hwnd: int) -> bool:
+    """창이 브라우저 프로그램(chrome·edge 등)의 것인가. 판정에 실패하면 아니다."""
+    try:
+        from ..automation.adapters import BROWSER_EXE, exe_name
+
+        return exe_name(int(hwnd)) in BROWSER_EXE
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def find_app_for_window(cls: str, title: str, maps_dir: Path = MAPS_DIR) -> str | None:
     """창(클래스·제목)에 맞는 화면 지도 앱 id. 없으면 None(일반 모드는 아직 없음)."""
     for app, info in known_apps(maps_dir).items():
@@ -64,12 +77,19 @@ class AgentSession:
         app이 None이면 화면 지도가 없는 프로그램으로 보고 **일반 모드**(doc/specs/adapters.md)로 연결한다.
         """
         generic = app is None
+        web_client = None
+        if generic and self.settings.use_web_extension and is_browser_window(hwnd):
+            web_client, web_res = self._try_web(hwnd, name, title_hint, elevated)
+            if web_res is not None:
+                return web_res
         if self.settings.allowed_apps and (generic or app not in self.settings.allowed_apps):
             raise WorkerError({"code": "app_not_allowed",
                                "message": "설정의 '허용 앱 목록'에 없는 프로그램입니다: %s" % (app or title_hint)})
-        client = launch_worker("admin" if elevated else "normal", "generic" if generic else app)
+        client = web_client or launch_worker("admin" if elevated else "normal", "generic" if generic else app)
         try:
             res = client.request("attach_generic", hwnd=hwnd) if generic else client.request("attach", hwnd=hwnd)
+            if web_client is not None:  # 확장이 없어 일반 모드로 돌아온 경우: 사용자에게 현재 방식을 알린다
+                res["adapter"] = "확장 미설치: 접근성 방식(정확도 보통). 설치 안내: doc/WEB_EXTENSION.md — " + str(res.get("adapter", ""))
         except Exception:
             client.close()
             raise
@@ -83,6 +103,23 @@ class AgentSession:
         else:
             self.targets.append(Target(name or app, client, "창 '%s' (화면 지도: %s)" % (title, app)))
         return res
+
+    def _try_web(self, hwnd: int, name: str | None, title_hint: str, elevated: bool):
+        """브라우저 창: 확장이 연결돼 있으면 web 모드로 대상에 넣는다. (워커 클라이언트, 결과 또는 None). 결과가 None이면
+        워커는 일반 모드 연결에 그대로 쓴다(확장 없음·연결 실패)."""
+        client = launch_worker("admin" if elevated else "normal", "generic")
+        try:
+            r = client.request("attach_web", wait=WEB_WAIT, allow_screenshots=bool(self.settings.allow_screenshots))
+        except Exception:  # noqa: BLE001 - 확장 쪽 문제는 일반 모드로 돌아간다
+            r = {"connected": False}
+        if not r.get("connected"):
+            return client, None
+        self.clients.append(client)
+        if self.settings.allow_real_input:
+            client.request("set_allow_foreground", allow=True)
+        desc = "브라우저 탭 (웹 모드: 확장으로 DOM을 읽고 조작, 화면 지도 없음. 브라우저: %s)" % ((r.get("extension") or {}).get("browser") or "?")
+        self.targets.append(Target(name or "브라우저", client, desc, generic=True, web=True))
+        return client, r
 
     def clear_targets(self) -> None:
         for c in self.clients:

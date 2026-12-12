@@ -598,7 +598,11 @@ class ChatController(QObject):
             return
         self._set("_target_title", res.get("title", ""), self.targetChanged)
         self._set("_status", "연결됨", self.statusChanged)
-        if res.get("generic"):
+        if res.get("web"):
+            self._add(kind="notice", level="info",
+                      text="브라우저 확장으로 연결했습니다(**웹 모드**, 페이지 요소를 직접 읽음 — 정확도 높음). "
+                           "처음 클릭·입력할 때와 제출·전송·삭제 같은 동작은 승인을 받습니다. 비밀번호 칸은 읽지 않습니다.")
+        elif res.get("generic"):
             self._add(kind="notice", level="info",
                       text="화면 지도가 없는 프로그램이라 **일반 모드**로 연결했습니다. 조작 방식: %s. "
                            "처음 클릭·입력할 때와 전송·삭제 같은 동작은 승인을 받습니다." % res.get("adapter", ""))

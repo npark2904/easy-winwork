@@ -24,6 +24,7 @@ def test_build_zip_has_expected_layout_and_no_dev_files(tmp_path):
     assert "EasyWinWork/src/easywinwork/__main__.py" in names
     assert "EasyWinWork/EasyWinWork_실행.bat" in names and "EasyWinWork/0_먼저_읽어보세요.txt" in names
     assert "EasyWinWork/파일목록_SHA256.txt" in names
+    assert "EasyWinWork/webext/manifest.json" in names and "EasyWinWork/webext/page_agent.js" in names and "EasyWinWork/웹확장_등록.bat" in names
     assert any(n.startswith("EasyWinWork/screenmaps/mockapp/") for n in names)
     bad = [n for n in names if "/learned/" in n or "/__pycache__/" in n or "_pytest" in n or n.startswith("EasyWinWork/tests/")
            or n.startswith("EasyWinWork/data/") or "claude_agent_sdk/_bundled" in n]

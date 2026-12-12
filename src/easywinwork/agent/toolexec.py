@@ -24,8 +24,9 @@ MAX_TEXT = 30_000  # 도구 결과 글자 상한(토큰 절약). 넘으면 잘�
 PREAPPROVAL_TTL = 600.0
 # 화면 데이터를 바꾸지 않는 도구. 이 밖의 도구가 불리면 계획 승인(final_action)은 무효가 된다.
 READ_ONLY = {"get_state", "read_field", "list_options", "read_grid", "read_dialog", "wait_for", "screenshot",
-             "switch_tab", "win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window"}
-SCREENSHOT_TOOLS = {"screenshot", "win_screenshot"}
+             "switch_tab", "win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window",
+             "web_state", "web_use_tab", "web_snapshot", "web_text", "web_screenshot", "web_wait"}
+SCREENSHOT_TOOLS = {"screenshot", "win_screenshot", "web_screenshot"}
 INTERACTIVE = {"ask_user", "propose_plan", "pick_target", "save_rule", "find_rules"}
 # 프로그램(대상)을 고르는 인자 이름. 워커 도구의 `target`(screenshot의 캡처 영역)과 겹치지 않게 다른 이름을 쓴다.
 PROGRAM = "program"
@@ -43,6 +44,7 @@ class Target:
     client: WorkerLike
     description: str = ""
     generic: bool = False  # 화면 지도 없는 일반 모드(win_* 도구)
+    web: bool = False  # 브라우저 확장으로 DOM을 다루는 웹 모드(web_* 도구). generic도 True로 둔다(칸 이름 도구 없음)
 
 
 def _strip_approval(schema: dict) -> dict:

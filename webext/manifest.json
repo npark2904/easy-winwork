@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "EasyWinWork 웹 어댑터",
+  "version": "0.1.0",
+  "description": "EasyWinWork 프로그램이 사용자의 승인 아래 이 브라우저 탭을 읽고 조작하게 해 줍니다. 비밀번호 칸은 읽지 않습니다.",
+  "minimum_chrome_version": "110",
+  "permissions": [
+    "nativeMessaging",
+    "scripting",
+    "tabs",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "EasyWinWork 웹 어댑터"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwd8fU/vw0s6Jk2GKbCXwonerNjEFXk2yFjVT6kySGhGil1PYEEgXTha8AXuQFyOZDTdK6SgBEnxSffpAvj/wd2TBqSf5sSmJBLo5wInqn4brC7XFhpSGMtfH/VebLvpPK3XYnKCx1oyMBxDNltBq+IVnB4zUBFbHznrVv4YR8o5RKXuA6hN3+ZFfyAmA5p4G501o40AyufkuX8Zj9Fipw/FwGkkXbgU/PpfehQybY7+h2fGHeuyDncC2NhMcVqrgkG4sycQH2G1ZPcGiKRo65I0A01e5IIaFc5w4Y31q5yvLFY4wJPQFAQIC2n5RRqgqvRk5YGML1wZttHNNfHh4zQIDAQAB"
+}

@@ -58,6 +58,17 @@ python\python.exe -m easywinwork gui %*
 if errorlevel 1 pause
 """
 
+WEB_BAT = r"""@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+set "PYTHONIOENCODING=utf-8"
+echo 브라우저 확장이 AI 프로그램과 대화하도록 호스트를 등록합니다(현재 사용자만, 관리자 권한 불필요).
+python\python.exe -m easywinwork.web.install --install
+echo.
+echo 이어서 브라우저에서 확장을 설치하세요: 웹확장_설치안내.md 참고 (확장 폴더: %~dp0webext)
+pause
+"""
+
 README = """EasyWinWork — 처음 읽어 보세요
 ==============================
 
@@ -80,13 +91,16 @@ README = """EasyWinWork — 처음 읽어 보세요
 5. 저장되는 것
    - data\\ 폴더: 대화 기록, 설정, 규칙 사전, 작업 로그. 지우면 처음 상태가 됩니다.
    - screenmaps\\<프로그램>\\learned\\ : 사용자가 알려 준 칸 이름.
-6. 32bit 프로그램을 조작해야 하면
+6. 브라우저(크롬·엣지) 화면을 정확히 읽고 싶으면
+   - 웹확장_등록.bat 를 실행하고 웹확장_설치안내.md 대로 확장을 설치하세요. 설치하지 않아도 브라우저는 일반 모드(정확도 보통)로 조작됩니다.
+7. 32bit 프로그램을 조작해야 하면
    - python32\\ 폴더(32bit 임베디드 Python)를 함께 받은 경우에만 가능합니다. 담당자에게 문의하세요.
 
 문제가 생기면 data\\logs\\ 폴더의 파일(화면 글자가 들어 있을 수 있으니 확인 후)을 담당자에게 보내 주세요.
 """
 
 SECURITY = ROOT / "doc" / "SECURITY_BRIEFING.md"
+WEB_DOC = ROOT / "doc" / "WEB_EXTENSION.md"
 
 
 def skip_site(rel: Path) -> bool:
@@ -142,9 +156,15 @@ def collect(no_cli: bool, x86: Path | None) -> list[tuple[Path | bytes, str]]:
         rel = p.relative_to(ROOT / "screenmaps")
         if p.is_file() and "learned" not in rel.parts and "__pycache__" not in rel.parts:
             items.append((p, f"{TOP}/screenmaps/{rel.as_posix()}"))
+    for p in sorted((ROOT / "webext").rglob("*")):  # 브라우저 확장(웹 어댑터)
+        if p.is_file() and "__pycache__" not in p.parts:
+            items.append((p, f"{TOP}/webext/{p.relative_to(ROOT / 'webext').as_posix()}"))
     # 4) 안내문·실행 파일
     items.append((crlf(LAUNCHER.encode("utf-8")), f"{TOP}/EasyWinWork_실행.bat"))
+    items.append((crlf(WEB_BAT.encode("utf-8")), f"{TOP}/웹확장_등록.bat"))
     items.append((crlf(README.encode("utf-8")), f"{TOP}/0_먼저_읽어보세요.txt"))
+    if WEB_DOC.is_file():
+        items.append((WEB_DOC, f"{TOP}/웹확장_설치안내.md"))
     if SECURITY.is_file():
         items.append((SECURITY, f"{TOP}/보안팀_자료.md"))
     # 5) 선택: 32bit 워커 Python

@@ -23,7 +23,7 @@ CHECK_IMPORTS = r"""
 import importlib, sys
 mods = ["easywinwork", "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtQml", "PySide6.QtQuick",
         "PySide6.QtQuickControls2", "win32api", "win32gui", "pywinauto", "comtypes", "yaml", "pydantic", "keyring",
-        "claude_agent_sdk", "openpyxl", "pypdf"]
+        "claude_agent_sdk", "openpyxl", "pypdf", "easywinwork.web.host", "easywinwork.web.install"]
 bad = []
 for m in mods:
     try:

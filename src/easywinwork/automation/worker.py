@@ -23,6 +23,7 @@ from .safety import ActionLog, Approvals, StopSwitch
 from .generic import GenericToolbox, TOOL_SPECS as GENERIC_SPECS
 from .screenmap import load_app
 from .tools import TOOL_SPECS, Toolbox
+from ..web.tools import TOOL_SPECS as WEB_SPECS
 
 
 class Worker:
@@ -33,7 +34,9 @@ class Worker:
         self.tools = Toolbox(load_app("mockapp" if app == "generic" else app), log=log, approvals=Approvals(), stop=self.stop)
         self.picker = Picker(self.tools)
         self.generic = GenericToolbox(log=log, approvals=self.tools.approvals, stop=self.stop)
-        self.mode = "mapped"  # attach_generic을 부르면 "generic"(화면 지도 없는 일반 모드)
+        self.mode = "mapped"  # attach_generic을 부르면 "generic"(화면 지도 없는 일반 모드), attach_web이면 "web"(브라우저 확장)
+        self.web_bridge = None
+        self.web = None
         self.lock = threading.Lock()
         self.hotkey = self.stop.start_hotkey() if hotkey else False
         self.running = True
@@ -43,6 +46,11 @@ class Worker:
         return {"pong": True}
 
     def m_status(self):
+        if self.mode == "web":
+            b = self.web_bridge
+            return {"attached": bool(b and b.connected), "mode": "web", "extension": b.info() if b else {}, "tab": self.web.tab,
+                    "stopped": self.stop.stopped, "hotkey": self.hotkey, "admin": bool(w.IsUserAnAdmin()),
+                    "bits": 64 if sys.maxsize > 2 ** 32 else 32, "python": platform.python_version(), "worker_pid": os.getpid()}
         if self.mode == "generic":
             g = self.generic
             return {"attached": bool(g.frame and w.IsWindow(g.frame)), "frame": g.frame, "pid": g.pid,
@@ -76,6 +84,30 @@ class Worker:
             self.mode = "generic"
             return res
 
+    def m_attach_web(self, wait=0.0, allow_screenshots=True):
+        """브라우저 확장으로 웹 탭을 조작하는 모드. 확장이 `wait`초 안에 연결되면 web 모드가 되고, 아니면 connected=false(모드 그대로).
+
+        브리지(파이프 서버)는 한 번 시작하면 계속 열어 둔다: 확장의 호스트가 나중에 붙을 수 있다.
+        """
+        from ..web.bridge import WebBridge
+        from ..web.tools import WebToolbox
+
+        with self.lock:
+            if self.web_bridge is None:
+                self.web_bridge = WebBridge()
+                self.web_bridge.start()
+                self.web = WebToolbox(self.web_bridge, log=self.tools.log, approvals=self.tools.approvals, stop=self.stop,
+                                      allow_screenshots=bool(allow_screenshots))
+            self.web.allow_screenshots = bool(allow_screenshots)
+        connected = self.web_bridge.wait_connected(float(wait))
+        if not connected:
+            return {"connected": False, "adapter": "브라우저 확장 미연결"}
+        with self.lock:
+            self.mode = "web"
+        info = self.web_bridge.info()
+        return {"connected": True, "extension": info, "title": "브라우저 (%s)" % (info.get("browser") or "?"),
+                "adapter": "브라우저 확장(DOM, 정확도 높음)", "generic": True, "web": True}
+
     def m_detect_adapter(self, hwnd):
         """창 하나의 조작 방식 판정(읽기 전용). GUI가 연결 전에 정확도를 보여 줄 때 쓴다."""
         from .adapters import detect_adapter
@@ -84,6 +116,8 @@ class Worker:
 
     def m_call_tool(self, name, args=None):
         with self.lock:
+            if self.mode == "web":
+                return self.web.call(name, args or {})
             if self.mode == "generic":
                 return self.generic.call(name, args or {})
             return self.tools.call(name, args or {})
@@ -182,12 +216,12 @@ class Worker:
             self.lock.release()
 
     def m_list_tools(self):
-        specs = GENERIC_SPECS if self.mode == "generic" else TOOL_SPECS
+        specs = WEB_SPECS if self.mode == "web" else GENERIC_SPECS if self.mode == "generic" else TOOL_SPECS
         return [{"name": n, "description": d, "input_schema": s} for n, d, s in specs]
 
     def m_issue_approval(self, action, screen=None):
         """사용자 승인 후 GUI/콘솔이 부르는 특권 메서드. 에이전트 도구 목록에는 없다."""
-        if self.mode == "generic":
+        if self.mode in ("generic", "web"):
             screen = ""
         if screen is None:
             try:
@@ -221,6 +255,8 @@ class Worker:
 
     def m_shutdown(self):
         self.running = False
+        if self.web_bridge is not None:
+            self.web_bridge.close()
         return {"bye": True}
 
     # ------------------------------------------------------------ 처리
@@ -289,6 +325,8 @@ def serve(pipe: str, authkey_file: str, app: str = "mockapp", log_dir="default",
                 break
     finally:
         worker.stop.close()
+        if worker.web_bridge is not None:
+            worker.web_bridge.close()
         listener.close()
     return 0
 
