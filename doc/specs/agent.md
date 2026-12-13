@@ -1,7 +1,6 @@
 # 에이전트 코어 구조 (P3) — AI 회사·방식을 바꿀 수 있게
 
-> **결정 변경(2026-12-11, 사용자): 지금은 Claude CLI(Claude Agent SDK) 방식으로 구현한다.** API 키를 아직 받을 수 없어서이다. 인증은 Claude Code 로그인(구독)을 쓰고, 지금은 Max이며 나중에 Pro를 고려한다. 개인용이라 구독 사용 정책은 문제 삼지 않기로 했다.
-> 나중에 **Claude API**나 **Gemini API**로 바꿀 수 있도록 구조는 나눠 둔다(처음 결정은 "Claude API 먼저"였음 → WORKLOG 11·13).
+> **AI 방식은 3가지이고 설정에서 고른다**(`settings.provider`, `agent/providers.py`): `claude_cli`(기본: Claude CLI/Agent SDK, 구독 로그인), `claude_api`, `gemini_api`(API 키, 우리 `AgentLoop`). 처음에는 API 키를 받을 수 없어 CLI로 시작했고(사용자 결정 2026-12-11, 개인용이라 구독 사용 정책은 문제 삼지 않음), API 방식 2개는 2026-12-13에 더했다.
 > 이 문서는 "어디까지가 AI 회사·방식에 따라 달라지는 부분이고, 어디부터가 우리 코드인가"의 경계를 정한다.
 
 ## 1. 한눈에 보기
@@ -11,10 +10,10 @@ GUI / 콘솔 채팅 (agent/chat.py, dev\AI_채팅.bat)
    │  UserIO: 이벤트 표시(글, 도구 시작·끝, 경고, 토큰), 질문 카드, 승인 카드
    ▼
 Runner (대화 진행자) ── 바꿀 수 있는 단위 ①
-   │   지금: ClaudeCliRunner (agent/backends/claude_cli.py) — 루프는 CLI가 돌리고, 도구는 같은 프로세스 MCP로 제공
-   │   나중: AgentLoop(우리 도구 루프) + ModelBackend
+   │   claude_cli: ClaudeCliRunner (backends/claude_cli.py) — 루프는 CLI가 돌리고, 도구는 같은 프로세스 MCP로 제공
+   │   claude_api / gemini_api: AgentLoop (agent/loop.py) — 우리 도구 루프
    ▼
-(ModelBackend ── 바꿀 수 있는 단위 ②: 모델 호출 1회. Claude API / Gemini API. AgentLoop를 만들 때 추가)
+(ModelBackend ── 바꿀 수 있는 단위 ②: 모델 호출 1회. backends/claude_api.py, backends/gemini.py)
    ▼
 ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 공통
    │   워커 도구 + 대화형 도구(ask_user, propose_plan)
@@ -23,17 +22,17 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 워커(IPC, 프로그램마다 하나) → 대상 프로그램
 ```
 
-- **Claude API로 바꾸기** = `AgentLoop` + `backends/claude.py`(ModelBackend)를 만든다. 이렇게 하면 토큰 상한, 캐싱, 이미지 정리를 우리가 직접 조절한다. `ToolExecutor`와 안전장치는 그대로 쓴다.
-- **Gemini로 바꾸기** = 위의 `AgentLoop`에 `backends/gemini.py`만 더한다.
+- **새 회사·방식 더하기** = `ModelBackend` 구현(`backends/`) + `providers.PROVIDERS`에 한 줄 + (키 방식이면) `common/secrets.KEYS`에 한 줄. `ToolExecutor`와 안전장치는 그대로 쓴다.
+- API 방식에서는 토큰 상한·캐싱·이미지 정리를 우리가 조절한다(`AgentLoop`).
 
 ## 2. 지켜야 할 규칙
 
-1. **AI 회사의 SDK는 `agent/backends/` 안에서만 import한다.** 지금 `claude_agent_sdk`는 `backends/claude_cli.py`에만 있다. 다른 코드는 `agent/types.py`의 공통 형식만 쓴다.
+1. **AI 회사의 SDK·주소는 `agent/backends/` 안에서만 쓴다.** `claude_agent_sdk`는 `backends/claude_cli.py`에만 있고, API 방식은 표준 라이브러리 HTTP(`backends/http.py`)라 설치할 패키지가 없다. 다른 코드는 `agent/types.py`의 공통 형식만 쓴다.
 2. **안전장치는 루프가 아니라 도구 실행층과 워커에 둔다.** 위험 동작 승인(실행층이 묻고 워커가 토큰 검사), 입력 후 다시 읽어 검증(워커), 비상정지(워커), 동작 로그(워커)가 여기에 해당한다. CLI 방식처럼 루프가 우리 손 밖에 있어도 그대로 동작한다.
 3. **승인 토큰은 AI에게 보이지 않는다.** 워커가 `needs_approval`을 돌려주면 실행층이 사용자에게 묻고, 승인되면 워커 특권 메서드 `issue_approval`로 1회용 토큰을 받아 다시 실행한다. AI에게 주는 도구 정의에서는 `approval` 인자를 빼고, AI가 토큰을 지어내 넘겨도 버린다. 도구 콘솔과 같은 방식이다.
 4. **도구 정의는 한 곳**(워커의 `list_tools` = `automation/tools.py`의 `TOOL_SPECS`, 대화형 도구는 `toolexec.INTERACTIVE_SPECS`)에 두고, 각 방식에 맞는 형식으로는 백엔드가 바꾼다. 지금은 MCP 도구 형식으로 바꾼다.
    - 스키마는 여러 회사가 공통으로 지원하는 기본 기능만 쓴다(`$ref`, `oneOf`, 재귀 구조는 쓰지 않음).
-   - `{"type": ["integer", "string"]}`(여러 타입)과 `"value": {}`(아무 값)는 MCP(CLI)에서는 그대로 쓴다. Claude API `strict: true`와 Gemini에서 지원되는지는 그 백엔드를 만들 때 확인한다.
+   - `{"type": ["integer", "string"]}`(여러 타입)과 `"value": {}`(아무 값)는 MCP(CLI)·Claude API에서는 그대로 쓴다. Gemini는 `gemini.convert_schema`가 글자 칸으로 바꾼다(enum은 글자 값만, 빈 객체는 글자, 인자 없는 도구는 `parameters` 생략).
 5. **회사마다 다른 최적화는 백엔드 안에만 둔다**(캐싱 위치, effort, 오래된 도구 결과·이미지 정리, 토큰 상한). CLI 방식에서는 이것을 CLI가 정한다.
 6. **설정**: 모델 기본 `claude-haiku-5-5`, effort 기본 `high`(명시 필수). 콘솔 채팅의 `--model`, `--effort`로 바꿀 수 있다. GUI(P4)에서는 설정 화면.
 
@@ -44,7 +43,7 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 - 대상이 둘 이상이면 모든 도구(ask_user 제외)에 **`program` 인자**(대상 이름 목록 enum)가 붙는다. 생략하면 첫 번째 대상이다. 대상이 하나면 인자를 붙이지 않는다(토큰 절약).
   - 인자 이름을 `target`으로 하지 않은 이유: 워커의 `screenshot` 도구가 이미 `target`(캡처 영역)을 쓴다(시험에서 발견).
 - 콘솔 채팅: `--target 이름:화면지도:창제목일부`를 여러 번 주면 여러 프로그램을 연결한다.
-- **남은 일**: 화면 지도가 없는 프로그램은 지금 워커가 다루지 못한다(워커가 화면 지도를 전제로 함). 컨트롤 이름·UIA 이름으로 다루는 **일반 모드**가 필요하다. 시험할 프로그램이 정해지면 범위를 정한다.
+- 화면 지도가 없는 프로그램은 **일반 모드**(컨트롤 이름·UI Automation, `win_*` 도구)로 다룬다([tools.md](tools.md), [adapters.md](adapters.md)).
 - 안전 규칙(위험 동작 승인, 입력 후 검증, 작업 화면 고정)은 대상마다 똑같이 적용한다.
 
 ## 3. 공통 형식 (`agent/types.py`)
@@ -94,22 +93,27 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 - 구독 사용량 한도에 가까워지면 CLI가 알려 주는 `RateLimitEvent`를 경고로 보여 준다(Pro 요금제 고려).
 - 패키지 `claude-agent-sdk`에 CLI 실행 파일(`claude.exe`)이 들어 있다. 따로 설치할 필요는 없지만 **약 295MB**라서 사내 PC 배포 zip(P6)이 커진다.
 
-## 6. 나중에 바꿀 때 해야 할 일 (지금은 하지 않음)
+## 6. API 방식 (구현됨, 2026-12-13)
 
-### Claude API
-- `AgentLoop`(도구 루프) + `backends/claude.py`. 작성 전에 `claude-api` 스킬과 공식 문서를 확인한다.
-- 토큰 절약 규칙(PLAN 3장: 요청 1회 입력 10만 토큰 이하, 이미지 정리, 캐싱 순서)을 여기서 구현한다.
-- 키: `dev\API키_저장.bat`(keyring).
+### 공통 `AgentLoop` (`agent/loop.py`)
+- 공통 기록 형식 `Message`(user/assistant/tool), `ToolCall`, `StepResult`; 회사 전용 원본(생각 블록·서명)은 `Message.state`에 두었다가 그대로 돌려보낸다.
+- 한 요청 = 모델 호출 → 도구 실행(`ToolExecutor.run`, 별도 스레드) → 결과를 기록에 더해 다시 호출, 도구 호출이 없을 때까지(상한 60회). 이벤트(`text`·`tool_start/end`·`usage`·`done`)는 CLI 방식과 같아 GUI가 그대로 쓴다.
+- 입력 상한: 추정 9만 토큰(`trim_history`) — 오래된 도구 결과(최근 2묶음 제외)와 그림 → 오래된 요청 순으로 줄인다. 도구 호출과 결과의 짝은 깨지 않는다.
+- 중지: 모델 호출 중에도 즉시 반영(호출 결과는 버림), 도구 묶음 중간에 중지해도 남은 호출에 '중지' 오류 결과를 채워 짝을 맞춘다.
+- 키가 없거나 HTTP 오류면 읽기 쉬운 메시지의 예외(`ApiError`, 키 값 없음). 429·5xx·연결 오류는 2번 다시 시도. 예외가 나면 컨트롤러가 연결을 버리고 다음 요청에서 다시 연결한다.
 
-### Gemini API
-- `backends/gemini.py`: 메시지·도구 호출 형식 변환, 도구 스키마 변환(지원 범위 확인), 캐싱 방식, 추론 설정, 안전 차단을 오류로 바꾸기, 단가와 토큰 상한.
-- 사내에서 Google로 화면 데이터를 보내는 것에 대한 보안 승인(PLAN 위험 R5).
+### Claude API (`backends/claude_api.py`)
+- `POST /v1/messages`, `x-api-key`. `thinking`·`temperature`는 보내지 않고(Haiku 5.5는 기본 적응형, 임의 값은 400) `output_config.effort`와 최상위 `cache_control`(자동 캐시)을 보낸다. 도구 선택은 auto만. `refusal`·`max_tokens`는 사용자에게 알린다. Haiku 5.5는 서버 측 자동 대체가 없다.
+
+### Gemini API (`backends/gemini.py`)
+- `POST /v1beta/models/<모델>:generateContent`, `x-goog-api-key`, `systemInstruction`·`functionDeclarations`·`toolConfig.AUTO`. 모델의 `parts`를 서명(`thoughtSignature`)까지 그대로 보관해 다음 호출에 돌려보낸다(어기면 400). 호출 번호(`id`)가 있으면 결과에 되돌려 준다. 도구 결과의 그림은 `functionResponse` 뒤 `inlineData` 파트로 붙인다.
+- 기본 모델 `gemini-3-flash-preview`(설정에서 바꿈, 모델 이름은 Google이 바꿀 수 있다). 비용은 공개 요금표 기준 추정, 모르는 모델은 '추정 불가'.
+- **실제 호출은 아직 못 해 봤다**(가짜 서버 시험만). 사내에서 Google로 화면 데이터를 보내는 것은 보안 승인이 따로 필요하다(PLAN R5). 무료 등급은 입력이 제품 개선에 쓰일 수 있다.
 
 ## 7. 구현 상태 (2026-12-11)
 
 - [x] `agent/types.py`, `agent/toolexec.py`, `agent/prompt.py`, `agent/backends/claude_cli.py`, `agent/chat.py`
 - [x] `tests/test_agent.py`: 가짜 워커·가짜 사용자로 승인·거절·계획 승인·계획 후 입력 시 재승인·캡처 이미지·여러 대상·CLI 설정 잠금
 - [x] 실제 CLI + MockApp 확인(콘솔, Haiku 5.5): 화면·칸 값 조회 / 입력 후 필수값 누락을 스스로 지적하고 멈춤 / "바로 등록" 요청 시 계획 승인 카드 → 거절하면 등록하지 않음 / 대화 기록 파일이 남지 않음. 첫 요청 입력 약 1.2만 토큰, 이후 대부분 캐시 읽기, 응답 3~7초
-- [ ] 시나리오 테스트 5~10개(실제 CLI + MockApp, 기록표)
-- [ ] 화면 지도 없는 프로그램용 일반 모드
 - [x] (2026-12-12) 스트리밍(`stream=True`, `text_delta`/`text_end`)·이미지 첨부 입력·`pick_target`·화면 캡처 전송 설정(`allow_screenshots`)·계획 승인 허용 설정(`preapprove_plan`). 실제 CLI로 이미지·스트리밍 확인. GUI 쪽은 [chat-ui.md](chat-ui.md).
+- [x] (2026-12-13) AI 방식 선택(`providers.py`), `AgentLoop`, `backends/claude_api.py`·`gemini.py`·`http.py`, 설정 화면의 방식·키, `tests/test_loop.py`(가짜 HTTP 서버: 도구 왕복·승인·서명·중지·줄이기·오류), 화면 시나리오 `provider`

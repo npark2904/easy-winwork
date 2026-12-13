@@ -6,6 +6,7 @@ Qt 화면은 offscreen(창을 띄우지 않음)으로 렌더링한다. overlay�
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -1038,6 +1039,52 @@ def s_convenience(tmp):
     assert dlg.property("prefillNote") == ""  # 열릴 때 메모칸에 넣고 비운다
     note = dlg.findChild(QObject, "ruleNote")
     assert note is not None and note.property("text").startswith("KS K 0850은 의류 시험이다") and len(note.property("text")) <= 300
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_provider(tmp):
+    """AI 방식 선택: 방식을 바꾸면 모델이 맞게 바뀌고, API 키 방식이면 키 칸이 나오며, 키는 저장소에만 들어가고 화면에는 '저장됨'만 보인다."""
+    from easywinwork.common import secrets as SEC
+
+    store: dict[str, str] = {}
+    SEC.get_key = lambda c: store.get(c)  # 진짜 자격 증명 관리자·환경변수를 건드리지 않는다
+    SEC.set_key = lambda c, k: store.__setitem__(c, k.strip())
+    SEC.delete_key = lambda c: store.pop(c, None)
+    gui, ctl = make_gui(tmp)
+    assert [p["id"] for p in ctl.providerList] == ["claude_cli", "claude_api", "gemini_api"]
+    dlg = _open_dialog(gui, "settingsDlg")
+    from PySide6.QtCore import QObject
+
+    def key_visible():
+        f = dlg.findChild(QObject, "apiKeyField")
+        return bool(f is not None and f.property("visible"))
+
+    assert ctl.settings.provider == "claude_cli" and not key_visible()
+    ctl.setProvider("gemini_api")
+    pump(lambda: not ctl.authOk and "API 키가 없습니다" in ctl.authText, 5, "키 없음 표시")
+    assert ctl.settings.model.startswith("gemini") and key_visible()
+    assert ctl.settingsMap["provider"] == "gemini_api"
+    secret = "AIza-TEST-SECRET-9876"
+    ctl.saveApiKey(secret)
+    pump(lambda: ctl.authOk, 5, "키 저장됨")
+    assert ctl.authText == "API 키 저장됨" and store["gemini"] == secret
+    shot(gui, "provider_gemini")
+    blob = json.dumps(ctl.chat.items, default=str) + ctl.authText + json.dumps(ctl.settingsMap, default=str)
+    assert secret not in blob
+    ctl.setProvider("claude_api")  # 다른 회사 모델은 새 방식의 기본 모델로
+    assert ctl.settings.model == "claude-haiku-5-5"
+    pump(lambda: not ctl.authOk, 5, "다른 회사 키는 따로")
+    ctl.setProvider("gemini_api")
+    pump(lambda: ctl.authOk, 5, "gemini 키 유지")
+    ctl.deleteApiKey()
+    pump(lambda: not ctl.authOk, 5, "키 삭제")
+    assert "gemini" not in store
+    ctl.setProvider("nope")  # 모르는 방식은 무시
+    assert ctl.settings.provider == "gemini_api"
+    ctl.setProvider("claude_cli")
+    assert not key_visible()
+    shot(gui, "provider")
     check_qml(gui)
     ctl.shutdown()
 

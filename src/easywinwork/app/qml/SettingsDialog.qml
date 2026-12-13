@@ -11,6 +11,8 @@ Dialog {
     standardButtons: Dialog.NoButton
     onAboutToShow: { controller.refreshAuth(); controller.refreshUsage() }
     readonly property var s: controller.settingsMap
+    readonly property string provId: s.provider  // 글자라서 방식이 바뀔 때만 알림이 간다(모델 목록이 설정 변경마다 다시 만들어지지 않게)
+    readonly property var cur: { var l = controller.providerList; for (var i = 0; i < l.length; i++) if (l[i].id === provId) return l[i]; return l[0] }
     background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     header: Text { text: "설정"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
 
@@ -23,25 +25,49 @@ Dialog {
         spacing: 12
         RowLayout {
             Layout.fillWidth: true; spacing: 10
-            Text { text: "AI 연결"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
+            Text { text: "AI 방식"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
+            AppComboBox {
+                id: provBox; objectName: "providerBox"; Layout.fillWidth: true
+                model: controller.providerList.map(function (p) { return p.label })
+                currentIndex: { var l = controller.providerList; for (var i = 0; i < l.length; i++) if (l[i].id === dlg.s.provider) return i; return 0 }
+                onActivated: controller.setProvider(controller.providerList[currentIndex].id)
+                font.family: Theme.fontFamily
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true; spacing: 10
+            Text { text: "연결 상태"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
             Text { text: controller.authText; Layout.fillWidth: true; font.family: Theme.fontFamily
                    color: controller.authOk ? Theme.ok : Theme.warn }
-            AppButton { text: controller.authOk ? "다시 로그인" : "로그인"; primary: !controller.authOk; onClicked: controller.login() }
+            AppButton { visible: dlg.cur.kind === "cli"; text: controller.authOk ? "다시 로그인" : "로그인"; primary: !controller.authOk; onClicked: controller.login() }
         }
-        Text { text: "Claude 구독 계정으로 로그인합니다(브라우저가 열립니다). API 키 방식은 나중에 필요할 때 설정합니다."
+        RowLayout {
+            visible: dlg.cur.kind === "api"; Layout.fillWidth: true; spacing: 8
+            AppTextField { id: keyField; objectName: "apiKeyField"; Layout.fillWidth: true; echoMode: TextInput.Password
+                           placeholderText: controller.authOk ? "새 API 키로 바꾸려면 붙여넣기" : "API 키 붙여넣기"; font.family: Theme.fontFamily
+                           onAccepted: saveKey.clicked() }
+            AppButton { id: saveKey; objectName: "apiKeySave"; text: "저장"; primary: true; enabled: keyField.text.length > 0
+                        onClicked: { controller.saveApiKey(keyField.text); keyField.text = "" } }
+            AppButton { text: "지우기"; visible: controller.authOk; onClicked: controller.deleteApiKey() }
+        }
+        Text { text: dlg.cur.note + (dlg.cur.kind === "api" && dlg.cur.key_help ? "  키 발급: " + dlg.cur.key_help : "")
                wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
         GridLayout {
             columns: 2; columnSpacing: 12; rowSpacing: 8; Layout.fillWidth: true
             Text { text: "모델"; color: Theme.text; font.family: Theme.fontFamily }
             AppComboBox {
+                id: modelBox; objectName: "modelBox"
                 Layout.fillWidth: true; editable: true
-                model: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
-                onEditTextChanged: controller.setSetting("model", editText)
+                model: dlg.cur.models
+                onEditTextChanged: if (activeFocus) controller.setSetting("model", editText)  // 직접 쓸 때만(목록·방식이 바뀌어 글이 바뀔 때는 저장하지 않음)
+                onActivated: controller.setSetting("model", currentText)
                 Component.onCompleted: editText = dlg.s.model
                 font.family: Theme.fontFamily
+                Connections { target: controller; function onProviderChanged() { if (modelBox.editText !== dlg.s.model) modelBox.editText = dlg.s.model } }
             }
-            Text { text: "생각 깊이(effort)"; color: Theme.text; font.family: Theme.fontFamily }
+            Text { visible: dlg.cur.uses_effort; text: "생각 깊이(effort)"; color: Theme.text; font.family: Theme.fontFamily }
             AppComboBox {
+                visible: dlg.cur.uses_effort
                 Layout.fillWidth: true
                 model: ["low", "medium", "high", "xhigh", "max"]
                 currentIndex: Math.max(0, model.indexOf(dlg.s.effort))

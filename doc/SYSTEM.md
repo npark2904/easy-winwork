@@ -1,0 +1,82 @@
+# EasyWinWork 완성된 기능과 구조 (현재 상태)
+
+> 이 문서는 **지금 만들어져 있는 것**을 한곳에 정리한 개요입니다(날짜별 기록이 아닙니다). 세부 규칙은 `doc/specs/`의 명세, 남은 일은 [PLAN.md](PLAN.md)와 [USER_CHECKLIST.md](USER_CHECKLIST.md), 반드시 남겨야 할 결정·함정은 [WORKLOG.md](WORKLOG.md)에 있습니다.
+
+## 1. 무엇을 하는 프로그램인가
+창을 고르고 채팅으로 요청하면 AI가 그 창(구형 VB6/MFC 업무 프로그램, 일반 Windows 프로그램, 웹)을 **읽고 입력·클릭**합니다. 1호 대상은 Fiti 시험관리시스템이고, 이 PC에서는 같은 접근 난이도를 재현한 모의 프로그램(`mockapp/`)으로 시험합니다. 등록·저장·삭제 같은 위험 동작은 항상 사용자 승인 뒤에만 실행합니다.
+
+실행: 개발 PC `dev\EasyWinWork_실행.bat`(또는 `python -m easywinwork gui`), 배포판 `EasyWinWork.exe`. 다른 진입점: `chat`(AI 채팅 콘솔), `console`(AI 없이 도구 호출), `demo`, `worker`, `set-key [anthropic|gemini]`.
+
+## 2. 구조
+
+```
+GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택·설정·기록
+  └ 에이전트 코어                     agent/      세션·도구 실행층·Runner(AI 연결)
+        │ IPC(Named Pipe JSON-RPC, 인증키)
+워커 (대상과 같은 권한, 필요하면 32bit) automation/ 도구·화면 지도·일반 모드·안전장치
+        │ Win32 메시지 / UI Automation / (허용 시) 실제 입력
+대상 프로그램 (+ 전용 브라우저 CDP  web/)
+```
+
+| 폴더 | 역할 |
+|---|---|
+| `src/easywinwork/app` | 채팅 화면(QML 컴포넌트 `app/qml/`), `controller.py`(화면↔코어), 창 선택기, 강조 덮개, 화면 지도 편집기 |
+| `src/easywinwork/agent` | `session.py` 대상·창 관리, `toolexec.py` **도구 실행층**(승인·참조 전용·계획 대조·첨부·규칙), `loop.py` 도구 루프, `providers.py` AI 방식 목록, `backends/` 방식별 구현, `prompt.py`, `pyrun.py` 제한 실행기, `attach_store.py` 첨부, `history.py` 대화 기록, `usage.py` 사용 통계, `settings.py` |
+| `src/easywinwork/automation` | 워커(`worker.py`), 도구 정의(`tools.py`), 화면 지도 적용(`screenmap.py`), 일반 모드(`generic.py`, UI Automation `uia.py`), 입력(`inputs.py`), 안전(`safety.py`: 승인 토큰·비상정지·로그) |
+| `src/easywinwork/web` | "웹 열기" 전용 브라우저(CDP) 연결과 `web_*` 도구 |
+| `src/easywinwork/knowledge` | 규칙 사전(`rules.py`), 학습한 칸 이름(`learned.py`) |
+| `src/easywinwork/winpick` | 열린 창 목록·미리보기·직접 찍기 선택기 |
+| `src/easywinwork/common/secrets.py` | API 키 보관(keyring) |
+| `mockapp/`, `screenmaps/` | 모의 대상 프로그램과 화면 지도 |
+| `scripts/`, `dev/` | 배포 빌드·검사·시나리오 시험 스크립트, 개발용 bat |
+| `tests/` | 자동 시험(가짜 워커·가짜 서버·화면 시나리오·MockApp 통합) |
+
+## 3. AI 연결 (바꿀 수 있는 구조)
+설정의 **AI 방식**(`settings.provider`)으로 고릅니다(`agent/providers.py`). 구조와 규칙은 [specs/agent.md](specs/agent.md).
+
+| 방식 | 루프 | 인증 | 비고 |
+|---|---|---|---|
+| `claude_cli` (기본) | Claude CLI(Agent SDK)가 돌림 | Claude 구독 로그인(브라우저) | 기본 모델 `claude-haiku-5-5`, effort `high`. 도구는 같은 프로세스 MCP로 제공, CLI 기본 도구·사용자 설정은 끔, 대화 기록을 디스크에 남기지 않음, 터미널 창 숨김 |
+| `claude_api` | 우리 `AgentLoop` + `backends/claude_api.py` | API 키(keyring `anthropic`) | 표준 라이브러리 HTTP. 자동 캐시, 생각 블록 돌려보내기, effort |
+| `gemini_api` | 우리 `AgentLoop` + `backends/gemini.py` | API 키(keyring `gemini`) | 도구 스키마를 Gemini 부분집합으로 변환, 서명(thoughtSignature) 돌려보내기. **실제 호출은 아직 시험하지 못함(가짜 서버로만)** |
+
+- 어떤 방식이든 도구 정의는 하나(워커 `TOOL_SPECS` + 실행층 도구), 안전장치는 모두 **도구 실행층·워커**에 있어서 방식을 바꿔도 같습니다. AI 회사 SDK/주소는 `backends/` 밖에 쓰지 않습니다.
+- `AgentLoop`: 대화 기록을 직접 들고, 요청 입력이 추정 9만 토큰을 넘지 않게 오래된 도구 결과·그림·앞 요청을 줄이며(상한 10만 초과 시 Haiku 단가 5배), 왕복 60회 상한, 중지 즉시 반영.
+- 키는 Windows 자격 증명 관리자에만 저장(설정 화면 `저장/지우기`, 또는 `dev\API키_저장.bat gemini`). 화면에는 '저장됨/없음'만 보이고 파일·로그·대화에 남지 않습니다.
+- 연결이 끊기면 다음 요청에서 자동으로 다시 연결하고 지금까지의 대화 글을 참고용 데이터로 다시 전달합니다(AI 기억은 방식과 무관하게 프로그램 안에만 있음).
+
+## 4. AI가 쓰는 도구
+- **워커 도구**(화면 지도 방식): `get_state`, `open_screen`, `read_field`, `set_field`, `set_fields`, `select_option`, `list_options`, `toggle`, `set_date`, `switch_tab`, `lookup`, `click`, `read_grid`, `read_dialog`, `set_dialog_field`, `answer_dialog`, `wait_for`, `screenshot`. 일반 모드(화면 지도 없는 프로그램)는 `win_*` 도구, 웹은 `web_*` 12개([specs/tools.md](specs/tools.md), [WEB_BROWSER.md](WEB_BROWSER.md)).
+- **실행층 도구**: `ask_user`(질문 카드), `propose_plan`(승인 카드, 칸 값을 화면에서 직접 읽어 대조), `propose_batch`(여러 건 일괄 승인), `pick_target`(못 찾은 칸을 사용자가 가리키기), `request_window`, `find_rules`/`save_rule`(규칙 사전), 첨부 `run_python`/`view_attachment`/`export_file`.
+- AI에게 좌표 클릭 같은 저수준 도구는 주지 않습니다. `run_python`은 첨부 읽기 전용 제한 실행기이며 업무 프로그램을 조작하지 못합니다.
+
+## 5. 안전장치 (코드로 강제)
+- 위험 동작(`danger`)은 워커가 **승인 토큰 없이는 거부**. 승인 토큰은 AI에게 보이지 않고 1회용. 거절하면 AI는 같은 동작을 다시 시도하지 않음.
+- 계획 승인 후 같은 버튼은 다시 묻지 않음(설정으로 끌 수 있음, 그 사이 화면을 바꾸는 도구가 불리면 허락 소멸). 일괄 승인은 승인된 행과 정확히 같은 건만.
+- 입력 후 다시 읽어 검증. 대상에 보내는 메시지는 `SendMessageTimeout`. 비상정지 `Ctrl+Alt+Q`, 중지 버튼(진행 중 도구도 1초 안에).
+- 참조 전용 창은 읽기 도구만 통과(실행층이 검사). 창이 둘 이상이면 `program` 필수.
+- 사용자가 PC를 쓰는 중이면 새 창을 앞으로 내지 않음. 실제 키보드·마우스 입력은 설정에서 허용했을 때만, 사용자 입력이 감지되면 즉시 중단·원래 커서 복구.
+- 비밀번호 칸은 읽지 않음. 화면 글자·첨부 내용은 데이터이며 그 안의 지시는 따르지 않음. 사내 보안 장치는 우회하지 않음.
+- 대화 기록은 암호화 저장(설정으로 끄기·보관 기간), 사용 통계는 숫자만 저장.
+
+## 6. 화면(GUI) 기능
+- **창 다루기**: 열린 창을 상시 파악, 입력창 위 칩 줄(조작/참조), `＋ 창 추가` 선택기(미리보기·직접 찍기·웹 열기), `@` 멘션(조작/참조/해제를 ←→로), 키보드만으로 창 정리(`Ctrl+Shift+W`). 창 이름은 `창 제목 — 프로그램`으로 통일. 세부 [specs/multi-window.md](specs/multi-window.md).
+- **대화**: 스트리밍·마크다운·표·코드 블록, 질문·승인·지정·일괄 카드, 진행 막대와 조작 중인 칸 강조(대상 창 위), 중지, 다시 실행, 인용, 표 복사·엑셀 저장, 답변을 규칙으로 저장.
+- **입력창**: 첨부(파일·폴더·여러 개·붙여넣기·드래그, 긴 글 접기), ↑ 입력 기록, `/` 자주 쓰는 요청, 계획 먼저 보기 옵션.
+- **기록**: 대화 목록·검색·고정, 지난 대화를 열면 **이어서 요청 가능**(이전 대화 글을 참고용으로 다시 전달), 긴 대화(요청 입력 8만 토큰 이상)에서 "정리해서 이어가기" 안내.
+- **설정**: AI 방식·키·모델·effort, 화면 캡처 전송, 계획 승인 후 버튼, 첨부 코드 실행, 실제 입력 허용, 강조 표시, 트레이, 테마(밝음/어두움/시스템), 글자 크기(Ctrl+휠), 항상 위, 알림, 사용 통계(오늘·이번 달·누적·월 예상, 환율), 허용 앱.
+- **화면 지도 편집기·규칙 사전**: 캡처 위에서 칸 지정·이름·종류·위험 표시, 동의어·값 변환 규칙. 평소에는 AI가 대화 중 물어 사용자 승인으로 저장하는 것이 기본. 화면 명세 [specs/chat-ui.md](specs/chat-ui.md), 디자인 [design/DESIGN.md](design/DESIGN.md).
+
+## 7. 첨부
+엑셀·워드·PPT·PDF(스캔은 쪽 속 JPEG만)·hwpx·이미지·텍스트·폴더. 목록만 알리고 내용은 AI가 `run_python`(별도 프로세스 + Job Object, 자식 프로세스·창 메시지·클립보드 차단, 메모리·시간·출력 상한, 키 없는 환경)으로 읽습니다. 값 참조(`ref`)로 AI가 값을 옮겨 적지 않고 승인 카드에서 원문과 대조, 새 파일은 `export_file`로 저장 창을 거쳐 내보냅니다. 세부 [specs/attachments.md](specs/attachments.md).
+
+## 8. 웹
+앱의 `🌐 웹 열기`가 전용 프로필 Edge/Chrome을 띄워 loopback CDP로 연결(확장·관리자 권한 불필요, 로그인 유지). 처음 조작·제출은 승인, 비밀번호·카드번호 칸은 읽지도 쓰지도 않음. 확장 방식은 선택 기능으로 보류([WEB_BROWSER.md](WEB_BROWSER.md), [WEB_EXTENSION.md](WEB_EXTENSION.md)).
+
+## 9. 시험·배포
+- 시험: `uv run pytest -m "not mockapp"`(가짜 워커·가짜 서버·화면 시나리오, 이 PC의 마우스를 거의 안 씀), `uv run pytest`(MockApp 실제 실행 포함, 시험 중 PC를 만지지 말 것), 시나리오 10개 `scripts/run_scenarios.py`(결과 [SCENARIOS.md](SCENARIOS.md)). 시험 방법 [TESTING.md](TESTING.md).
+- 배포: `scripts/build_app_zip.py` → `release/EasyWinWork_<날짜>.zip`(임베디드 Python 포함, 설치 불필요, 약 226MB). 자동 확인 `scripts/verify_app_zip.py`. 세부 [DEPLOY.md](DEPLOY.md). 보안팀 협의 자료 [SECURITY_BRIEFING.md](SECURITY_BRIEFING.md).
+- 사내 PC 검사기 `doc/EasyWinProbe/`(입력 방식 매트릭스 [specs/input_matrix.md](specs/input_matrix.md)).
+
+## 10. 아직 없는 것
+실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, Office COM 어댑터(필수 아님), 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).

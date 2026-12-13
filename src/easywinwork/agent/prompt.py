@@ -111,3 +111,11 @@ PLAN_FIRST = """
 def system_prompt(targets_text: str, generic: bool = False, web: bool = False, multi: bool = False, plan_first: bool = False) -> str:
     return (SYSTEM.format(targets=targets_text) + ATTACH + (GENERIC if generic else "") + (WEB if web else "") + (MULTI if multi else "")
             + (PLAN_FIRST if plan_first else ""))
+
+
+def system_for(execu) -> str:
+    """도구 실행층(ToolExecutor)의 현재 대상에 맞는 시스템 프롬프트. 어떤 AI 방식이든 같은 글을 쓴다."""
+    return system_prompt(execu.describe_targets(),
+                         generic=execu.dynamic or any(t.generic and not t.web for t in execu.targets.values()),
+                         web=execu.dynamic or any(t.web for t in execu.targets.values()),
+                         multi=execu.dynamic, plan_first=bool(getattr(execu, "plan_first", False)))

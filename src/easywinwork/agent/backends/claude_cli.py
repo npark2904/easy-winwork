@@ -27,7 +27,7 @@ from claude_agent_sdk import (
 )
 
 from .. import events as E
-from ..prompt import system_prompt
+from ..prompt import system_for
 from ..toolexec import ToolExecutor
 from ..types import Event, ToolOutput, ToolSpec, Usage
 
@@ -135,10 +135,7 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     env = {"MCP_TOOL_TIMEOUT": "3600000"}  # 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게(ms)
     return ClaudeAgentOptions(
-        system_prompt=system_prompt(execu.describe_targets(),
-                                    generic=execu.dynamic or any(t.generic and not t.web for t in execu.targets.values()),
-                                    web=execu.dynamic or any(t.web for t in execu.targets.values()),
-                                    multi=execu.dynamic, plan_first=bool(getattr(execu, "plan_first", False))),
+        system_prompt=system_for(execu),
         tools=[],
         mcp_servers={SERVER: build_server(execu)},
         strict_mcp_config=True,
