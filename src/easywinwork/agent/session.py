@@ -70,6 +70,29 @@ class AgentSession:
         self.conversation_name = ""
         self.execu: ToolExecutor | None = None  # 동적 모드(GUI)에서만: 창을 더하고 빼도 유지되는 실행층
         self.on_windows_changed = None  # AI가 request_window로 창을 더했을 때 GUI에 알리는 콜백(없어도 됨)
+        self.attach_store = None  # 대화 단위 첨부 작업 폴더(AttachmentStore). attachments()가 처음 부를 때 만든다
+        self.code_runner = None  # 제한 실행기(PythonRunner)
+
+    # ------------------------------------------------------------ 첨부(대화 단위 작업 폴더)
+    def attachments(self):
+        """이 대화의 첨부 저장소. 없으면 만든다. 대화가 바뀌면 reset_attachments()로 비운다."""
+        if self.attach_store is None:
+            import time
+            import uuid
+
+            from .attach_store import DEFAULT_ROOT, AttachmentStore
+            from .pyrun import PythonRunner
+
+            self.attach_store = AttachmentStore(DEFAULT_ROOT / ("%d-%s" % (int(time.time()), uuid.uuid4().hex[:6])))
+            self.code_runner = PythonRunner(self.attach_store.root)
+        return self.attach_store
+
+    def reset_attachments(self) -> None:
+        """대화가 바뀔 때: 첨부 사본을 지운다(AI 쪽 기억도 같이 비워지므로 알린 개수도 0으로)."""
+        if self.attach_store is not None:
+            self.attach_store.clear()
+        if self.execu is not None:
+            self.execu._announced = 0
 
     # ------------------------------------------------------------ 여러 창(GUI)
     @staticmethod
@@ -293,13 +316,19 @@ class AgentSession:
             execu = ToolExecutor(self.targets, self.io)
         execu.allow_screenshots = self.settings.allow_screenshots
         execu.preapprove_plan = self.settings.preapprove_plan
+        execu.store = self.attachments()
+        execu.runner = self.code_runner
+        execu.allow_code = self.settings.allow_attachment_code
+        execu._announced = 0  # 새 AI 연결은 앞선 첨부를 모르므로 목록을 다시 알린다
         execu.rules = self.rules
         execu.conversation = self.conversation_name
         return ClaudeCliRunner(execu, self.settings.model, self.settings.effort, stream=stream)
 
     # ------------------------------------------------------------ 중지
     def stop_workers(self, reason: str = "사용자 중지") -> None:
-        """진행 중인 워커 동작을 멈춘다(비상정지와 같은 장치)."""
+        """진행 중인 워커 동작을 멈춘다(비상정지와 같은 장치). 첨부 코드 실행도 멈춘다."""
+        if self.code_runner is not None:
+            self.code_runner.cancel()
         for c in self.clients:
             try:
                 getattr(c, "control", c.request)("stop", reason=reason)
@@ -314,4 +343,9 @@ class AgentSession:
                 pass
 
     def close(self) -> None:
+        if self.attach_store is not None:
+            self.attach_store.clear()
+            import shutil
+
+            shutil.rmtree(self.attach_store.root, ignore_errors=True)
         self.clear_targets()

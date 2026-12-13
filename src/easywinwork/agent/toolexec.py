@@ -123,6 +123,25 @@ RULE_SPECS = [
 ]
 
 
+ATTACH_SPECS = [
+    ToolSpec("run_python",
+             "첨부 파일을 읽고 변환·계산하려고 파이썬 코드를 실행한다(제한 실행기: 작업 폴더 안에서 att1.xlsx 같은 첨부 파일을 읽고 결과는 out/ 아래에 쓴다). "
+             "openpyxl·pypdf·표준 라이브러리만 쓸 수 있고 네트워크·다른 프로그램 실행·창 조작은 막혀 있다. 시간 제한 60초(최대 180초), "
+             "출력은 8,000자까지만 돌아오므로 많은 값은 print하지 말고 out/ 파일에 쓴다. 업무 프로그램 창은 이 도구로 조작할 수 없다.",
+             {"type": "object", "properties": {
+                 "code": {"type": "string", "description": "실행할 파이썬 코드(전체)"},
+                 "timeout_s": {"type": "integer", "description": "시간 제한(초), 기본 60"}},
+              "required": ["code"]}),
+    ToolSpec("view_attachment",
+             "첨부한 그림 또는 스캔 PDF의 쪽을 그림으로 본다(글자 층이 있는 PDF·문서·표는 run_python으로 읽는다). "
+             "att는 첨부 번호, PDF는 pages에 볼 쪽 번호(1부터, 최대 5쪽).",
+             {"type": "object", "properties": {
+                 "att": {"type": "integer"}, "pages": {"type": "array", "items": {"type": "integer"}}},
+              "required": ["att"]}),
+]
+ATTACH_TOOLS = {"run_python", "view_attachment"}
+
+
 class ToolExecutor:
     def __init__(self, targets: list[Target], io: UserIO, worker_specs: list[dict] | None = None,
                  catalogs: dict[str, list[dict]] | None = None):
@@ -142,6 +161,10 @@ class ToolExecutor:
         self.allow_screenshots = True  # 설정: 화면 캡처를 AI에게 보내도 되는가
         self.preapprove_plan = True  # 설정: 계획 승인 후 그 버튼은 다시 묻지 않는가
         self.rules = None  # RuleStore(규칙 사전). 있으면 find_rules·save_rule 도구와 요청 앞 주입을 쓴다
+        self.store = None  # AttachmentStore(대화 단위 첨부 작업 폴더). run_python·view_attachment가 쓴다
+        self.runner = None  # PythonRunner(제한 실행기)
+        self.allow_code = True  # 설정: 첨부 코드 실행 허용
+        self._announced = 0  # 이미 AI에게 목록으로 알린 첨부 개수(새 AI 연결이면 0으로 되돌려 다시 알린다)
         self.conversation = ""  # 규칙 출처에 남길 대화 이름
         # 대상마다 워커가 주는 도구가 다르다(화면 지도 방식은 get_state 등, 일반 모드는 win_*). 합쳐서 AI에게 보여 준다.
         self.target_tools: dict[str, set[str]] = {}
@@ -197,16 +220,16 @@ class ToolExecutor:
         out = []
         all_generic = all(t.generic for t in self.targets.values())
         extra = [WINDOW_SPEC] if self.dynamic else []
-        for t in self.worker_tools + INTERACTIVE_SPECS + extra + (RULE_SPECS if self.rules is not None else []):
+        for t in self.worker_tools + INTERACTIVE_SPECS + extra + (RULE_SPECS if self.rules is not None else []) + ATTACH_SPECS:
             if all_generic and not self.dynamic and t.name in ("propose_plan", "pick_target"):
                 continue  # 칸 이름 기반 도구는 일반 모드에서 쓸 수 없다
             schema = json.loads(json.dumps(t.input_schema))
             props = schema.setdefault("properties", {})
             if self.dynamic:
-                if t.name not in ("ask_user", "find_rules", "request_window"):
+                if t.name not in ("ask_user", "find_rules", "request_window") + tuple(ATTACH_TOOLS):
                     props[PROGRAM] = {"type": "string",
                                       "description": "조작할 창 이름([사용 중인 창]의 이름). 창이 둘 이상이면 반드시 적는다"}
-            elif multi and t.name not in ("ask_user", "find_rules"):
+            elif multi and t.name not in ("ask_user", "find_rules") + tuple(ATTACH_TOOLS):
                 props[PROGRAM] = {"type": "string", "enum": list(self.targets),
                                   "description": "조작할 프로그램(생략하면 %s)" % self.default}
             elif not multi:
@@ -216,7 +239,12 @@ class ToolExecutor:
 
     def augment_request(self, text: str) -> str:
         """요청 글에 관련된 규칙 사전 항목만 붙인다(토큰 절약). 규칙 사전이 없거나 관련 규칙이 없으면 그대로.
-        동적 모드면 [사용 중인 창] 목록을 처음과 바뀔 때만 붙인다(대화 기록에 이미 있으면 다시 보내지 않음)."""
+        동적 모드면 [사용 중인 창] 목록을 처음과 바뀔 때만 붙인다(대화 기록에 이미 있으면 다시 보내지 않음).
+        아직 알리지 않은 첨부가 있으면 그 **목록**(내용 아님)을 붙인다."""
+        if self.store is not None and len(self.store.items) > self._announced:
+            new = self.store.items[self._announced:]
+            self._announced = len(self.store.items)
+            text = text + "\n\n" + self.store.manifest(new)
         if self.dynamic:
             brief = self.window_brief()
             if brief != self._brief_sig:
@@ -259,6 +287,8 @@ class ToolExecutor:
             return self._rules_tool(name, args)
         if name == "request_window":
             return self._request_window(args)
+        if name in ATTACH_TOOLS:
+            return self._attach_tool(name, args)
         target = self._target(args.pop(PROGRAM, None))
         if target.access == "read" and (name not in READ_ONLY and name != "pick_target"):
             return _err_out("read_only_window", "'%s'은(는) 사용자가 참조 전용으로 열었습니다. 읽기만 할 수 있고 입력·클릭은 못 합니다. "
@@ -291,6 +321,52 @@ class ToolExecutor:
             if res.get("error", {}).get("code") == "user_declined":
                 break
         return _to_output(res)
+
+    def cancel_code(self) -> None:
+        """진행 중인 run_python을 멈춘다(사용자 중지)."""
+        if self.runner is not None:
+            self.runner.cancel()
+
+    def _attach_tool(self, name: str, args: dict) -> ToolOutput:
+        if self.store is None or self.runner is None:
+            return _err_out("no_attachment", "이 대화에는 첨부 작업 폴더가 없습니다. 첨부 파일이 없으면 이 도구를 쓰지 않습니다.")
+        if name == "view_attachment":
+            try:
+                no = int(args.get("att"))
+            except (TypeError, ValueError):
+                return _err_out("bad_args", "att는 첨부 번호(정수)여야 합니다.")
+            pages = [int(x) for x in (args.get("pages") or []) if str(x).lstrip("-").isdigit()]
+            try:
+                msg, imgs = self.store.view(no, pages or None)
+            except Exception as e:  # noqa: BLE001
+                return _err_out("view_failed", "그림을 만들지 못했습니다: %s" % type(e).__name__)
+            return ToolOutput(json.dumps({"ok": bool(imgs), "message": msg, "images": len(imgs)}, ensure_ascii=False), imgs,
+                              is_error=not imgs)
+        if not self.allow_code:
+            return _err_out("blocked", "설정에서 첨부 코드 실행이 꺼져 있습니다. 사용자에게 설정에서 켜 달라고 안내하거나, 사용자가 필요한 부분을 "
+                            "입력창에 붙여 넣게 하세요.")
+        code = str(args.get("code") or "")
+        if not code.strip():
+            return _err_out("bad_args", "code가 비어 있습니다.")
+        try:
+            tmo = float(args.get("timeout_s") or 60)
+        except (TypeError, ValueError):
+            tmo = 60.0
+        res = self.runner.run(code, tmo)
+        if res.error:
+            return _err_out("runner_failed", res.error)
+        d: dict[str, Any] = {"ok": res.ok, "exit_code": res.exit_code, "seconds": res.seconds}
+        if res.stdout:
+            d["stdout"] = res.stdout
+        if res.stderr:
+            d["stderr"] = res.stderr
+        if res.new_files:
+            d["new_files"] = res.new_files
+        if res.timed_out:
+            d["error"] = "시간 제한(%d초)을 넘어 중단했습니다. 처리 범위를 줄이거나 read_only 모드·필요한 열만 읽으세요." % int(tmo)
+        if res.cancelled:
+            d["error"] = "사용자가 중지했습니다. 계속하지 마세요."
+        return ToolOutput(json.dumps(d, ensure_ascii=False), is_error=not res.ok)
 
     def _request_window(self, args: dict) -> ToolOutput:
         svc = self.windows
@@ -492,7 +568,14 @@ def focus_hint(name: str, args: dict) -> dict | None:
 
 
 def _short(args: dict) -> dict:
-    return {k: (v if len(json.dumps(v, ensure_ascii=False)) < 120 else "…") for k, v in args.items()}
+    out = {}
+    for k, v in args.items():
+        if k == "code" and isinstance(v, str):  # 실행 기록에서 무슨 코드를 돌렸는지 알아볼 수 있게 앞부분을 남긴다
+            first = " ".join(v.strip().splitlines()[:3])
+            out[k] = first[:110] + ("…" if len(first) > 110 or v.strip().count("\n") > 2 else "")
+        else:
+            out[k] = v if len(json.dumps(v, ensure_ascii=False)) < 120 else "…"
+    return out
 
 
 def _ok_out(d: dict) -> ToolOutput:

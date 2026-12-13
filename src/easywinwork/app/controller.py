@@ -19,6 +19,7 @@ from typing import Any
 from PySide6.QtCore import (QBuffer, QByteArray, QIODevice, QObject, Property, Qt, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
 
+from ..agent import attach_store as S
 from ..agent import attachments as A
 from ..agent import events as E
 from ..agent.gui_io import GuiIO
@@ -148,6 +149,7 @@ class ChatController(QObject):
         self.runlog = DictModel(["ts", "label", "name", "ok", "elapsed", "args", "summary", "write", "done"], self)
         self.io = GuiIO(self._emit)
         self.session = AgentSession(self.io, self.settings)
+        S.cleanup_stale()  # 이전 실행이 남긴 첨부 작업 폴더 정리(첨부 사본에는 개인정보가 있을 수 있다)
         self.core = core or AsyncCore()
         self.learn = LearnController(self, RuleStore(rules_path) if rules_path else RuleStore())
         self.learn.toast.connect(self.toast)
@@ -276,7 +278,7 @@ class ChatController(QObject):
         s = self.settings
         return {"model": s.model, "effort": s.effort, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
-                "preapprove_plan": s.preapprove_plan, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
+                "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "theme": s.theme}
 
     @Property(str, constant=True)
@@ -510,7 +512,17 @@ class ChatController(QObject):
             self._title = (text or ready[0].att.name)[:30]
             self.titleChanged.emit()
         self.session.conversation_name = self._title  # 규칙 사전 출처에 남길 대화 이름
-        req, imgs = A.build_request(text or "(첨부 파일을 확인해 주세요)", ready)
+        # 첨부는 내용을 글로 넣지 않는다: 작업 폴더에 복사하고 목록만 알린다(목록은 AI에게 가는 요청에 ToolExecutor가 붙인다)
+        try:
+            store = self.session.attachments()
+            store.shrinker = _qimage_shrink
+            for p in ready:
+                store.add(p.att, p.meta)
+        except OSError as e:
+            self.toast.emit("첨부 파일을 작업 폴더로 복사하지 못했습니다: %s" % e)
+            return
+        req = text or "(첨부 파일만 보냈습니다. 아직 요청이 없으니 파일을 읽지 말고, 받았다고 짧게 답한 뒤 무엇을 할지 물어보세요)"
+        imgs: list = []
         self._set("_busy", True, self.busyChanged)
         self._set("_status", "", self.statusChanged)
         self._apply(E.make(E.TURN_START, turn_id=E.new_id("t"), text=text or "(첨부만 보냄)",
@@ -864,6 +876,7 @@ class ChatController(QObject):
         self._refresh_convs()
 
     def _reset_view(self) -> None:
+        self.session.reset_attachments()  # 이전 대화의 첨부 사본을 지운다
         self.chat.clear()
         self.runlog.clear()
         self.attach.clear()
@@ -953,6 +966,7 @@ class ChatController(QObject):
         def work():
             try:
                 pr = A.prepare(att, _qimage_loader, _qimage_shrink)
+                pr.meta = S.describe(Path(att.path), att.kind)  # 목록 정보(시트 이름 등)도 여기서 미리 만든다
                 self._attReady.emit(key, pr, "")
             except Exception as e:  # noqa: BLE001
                 self._attReady.emit(key, None, str(e))

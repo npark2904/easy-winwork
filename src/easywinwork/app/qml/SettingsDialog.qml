@@ -55,6 +55,9 @@ Dialog {
             Text { text: "계획 승인 후 같은 버튼"; color: Theme.text; font.family: Theme.fontFamily }
             AppSwitch { checked: dlg.s.preapprove_plan; onToggled: controller.setSetting("preapprove_plan", checked)
                      text: checked ? "다시 묻지 않음" : "매번 묻기"; font.family: Theme.fontFamily }
+            Text { text: "첨부 파일 읽기(코드 실행)"; color: Theme.text; font.family: Theme.fontFamily }
+            AppSwitch { checked: dlg.s.allow_attachment_code; onToggled: controller.setSetting("allow_attachment_code", checked)
+                     text: checked ? "허용(제한된 파이썬)" : "차단(첨부 내용을 못 읽음)"; font.family: Theme.fontFamily }
             Text { text: "조작 중인 칸 강조"; color: Theme.text; font.family: Theme.fontFamily }
             AppSwitch { checked: dlg.s.highlight_active; onToggled: controller.setSetting("highlight_active", checked)
                      text: checked ? "대상 창 위에 표시" : "표시 안 함"; font.family: Theme.fontFamily }

@@ -76,7 +76,7 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 
 | 설정 | 값 | 이유 |
 |---|---|---|
-| `tools` | `[]` | CLI 기본 도구(Bash, 파일 읽기·쓰기, 웹 등)를 모두 끔 |
+| `tools` | `[]` | CLI 기본 도구(Bash, 파일 읽기·쓰기, 웹 등)를 모두 끔. 첨부 읽기용 코드 실행은 CLI Bash가 아니라 우리 MCP 도구 `run_python`(제한 실행기)으로 제공 — 이유: 대상 PC에 Git Bash가 없을 수 있음, AI 회사를 바꿔도 그대로 쓰임, 제한(Job Object 등)을 우리 코드로 강제 |
 | `mcp_servers` | `{"eww": 같은 프로세스 MCP 서버}` | 우리 도구만 제공 |
 | `allowed_tools` | `mcp__eww__*` 우리 도구 이름 전부 | 묻지 않고 실행(승인은 실행층이 처리) |
 | `permission_mode` | `dontAsk` | 허용 목록 밖의 도구는 묻지 않고 거부 |

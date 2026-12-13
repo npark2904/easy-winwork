@@ -263,8 +263,14 @@ def s_attach(tmp):
     ctl.previewAttachment(0)
     ctl.send("첨부 보고 접수해줘")
     pump(lambda: not ctl.busy, what="요청 끝")
-    assert "TEST-009\t3" in seen["text"] and "데이터" in seen["text"]
-    assert seen["images"] and seen["images"][0][0] == "image/png"
+    # 새 방식: 요청에는 사용자의 글만 가고(내용 주입 없음), 파일은 작업 폴더에 복사돼 목록으로만 알려진다
+    assert seen["text"] == "첨부 보고 접수해줘" and not seen["images"]
+    st = ctl.session.attach_store
+    assert [it.stored for it in st.items] == ["att1.xlsx", "att2.png"] and all(it.path.exists() for it in st.items)
+    man = st.manifest(st.items)
+    assert "접수.xlsx" in man and "TEST-009" not in man and "내용은 아직 읽지 않았습니다" in man
+    desc, imgs = st.view(2)
+    assert imgs and imgs[0][0] == "image/png"
     assert ctl.attach.rowCount() == 0
     user = next(it for it in ctl.chat.items if it["kind"] == "user")
     assert user["attachments"] == ["접수.xlsx", "화면.png"]
@@ -303,8 +309,12 @@ def s_attach_pdf(tmp):
     assert any("스캔본" in n for n in previews[0]["notes"])
     ctl.send("이 접수요청서를 읽어 줘")
     pump(lambda: not ctl.busy, what="요청 끝")
-    assert len(seen["images"]) == 1 and "1쪽" in seen["text"]
-    sent = QImage.fromData(__import__("base64").b64decode(seen["images"][0][1]))
+    assert not seen["images"]  # 쪽 그림은 AI가 view_attachment로 요청할 때만 간다
+    st = ctl.session.attach_store
+    assert "글자 없음" in st.manifest(st.items) or "스캔" in st.manifest(st.items)
+    desc, imgs = st.view(1)
+    assert len(imgs) == 1
+    sent = QImage.fromData(__import__("base64").b64decode(imgs[0][1]))
     assert max(sent.width(), sent.height()) <= 1568, "큰 스캔 그림을 줄이지 않고 보냄"
     check_qml(gui)
     ctl.shutdown()

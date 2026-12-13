@@ -86,6 +86,16 @@
 | `wait_for` | `what: dialog\|no_dialog\|field_value, field?, value?, timeout?` | `ok` | 조건이 될 때까지 대기 |
 | `screenshot` | `target?: form\|dialog\|<칸 이름>, margin?, max_side?, dialog?` | `png_base64, w, h` | 필요한 영역만 캡처(토큰 절약). 기본 긴 변 800px. `dialog`는 그 대화상자 창만 |
 
+### 첨부 도구 (2026-12-13, 워커 도구가 아니라 실행층이 직접 처리, `program` 인자 없음)
+
+| 도구 | 인자 | 결과 | 설명 |
+|---|---|---|---|
+| `run_python` | `code, timeout_s?`(기본 60초, 최대 180) | `ok, exit_code, seconds, stdout, stderr, new_files[], error?` | 제한 실행기(`agent/pyrun.py`)에서 파이썬 실행. 작업 폴더에 첨부 사본(att1.xlsx 등)과 `out/`. 허용 라이브러리 openpyxl·pypdf. 네트워크·자식 프로세스·창 조작 불가. 설정 `allow_attachment_code`가 꺼져 있으면 `blocked` |
+| `view_attachment` | `att, pages?` | 그림 | 이미지·스캔 PDF 쪽을 그림으로 본다(PDF는 한 번에 최대 5쪽, 긴 변 1568px) |
+
+- 오류 코드: `no_attachment`(첨부 없음), `blocked`(설정으로 꺼짐), `bad_args`.
+- 읽기 도구처럼 취급되어 계획 승인(`_pre`)을 무효로 만들지 않는다. 출력은 stdout 8,000자·stderr 2,500자로 자른다.
+
 ### 승인(안전)
 - 승인 토큰은 **에이전트 도구가 아니다**. GUI/콘솔이 사용자 승인 후 워커의 특권 메서드 `issue_approval(action)`으로 받는다.
 - 토큰은 `action`(예: `click:등록`, `dialog:QR 출력 설정:저장`)과 화면에 묶이고, 한 번만 쓸 수 있으며 120초 뒤 만료된다.
