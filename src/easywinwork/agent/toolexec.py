@@ -23,12 +23,14 @@ from .types import Event, PickRequest, ToolOutput, ToolSpec, UserIO
 
 MAX_TEXT = 30_000  # 도구 결과 글자 상한(토큰 절약). 넘으면 잘라서 알린다.
 PREAPPROVAL_TTL = 600.0
+BATCH_IDLE_TTL = 1800.0  # 일괄 승인은 마지막 사용 뒤 이 시간이 지나면 만료(건마다 갱신)
+BATCH_MAX_ROWS = 500
 # 화면 데이터를 바꾸지 않는 도구. 이 밖의 도구가 불리면 계획 승인(final_action)은 무효가 된다.
 READ_ONLY = {"get_state", "read_field", "list_options", "read_grid", "read_dialog", "wait_for", "screenshot",
              "switch_tab", "win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window",
              "web_state", "web_use_tab", "web_snapshot", "web_text", "web_screenshot", "web_wait"}
 SCREENSHOT_TOOLS = {"screenshot", "win_screenshot", "web_screenshot"}
-INTERACTIVE = {"ask_user", "propose_plan", "pick_target", "save_rule", "find_rules"}
+INTERACTIVE = {"ask_user", "propose_plan", "propose_batch", "pick_target", "save_rule", "find_rules"}
 # 프로그램(대상)을 고르는 인자 이름. 워커 도구의 `target`(screenshot의 캡처 영역)과 겹치지 않게 다른 이름을 쓴다.
 PROGRAM = "program"
 
@@ -81,6 +83,17 @@ INTERACTIVE_SPECS = [
                  "final_action": {"type": "string"},
                  "program": {"type": "string"}},
               "required": ["summary", "items"]}),
+    ToolSpec("propose_batch",
+             "여러 건(수십~수백 행)을 같은 화면에 차례로 입력해 등록할 때, 건마다 묻지 않고 **한 번에** 승인받는다. 먼저 run_python으로 "
+             "out/ 아래 JSON 파일(행 목록, 각 행은 {화면 칸 이름: 값})을 만든다. 이 도구가 건수·칸·빈 값·중복·수치 범위와 앞뒤 행을 카드로 보여 주고, "
+             "승인되면 **그 행들만** 승인된 것이 된다. 이후 한 건씩 set_fields로 ref(file, path [행 순번, 칸 이름])로 입력하고 final_action 버튼을 누르면, "
+             "입력값이 승인된 행과 정확히 같을 때만 다시 묻지 않고 등록된다(다르거나 이미 등록한 행이면 그 건은 다시 묻는다). 건마다 화면을 다시 읽어 확인한다.",
+             {"type": "object", "properties": {
+                 "summary": {"type": "string", "description": "무엇을 어디에서 가져와 입력하는지(원문 위치 포함)"},
+                 "file": {"type": "string", "description": "예: out/rows.json (행 목록)"},
+                 "final_action": {"type": "string", "description": "건마다 누를 위험 버튼 이름(예: 등록)"},
+                 "program": {"type": "string"}},
+              "required": ["summary", "file", "final_action"]}),
     ToolSpec("pick_target",
              "요청한 칸·버튼을 화면에서 찾지 못했거나 후보가 여럿이거나 확신이 없을 때, 추측하지 말고 사용자에게 어느 "
              "칸인지 가리켜 달라고 한다. query에 찾던 이름을 넣는다. 사용자가 고르면 이후 도구에 쓸 칸 이름(field)을 "
@@ -173,6 +186,7 @@ class ToolExecutor:
         self.io = io
         self._lock = threading.Lock()  # 워커 연결은 한 번에 하나씩(병렬 도구 호출 대비)
         self._pre: dict | None = None  # 계획 승인으로 미리 허락된 위험 동작
+        self._batch: dict | None = None  # 일괄 승인: {target, action, file, rows(승인 당시 사본), fields, consumed, until}
         self.allow_screenshots = True  # 설정: 화면 캡처를 AI에게 보내도 되는가
         self.preapprove_plan = True  # 설정: 계획 승인 후 그 버튼은 다시 묻지 않는가
         self.rules = None  # RuleStore(규칙 사전). 있으면 find_rules·save_rule 도구와 요청 앞 주입을 쓴다
@@ -237,7 +251,7 @@ class ToolExecutor:
         all_generic = all(t.generic for t in self.targets.values())
         extra = [WINDOW_SPEC] if self.dynamic else []
         for t in self.worker_tools + INTERACTIVE_SPECS + extra + (RULE_SPECS if self.rules is not None else []) + ATTACH_SPECS:
-            if all_generic and not self.dynamic and t.name in ("propose_plan", "pick_target"):
+            if all_generic and not self.dynamic and t.name in ("propose_plan", "propose_batch", "pick_target"):
                 continue  # 칸 이름 기반 도구는 일반 모드에서 쓸 수 없다
             schema = json.loads(json.dumps(t.input_schema))
             props = schema.setdefault("properties", {})
@@ -313,17 +327,20 @@ class ToolExecutor:
         if target.access == "read" and (name not in READ_ONLY and name != "pick_target"):
             return _err_out("read_only_window", "'%s'은(는) 사용자가 참조 전용으로 열었습니다. 읽기만 할 수 있고 입력·클릭은 못 합니다. "
                             "조작이 필요하면 사용자에게 그 창을 '조작'으로 바꿔 달라고 안내하세요." % target.name)
-        if name in ("propose_plan", "pick_target") and target.generic:
+        if name in ("propose_plan", "propose_batch", "pick_target") and target.generic:
             return _err_out("wrong_program", "'%s'은(는) 화면 지도가 없는 창이라 %s를 쓸 수 없습니다. 이 창의 도구(win_*/web_*)를 쓰세요."
                             % (target.name, name))
         labels: dict[str, str] = {}
+        keys: dict[str, tuple] = {}
         if name in REF_TOOLS:
             try:
-                args, labels = self._resolve_refs(name, args)
+                args, labels, keys = self._resolve_refs(name, args)
             except RefError as e:
                 return _err_out("ref_failed", str(e))
         if name == "propose_plan":
             return self._propose_plan(target, args, labels)
+        if name == "propose_batch":
+            return self._propose_batch(target, args)
         if name == "pick_target":
             return self._pick_target(target, args)
         if name in SCREENSHOT_TOOLS and not self.allow_screenshots:
@@ -347,13 +364,14 @@ class ToolExecutor:
             if res.get("error", {}).get("code") == "user_declined":
                 break
         if name in ("set_field", "set_fields"):
-            self._record_sources(target, name, args, res, labels)
+            self._record_sources(target, name, args, res, labels, keys)
         return _to_output(res)
 
     # ------------------------------------------------------------ ref(첨부 결과 파일에서 값 가져오기)
-    def _resolve_refs(self, name: str, args: dict) -> tuple[dict, dict[str, str]]:
+    def _resolve_refs(self, name: str, args: dict) -> tuple[dict, dict[str, str], dict[str, tuple]]:
         """ref를 파일에서 읽은 value로 바꾼 새 인자와 {칸: 출처}를 돌려준다. 실패하면 RefError."""
         labels: dict[str, str] = {}
+        keys: dict[str, tuple] = {}
 
         def one(it: Any) -> Any:
             if not isinstance(it, dict):
@@ -369,6 +387,7 @@ class ToolExecutor:
                 except RefError as e:
                     raise RefError("'%s': %s" % (field, e)) from e
                 labels[field] = label
+                keys[field] = (str(it['ref']['file']).replace("\\", "/").lstrip("/"), tuple(it['ref'].get('path') or []))
                 new = {k: v for k, v in it.items() if k != "ref"}
                 new["value"] = val
                 return new
@@ -382,9 +401,10 @@ class ToolExecutor:
             new_args = one(args)
         else:
             new_args["items"] = [one(it) for it in args.get("items") or []]
-        return new_args, labels
+        return new_args, labels, keys
 
-    def _record_sources(self, target: Target, name: str, args: dict, res: dict, labels: dict[str, str]) -> None:
+    def _record_sources(self, target: Target, name: str, args: dict, res: dict, labels: dict[str, str],
+                        keys: dict[str, tuple] | None = None) -> None:
         """입력에 성공한 칸의 첨부 원문을 기록한다(ref가 아닌 값으로 덮어쓰면 기록을 지운다)."""
         if res.get("ok") is False and name == "set_field":
             return
@@ -395,18 +415,16 @@ class ToolExecutor:
             f = str(it.get("field"))
             if f in failed:
                 continue
-            if f in labels:
-                book[f] = (it.get("value"), labels[f])
-            else:
-                book.pop(f, None)
+            # (값, 출처 표시 또는 None, ref 위치 또는 None). 출처 없는 값도 남겨 둔다: 일괄 승인은 손으로 적은 칸이 있으면 쓰지 않는다
+            book[f] = (it.get("value"), labels.get(f), (keys or {}).get(f))
 
     def _source_lines(self, target: Target) -> list[str]:
         """위험 동작 승인 카드에 넣을 '화면 값 ↔ 첨부 원문' 대조(ref로 넣은 칸만)."""
-        book = self._src.get(target.name) or {}
+        book = {f: v for f, v in (self._src.get(target.name) or {}).items() if v[1]}
         if not book:
             return []
         rows, bad = [], 0
-        for f, (val, label) in list(book.items())[:40]:
+        for f, (val, label, _k) in list(book.items())[:40]:
             try:
                 r = target.client.call_tool("read_field", field=f)
                 shown = r.get("value") if r.get("ok", True) and "value" in r else None
@@ -418,6 +436,12 @@ class ToolExecutor:
         head = "첨부 원문 대조(%d칸): %s" % (len(book), "모두 일치" if not bad else "%d칸이 다릅니다" % bad)
         more = ["…외 %d칸은 생략" % (len(book) - 40)] if len(book) > 40 else []
         return [head] + rows + more
+
+    def reset_approvals(self) -> None:
+        """사용자 중지·대화 바뀜: 미리 받은 승인(계획·일괄)과 입력 기록을 모두 취소한다."""
+        self._pre = None
+        self._batch = None
+        self._src.clear()
 
     def cancel_code(self) -> None:
         """진행 중인 run_python을 멈춘다(사용자 중지)."""
@@ -526,11 +550,20 @@ class ToolExecutor:
         label = action.split(":")[-1]
         auto = (pre is not None and pre["target"] == target.name and _same(pre["action"], label)
                 and time.time() < pre["until"])
-        if auto:
+        row_i, why = self._batch_match(target, label) if name == "click" else (None, "")  # 팝업 버튼(answer_dialog)은 일괄 승인 대상이 아님
+        if row_i is not None:
+            n = len(self._batch["rows"])
+            self._batch["consumed"].add(row_i)
+            self._batch["until"] = time.time() + BATCH_IDLE_TTL
+            self.io.event(Event("notice", {"text": "일괄 승인된 %d건 중 %d번째(행 %d)를 '%s' 합니다." % (n, len(self._batch["consumed"]), row_i + 1, label)}))
+            ok, feedback = True, ""
+        elif auto:
             self.io.event(Event("notice", {"text": "승인된 계획에 따라 '%s'을(를) 실행합니다." % label}))
             ok, feedback = True, ""
         else:
             lines = ["대상: %s" % target.name, "동작: %s" % action] + self._source_lines(target)
+            if why:
+                lines.append("일괄 승인 대상이 아니라 이 건은 따로 확인합니다: %s" % why)
             ok, feedback = self.io.approve("위험 동작 '%s'을(를) 실행할까요?" % label, lines)
         if not ok:
             return {"ok": False, "error": {"code": "user_declined",
@@ -541,6 +574,8 @@ class ToolExecutor:
         res["user_approved"] = True
         if res.get("ok", True):
             self._src.pop(target.name, None)  # 등록·저장이 끝나면 화면이 바뀌므로 대조 기록을 비운다
+        elif row_i is not None:
+            self._batch["consumed"].discard(row_i)  # 등록이 안 됐으면 그 행은 다시 쓸 수 있다
         return res
 
     def _rules_tool(self, name: str, args: dict) -> ToolOutput:
@@ -572,6 +607,113 @@ class ToolExecutor:
             return _err_out("bad_rule", str(e))
         self.io.event(Event("notice", {"text": "규칙을 저장했습니다: %s" % r.summary()}))
         return _ok_out({"saved": True, "id": r.id})
+
+    def _batch_match(self, target: Target, label: str) -> tuple[int | None, str]:
+        """일괄 승인으로 이 위험 버튼을 묻지 않고 눌러도 되는가. (승인된 행 순번 | None, 안 되는 이유).
+        조건: 같은 대상·같은 버튼·만료 전, 화면에 입력된 칸이 모두 같은 행 i의 ref(file[i].칸)이고 값이 승인 당시 사본과 같으며,
+        행 i의 값 있는 칸과 정확히 일치(빠지거나 손으로 적은 칸 없음), 아직 쓰지 않은 행, 지금 화면 값도 같다."""
+        b = self._batch
+        if b is None:
+            return None, ""
+        if b["target"] != target.name or not _same(b["action"], label):
+            return None, ""
+        if time.time() > b["until"]:
+            self._batch = None
+            return None, "일괄 승인이 만료되었습니다."
+        book = self._src.get(target.name) or {}
+        if not book:
+            return None, "입력된 칸 기록이 없습니다."
+        idx = set()
+        for f, (val, lab, key) in book.items():
+            if key is None or key[0] != b["file"] or len(key[1]) != 2 or not isinstance(key[1][0], int) or key[1][1] != f:
+                return None, "'%s' 칸이 승인된 파일의 같은 이름 칸(ref)에서 온 값이 아닙니다." % f
+            idx.add(key[1][0] % len(b["rows"]) if key[1][0] < 0 else key[1][0])
+        if len(idx) != 1:
+            return None, "칸마다 다른 행에서 값을 가져왔습니다."
+        i = idx.pop()
+        if not 0 <= i < len(b["rows"]):
+            return None, "승인된 행 범위 밖입니다."
+        if i in b["consumed"]:
+            return None, "행 %d은(는) 이미 등록했습니다." % (i + 1)
+        row = b["rows"][i]
+        want = {f for f, v in row.items() if v not in (None, "")}
+        if set(book) != want:
+            return None, "입력된 칸(%s)이 승인된 행의 칸(%s)과 다릅니다." % (", ".join(book), ", ".join(sorted(want)))
+        for f, (val, lab, key) in book.items():
+            if val != row[f]:
+                return None, "'%s' 값이 승인된 값과 다릅니다." % f
+            try:
+                r = target.client.call_tool("read_field", field=f)
+            except Exception:  # noqa: BLE001
+                return None, "'%s' 칸을 화면에서 읽지 못했습니다." % f
+            if not (r.get("ok", True) and "value" in r and _same(str(r["value"]), str(val))):
+                return None, "'%s' 칸의 화면 값이 승인된 값과 다릅니다." % f
+        return i, ""
+
+    def _propose_batch(self, target: Target, args: dict) -> ToolOutput:
+        from .refs import MAX_REF_FILE
+
+        fa = str(args.get("final_action") or "").strip()
+        if not fa:
+            return _err_out("bad_args", "final_action(건마다 누를 버튼 이름)이 필요합니다.")
+        if self.store is None:
+            return _err_out("no_attachment", "이 대화에는 첨부 작업 폴더가 없습니다.")
+        file = str(args.get("file") or "").replace("\\", "/").lstrip("/")
+        root = self.store.root.resolve()
+        f = (root / file).resolve()
+        if root not in f.parents or f.suffix.lower() != ".json" or not f.is_file() or f.stat().st_size > MAX_REF_FILE:
+            return _err_out("bad_args", "작업 폴더 안의 .json 파일(행 목록)을 적으세요(예: out/rows.json). run_python으로 먼저 만들어야 합니다.")
+        try:
+            rows = json.loads(f.read_text(encoding="utf-8-sig"))
+        except ValueError as e:
+            return _err_out("bad_args", "JSON을 읽지 못했습니다: %s" % e)
+        if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) and r for r in rows):
+            return _err_out("bad_args", "파일은 비어 있지 않은 행 목록이어야 합니다. 각 행은 {칸 이름: 값}입니다.")
+        if len(rows) > BATCH_MAX_ROWS:
+            return _err_out("too_many", "한 번에 승인할 수 있는 건수는 %d건까지입니다(지금 %d건). 나눠서 승인받으세요." % (BATCH_MAX_ROWS, len(rows)))
+        fields: list[str] = []
+        for r in rows:
+            for k, v in r.items():
+                if isinstance(v, (list, dict)):
+                    return _err_out("bad_args", "행의 값은 글자·숫자·참거짓 하나여야 합니다(칸 '%s')." % k)
+                if k not in fields:
+                    fields.append(k)
+        snap = [{k: r.get(k) for k in fields} for r in rows]  # 승인 당시 사본: 이후 파일이 바뀌어도 이 값만 승인된 것
+        empty = {k: sum(1 for r in snap if r[k] in (None, "")) for k in fields}
+        seen, dup = set(), 0
+        for r in snap:
+            sig = json.dumps(r, ensure_ascii=False, sort_keys=True)
+            dup += sig in seen
+            seen.add(sig)
+
+        def show(v: Any) -> str:
+            s = "" if v is None else str(v).replace("\n", "⏎")
+            return s if len(s) <= 40 else s[:40] + "…"
+
+        lines = ["총 %d건을 같은 화면에 차례로 입력하고 '%s'합니다. 원문 파일: %s" % (len(rows), fa, file), "칸: " + ", ".join(fields)]
+        if any(empty.values()):
+            lines.append("빈 값: " + ", ".join("%s %d건" % (k, n) for k, n in empty.items() if n) + "  (빈 칸은 입력하지 않음)")
+        if dup:
+            lines.append("← 내용이 완전히 같은 행이 %d건 있습니다(중복 등록 주의)" % dup)
+        for k in fields:
+            vals = [r[k] for r in snap if isinstance(r[k], (int, float)) and not isinstance(r[k], bool)]
+            if vals and len(vals) == len([r for r in snap if r[k] not in (None, "")]):
+                lines.append("수치 칸 %s: 최소 %s · 최대 %s · 합계 %s" % (k, min(vals), max(vals), round(sum(vals), 6)))
+        head, tail = list(range(min(8, len(snap)))), list(range(max(8, len(snap) - 2), len(snap)))
+        for i in head:
+            lines.append("#%d  %s" % (i + 1, " | ".join("%s=%s" % (k, show(snap[i][k])) for k in fields)))
+        if len(snap) > 10:
+            lines.append("… (%d건 생략) …" % (len(snap) - len(head) - len(tail)))
+        for i in tail:
+            lines.append("#%d  %s" % (i + 1, " | ".join("%s=%s" % (k, show(snap[i][k])) for k in fields)))
+        lines.append("승인하면 위 %d건만 한 번에 승인한 것으로 처리합니다. 입력값이 이 행과 정확히 같은 건만 묻지 않고 등록하고, 다르거나 이미 등록한 행이면 "
+                     "그 건은 다시 묻습니다. 중지하거나 %d분 동안 쓰지 않으면 승인이 취소됩니다." % (len(rows), int(BATCH_IDLE_TTL // 60)))
+        ok, feedback = self.io.approve(str(args.get("summary", "이 건들을 한 번에 승인할까요?")), lines)
+        self._batch = ({"target": target.name, "action": fa, "file": file, "rows": snap, "fields": fields,
+                        "consumed": set(), "until": time.time() + BATCH_IDLE_TTL} if ok else None)
+        return _ok_out({"approved": ok, "feedback": feedback, "count": len(rows), "fields": fields,
+                        "how": "한 건씩 set_fields로 ref {file, path:[행 순번(0부터), 칸 이름]}를 써서 입력하고 '%s'을(를) 누르세요." % fa} if ok
+                       else {"approved": False, "feedback": feedback})
 
     def _propose_plan(self, target: Target, args: dict, labels: dict[str, str] | None = None) -> ToolOutput:
         items = args.get("items") or []

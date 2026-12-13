@@ -93,6 +93,7 @@ class AgentSession:
             self.attach_store.clear()
         if self.execu is not None:
             self.execu._announced = 0
+            self.execu.reset_approvals()
 
     # ------------------------------------------------------------ 여러 창(GUI)
     @staticmethod
@@ -329,6 +330,8 @@ class AgentSession:
         """진행 중인 워커 동작을 멈춘다(비상정지와 같은 장치). 첨부 코드 실행도 멈춘다."""
         if self.code_runner is not None:
             self.code_runner.cancel()
+        if self.execu is not None:
+            self.execu.reset_approvals()  # 미리 받은 승인(계획·일괄)은 중지하면 모두 취소
         for c in self.clients:
             try:
                 getattr(c, "control", c.request)("stop", reason=reason)

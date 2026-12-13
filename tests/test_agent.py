@@ -34,6 +34,10 @@ class FakeWorker:
         if name == "set_field":
             self.values[a["field"]] = a["value"]
             return {"ok": True, "verified": True}
+        if name == "set_fields":
+            for it in a["items"]:
+                self.values[it["field"]] = it["value"]
+            return {"ok": True, "count": len(a["items"]), "failed": []}
         if name == "click":
             action = "click:" + a["button"]
             if a["button"] == "등록" and (a.get("approval"), action) not in self.tokens:
