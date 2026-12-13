@@ -35,7 +35,9 @@ def test_provider_list_shows_both_and_can_hide_antigravity(monkeypatch):
 def test_privacy_table_has_both_providers_with_links():
     for pid in ("claude_cli", "antigravity_cli"):
         p = W.privacy_for(pid)
-        assert p["url"].startswith("https://") and p["text"] and p["commercial"]
+        # 웹 설정 쪽이 있으면 그 주소, 없으면(Gemini: CLI 화면에서 바꿈) 따라 할 순서와 약관 주소
+        assert p["text"] and p["commercial"]
+        assert p["url"].startswith("https://") or (p["terminal"] and p["steps"] and p["doc_url"].startswith("https://"))
     assert W.privacy_for("unknown")["provider"].startswith("Claude")  # 모르는 값이면 기본 제공사
 
 

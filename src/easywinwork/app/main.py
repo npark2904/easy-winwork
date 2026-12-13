@@ -44,7 +44,10 @@ class App(QObject):
                  tray: bool = True):
         super().__init__()
         # 글자를 Windows 고유 방식(ClearType)으로 그린다. Qt Quick 기본(거리장)은 작은 글자가 번져 보인다. 창을 만들기 전에 정해야 한다.
-        QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.NativeTextRendering)
+        # 다만 배율이 125·150%처럼 소수이면 고유 방식은 '-'·'—' 같은 가는 획이 사라지거나 줄이 어긋나, 그때는 Qt 방식을 쓴다.
+        fractional = any(abs(s.devicePixelRatio() - round(s.devicePixelRatio())) > 0.01 for s in QGuiApplication.screens())
+        QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.QtTextRendering if fractional
+                                       else QQuickWindow.TextRenderType.NativeTextRendering)
         self.images = images or ImageStore()
         self.controller = controller or ChatController(images=self.images)
         self.images = self.controller.images
@@ -112,10 +115,13 @@ class App(QObject):
         t.setContextMenu(m)
         t.setToolTip("EasyWinWork")
         t.activated.connect(lambda r: self.show_window() if r == QSystemTrayIcon.ActivationReason.Trigger else None)
+        t.messageClicked.connect(self.show_window)
         t.show()
         return t
 
     def show_window(self) -> None:
+        if self.window.windowStates() & Qt.WindowState.WindowMinimized:
+            self.window.showNormal()
         self.window.show()
         self.window.raise_()
         self.window.requestActivate()

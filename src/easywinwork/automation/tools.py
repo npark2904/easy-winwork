@@ -103,6 +103,7 @@ class Toolbox:
         self.stop = stop or StopSwitch()
         self._depth = 0
         self._tin = 0  # 바깥 호출을 시작할 때의 마지막 사용자 입력 시각
+        self._seen_fills: dict[tuple[str, str], str] = {}  # (화면, 칸) → 그 칸을 채우는 것을 실제로 본 검색 칸(지도에 fills가 없을 때)
 
     @property
     def allow_foreground(self) -> bool:
@@ -329,7 +330,7 @@ class Toolbox:
             f = sc.field(n)
             mark = ("*" if f.required else "") + ("(검색)" if f.kind == "lookup" else "") + \
                    ("(목록)" if f.kind == "combo" else "") + ("(날짜)" if f.kind == "date" else "")+ \
-                   ("(임시)" if f.temp else "") + ("(자동)" if sc.filled_by(n) else "")
+                   ("(임시)" if f.temp else "") + ("(자동)" if self._filled_by(sc, n) else "")
             if isinstance(v, bool):
                 v = "☑" if v else "☐"
             else:
@@ -384,7 +385,7 @@ class Toolbox:
         """검색이 채워 주는 칸(업체명 등)은 직접 쓰지 않는다. 덮어쓰면 코드와 이름이 어긋난 채 저장될 수 있다.
         쓸 값이 이미 들어 있으면 그대로 성공으로 돌려주고(None이면 써도 되는 칸), 아니면 거절한다."""
         _, sc = self.s.current()
-        owner = sc.filled_by(f.name)
+        owner = self._filled_by(sc, f.name)
         if owner is None:
             return None
         cur = self.read(f, self._prepare(f))
@@ -538,8 +539,10 @@ class Toolbox:
         if lp is None:
             raise DriverError("검색 팝업 정보가 지도에 없습니다.", "unsupported")
         h = self._prepare(f)
-        w.set_text(h, keyword)
         _, sc = self.s.current()
+        before = None if f.lookup.fills else self._text_values(sc, f)  # 지도에 적혀 있지 않으면 무엇이 채워지는지 지켜본다
+        prev = self.read(f, h)
+        w.set_text(h, keyword)
         btn = self.s.locate(sc.field(f.lookup.button))
         w.post(btn, w.BM_CLICK)
         pop = self.s.wait_dialog(3.0, match=lp.match)
@@ -563,6 +566,15 @@ class Toolbox:
                                   "unsupported")
             pick = self._pick_row(rows, keyword, choose)
             if isinstance(pick, dict):
+                if pick["error"]["code"] == "no_result":  # 없는 값을 칸에 남겨 두지 않는다
+                    w.post(pop, w.WM_CLOSE)
+                    w.wait(lambda: not w.IsWindow(pop), 2.0)
+                    pop = 0
+                    w.set_text(h, "")
+                    left = self.read(f, h)
+                    pick["error"]["message"] += (" 칸에 남은 검색어는 지웠습니다." if not left else " 칸에 검색어가 남아 있으니 확인하세요.")
+                    if prev and prev != keyword:
+                        pick["error"]["message"] += " (검색 전 값: %s)" % prev
                 return pick
             w.post_click(grid, 40, lp.header_h + lp.row_h // 2)
             for _ in range(pick):
@@ -578,11 +590,34 @@ class Toolbox:
             if cf:
                 res["code"] = self.read(cf)
                 res["verified"] = bool(res["code"])
+            if before is not None:
+                filled = [n for n, v in self._text_values(sc, f).items() if v and v != before.get(n)]
+                for n in filled:
+                    self._seen_fills[(sc.screen, n)] = f.name
+                if filled:
+                    res["filled"] = filled  # 검색이 함께 채운 칸(이후 직접 쓰기를 막는다)
             return res
         finally:
             if pop and w.IsWindow(pop):
                 w.post(pop, w.WM_CLOSE)
                 w.wait(lambda: not w.IsWindow(pop), 2.0)
+
+    def _text_values(self, sc, search: Field) -> dict[str, str]:
+        """검색 전후를 견줄 글자·숫자 칸의 값(검색 칸 자신과 숨은 코드 칸은 뺀다)."""
+        out = {}
+        for x in sc.fields:
+            if x.kind not in ("text", "number", "lookup") or x.hidden or x.name in (search.name, search.lookup.code):
+                continue
+            try:
+                h = self.s.locate(x)
+                if not w.is_password(h):
+                    out[x.name] = str(self.read(x, h))
+            except (DriverError, w.TargetHung):
+                continue
+        return out
+
+    def _filled_by(self, sc, name: str) -> str | None:
+        return sc.filled_by(name) or self._seen_fills.get((sc.screen, name))
 
     @staticmethod
     def _pick_row(rows, keyword, choose):

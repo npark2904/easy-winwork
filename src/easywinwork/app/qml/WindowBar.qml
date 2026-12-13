@@ -24,6 +24,7 @@ Rectangle {
         MenuItem { text: (menu.access === "write" ? "✔ " : "    ") + "조작 (입력·클릭 가능, 위험 동작은 승인)"; onTriggered: controller.setAccess(menu.who, "write") }
         MenuItem { text: (menu.access === "read" ? "✔ " : "    ") + "참조만 (읽기만, 바꾸지 못함)"; onTriggered: controller.setAccess(menu.who, "read") }
         MenuSeparator {}
+        MenuItem { text: "    이 창이 어디 있는지 보기"; onTriggered: controller.showWindow(menu.who) }
         MenuItem { text: "    이 창 사용 끝"; onTriggered: controller.releaseWindow(menu.who) }
     }
 
@@ -44,7 +45,7 @@ Rectangle {
                 id: chip
                 activeFocusOnTab: true
                 Accessible.role: Accessible.Button
-                Accessible.name: name + ", " + (access === "read" ? "참조" : "조작") + ". Enter로 메뉴, Delete로 사용 끝"
+                Accessible.name: label + ", " + (access === "read" ? "참조" : "조작") + ". Enter로 메뉴, Delete로 사용 끝"
                 Keys.onPressed: (e) => {
                     if (e.key === Qt.Key_Right) { var n = chips.itemAt(index + 1); (n ? n : addChip).forceActiveFocus(); e.accepted = true }
                     else if (e.key === Qt.Key_Left) { var p = chips.itemAt(index - 1); if (p) p.forceActiveFocus(); e.accepted = true }
@@ -63,7 +64,7 @@ Rectangle {
                 RowLayout {
                     id: chipRow; anchors.centerIn: parent; spacing: 5
                     Rectangle { width: 7; height: 7; radius: 3.5; color: alive ? Theme.ok : Theme.sub }
-                    Text { text: name; color: Theme.text; font.bold: true; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily
+                    Text { text: label; color: Theme.text; font.bold: true; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily
                            elide: Text.ElideRight; Layout.maximumWidth: 280 }
                     Icon { name: access === "read" ? "eye" : "pointer"; size: 14; color: access === "read" ? Theme.sub : Theme.accent }
                     Text { text: access === "read" ? "참조" : "조작"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
@@ -73,7 +74,7 @@ Rectangle {
                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor; hoverEnabled: true
                     onClicked: chip.openMenu()
                     ToolTip.visible: containsMouse; ToolTip.delay: 500
-                    ToolTip.text: title + "\n" + (access === "read" ? "참조 전용: AI가 읽기만 합니다" : "조작 가능: 입력·클릭은 하되 위험 동작은 승인을 받습니다")
+                    ToolTip.text: title + "\nAI가 부르는 이름: " + name + "\n" + (access === "read" ? "참조 전용: AI가 읽기만 합니다" : "조작 가능: 입력·클릭은 하되 위험 동작은 승인을 받습니다")
                 }
             }
         }

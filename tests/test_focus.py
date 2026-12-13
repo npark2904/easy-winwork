@@ -60,7 +60,7 @@ def test_focus_rects_generic_control(mock):
     try:
         c.request("attach_generic", hwnd=mock.frame)
         ctl = c.call_tool("win_controls")["controls"]
-        ed = next(x for x in ctl if x["kind"] == "edit" and x["enabled"])
+        ed = next(x for x in ctl if x["kind"] == "edit" and x.get("enabled", True))
         res = c.control("focus_rects", hint={"control": ed["n"], "label": "입력칸"})
         assert res["exposed"] and res["boxes"][0]["label"] == "입력칸"
         assert c.control("focus_rects", hint={"control": 9999})["boxes"] == []

@@ -82,7 +82,8 @@ def main():
         elif cmd == "ECHO":
             reply = "%s|model=%s|conv=%s" % (rest, model, conv)
         half = len(reply) // 2
-        out({"event": "step_update", "step_update": {"step_index": step, "state": "ACTIVE", "step_type": "agent_response", "text_delta": reply[:half]}})
+        out({"event": "step_update", "step_update": {"step_index": step, "state": "ACTIVE", "step_type": "agent_response", "text_delta": reply[:half],
+                                                     "usage": {"input_tokens": 1, "output_tokens": 1}}})  # 같은 단계가 다시 알리면 마지막 값만 센다
         out({"event": "step_update", "step_update": {"step_index": step, "state": "DONE", "step_type": "agent_response", "text_delta": reply[half:],
                                                      "usage": {"input_tokens": 200, "output_tokens": 7, "cache_read_tokens": 50}}})
         out({"event": "result", "result": {"status": "SUCCESS", "response": reply}})

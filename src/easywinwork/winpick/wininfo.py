@@ -117,6 +117,20 @@ def window_rect(h) -> tuple[int, int, int, int]:
     return r.left, r.top, r.right, r.bottom
 
 
+class _FLASHWINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.UINT), ("hwnd", HWND), ("dwFlags", wt.DWORD), ("uCount", wt.UINT), ("dwTimeout", wt.DWORD)]
+
+
+def flash_window(h: int, times: int = 4) -> None:
+    """창을 앞으로 옮기지 않고 제목 줄·작업 표시줄만 깜빡인다."""
+    info = _FLASHWINFO(ctypes.sizeof(_FLASHWINFO), h, 3, times, 0)  # FLASHW_ALL
+    user32.FlashWindowEx(ctypes.byref(info))
+
+
+def is_minimized(h) -> bool:
+    return bool(IsIconic(h))
+
+
 def is_cloaked(h) -> bool:
     if dwmapi is None:
         return False

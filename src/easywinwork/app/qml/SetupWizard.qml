@@ -47,9 +47,8 @@ Dialog {
         }
     }
 
-    contentItem: ScrollView {
+    contentItem: AppScroll {
         id: sv
-        clip: true; contentWidth: availableWidth
         ColumnLayout {
             width: sv.availableWidth
             spacing: 12
@@ -68,7 +67,10 @@ Dialog {
                         Layout.fillWidth: true; implicitHeight: pr.implicitHeight + 20; radius: Theme.radius
                         color: wizard.provider === modelData.id ? Theme.accentWeak : Theme.panel
                         border.color: wizard.provider === modelData.id ? Theme.accent : Theme.border
-                        MouseArea { anchors.fill: parent; onClicked: wizard.chooseProvider(modelData.id) }
+                        MouseArea { anchors.fill: parent; onClicked: wizard.chooseProvider(modelData.id)
+                                    Accessible.role: Accessible.RadioButton; Accessible.name: "AI 선택: " + modelData.name
+                                    Accessible.checked: wizard.provider === modelData.id
+                                    Accessible.onPressAction: wizard.chooseProvider(modelData.id) }
                         ColumnLayout {
                             id: pr; anchors.fill: parent; anchors.margins: 10; spacing: 2
                             Text { text: modelData.name; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
@@ -77,63 +79,13 @@ Dialog {
                         }
                     }
                 }
-                // AI 연결 프로그램(CLI) 설치: 없을 때만 보인다(N7)
-                ColumnLayout {
-                    objectName: "wizCliBox"; visible: wizard.cliState !== "found" && wizard.cliState !== "checking"
-                    Layout.fillWidth: true; spacing: 6
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: 10
-                        Text { objectName: "wizCliText"; text: wizard.cliText; Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily
-                               color: wizard.cliState === "error" ? Theme.warn : Theme.text }
-                        AppButton { objectName: "wizCliInstall"; visible: wizard.cliState !== "installing"
-                                    text: wizard.cliState === "error" ? "다시 시도" : "설치"; primary: true
-                                    onClicked: wizard.installCli() }
-                        AppButton { objectName: "wizCliCancel"; visible: wizard.cliState === "installing"; text: "취소"
-                                    onClicked: wizard.cancelInstall() }
-                    }
-                    Rectangle {
-                        visible: wizard.cliState === "installing"; Layout.fillWidth: true; implicitHeight: 6; radius: 3; color: Theme.border
-                        Rectangle { height: parent.height; radius: 3; color: Theme.accent
-                                    width: wizard.cliProgress < 0 ? parent.width * 0.15 : parent.width * wizard.cliProgress }
-                    }
-                }
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 10
-                    visible: wizard.cliState === "found" || wizard.cliState === "checking"
-                    Text { objectName: "wizAuthText"; text: controller.authText; Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily
-                           color: controller.authOk ? Theme.ok : Theme.warn }
-                    AppButton { objectName: "wizLogin"; text: controller.authOk ? "다시 로그인" : "로그인"; primary: !controller.authOk
-                                onClicked: controller.login() }
-                }
+                CliBox { prefix: "wiz"; Layout.fillWidth: true }   // 설치(없을 때만)·로그인
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                        text: "로그인을 누르면 브라우저가 열립니다. 로그인을 마치면 이 화면이 저절로 다음으로 넘어갑니다." }
             }
 
             // ---- 2. 대화 학습 사용 끄기 권장
-            ColumnLayout {
-                visible: dlg.cur === "privacy"; Layout.fillWidth: true; spacing: 10
-                Rectangle {
-                    Layout.fillWidth: true; implicitHeight: pv.implicitHeight + 20; radius: Theme.radius; color: Theme.toolBg
-                    ColumnLayout {
-                        id: pv; anchors.fill: parent; anchors.margins: 10; spacing: 6
-                        Text { objectName: "wizPrivacyName"; text: wizard.privacy.provider; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
-                        Text { text: wizard.privacy.text; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.text; font.family: Theme.fontFamily }
-                        Text { text: wizard.privacy.commercial; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall
-                               font.family: Theme.fontFamily }
-                        Text { text: wizard.privacy.note; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall
-                               font.family: Theme.fontFamily }
-                    }
-                }
-                RowLayout {
-                    spacing: 8
-                    AppButton { objectName: "wizPrivacyOpen"; text: wizard.privacy.button; primary: true; onClicked: wizard.openPrivacyLink() }
-                    AppButton { visible: wizard.privacy.doc_url !== ""; text: "공식 도움말"; onClicked: wizard.openPrivacyDoc() }
-                }
-                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
-                       text: "앱은 계정 설정을 대신 바꾸지 않고 링크만 엽니다. 설정을 마쳤으면 아래 단추를 눌러 주세요(앱이 직접 확인할 수는 없습니다)." }
-                AppButton { objectName: "wizAck"; text: wizard.trainingAcked ? "✓ 확인했습니다" : "확인했습니다"; enabled: !wizard.trainingAcked
-                            onClicked: wizard.ackTraining() }
-            }
+            PrivacyBox { prefix: "wiz"; visible: dlg.cur === "privacy"; Layout.fillWidth: true }
 
             // ---- 3. 브라우저 연결(설정 안내 부품을 그대로 쓴다)
             BrowserGuide {
@@ -160,14 +112,16 @@ Dialog {
         }
     }
 
-    footer: RowLayout {
-        spacing: 8
-        Item { width: 8 }
-        AppButton { objectName: "wizBack"; text: "이전"; visible: wizard.index > 0 && dlg.cur !== "finish"; onClicked: wizard.back() }
-        Item { Layout.fillWidth: true }
-        AppButton { objectName: "wizSkip"; text: "나중에"; visible: dlg.cur !== "finish"; onClicked: wizard.skip() }
-        AppButton { objectName: "wizNext"; text: dlg.cur === "finish" ? "시작하기" : "다음"; primary: true
-                    enabled: dlg.cur === "finish" || dlg.curDone; onClicked: wizard.next() }
-        Item { width: 8 }
+    footer: Item {
+        implicitHeight: 62
+        RowLayout {
+            anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 16; anchors.topMargin: 10; anchors.bottomMargin: 14
+            spacing: 8
+            AppButton { objectName: "wizBack"; text: "이전"; visible: wizard.index > 0 && dlg.cur !== "finish"; onClicked: wizard.back() }
+            Item { Layout.fillWidth: true }
+            AppButton { objectName: "wizSkip"; text: "나중에"; visible: dlg.cur !== "finish"; onClicked: wizard.skip() }
+            AppButton { objectName: "wizNext"; text: dlg.cur === "finish" ? "시작하기" : "다음"; primary: true
+                        enabled: dlg.cur === "finish" || dlg.curDone; onClicked: wizard.next() }
+        }
     }
 }

@@ -216,7 +216,11 @@ def verify(zip_path: Path, keep: bool = False, log=print) -> list[str]:
             if r.returncode != 0:
                 fails.append("번들 Claude CLI 실행 실패:\n" + r.stdout + r.stderr)
         else:
-            log("[4] Claude CLI: (이 zip에는 없음)")
+            # 앱이 내려받을 CLI 버전을 알 수 있어야 한다(번들을 빼도 SDK의 버전 기록은 남는다)
+            r = run(py, "from easywinwork.agent.backends.claude_install import tested_version; print(tested_version())", root)
+            log("[4] Claude CLI: 없음(첫 실행 때 받음, 버전 %s)" % (r.stdout.strip() or "?"))
+            if r.returncode != 0 or not r.stdout.strip():
+                fails.append("내려받을 CLI 버전을 알 수 없다:\n" + r.stdout[-800:] + r.stderr[-800:])
 
         fails += check_launcher(top)
     finally:

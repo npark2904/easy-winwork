@@ -1,4 +1,4 @@
-"""배포 zip 빌드 → 새 폴더에 풀어 GUI·워커가 뜨는지 확인(CLI는 크기 때문에 뺀 zip으로 시험)."""
+"""배포 zip 빌드 → 새 폴더에 풀어 GUI·워커가 뜨는지 확인(기본 zip은 CLI 없음)."""
 from __future__ import annotations
 
 import sys
@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(not (ROOT / "doc" / "EasyWinProbe" / "python" / 
 def test_build_zip_has_expected_layout_and_no_dev_files(tmp_path):
     import build_app_zip as b
 
-    zp = b.build(tmp_path, no_cli=True, stamp="t")
+    zp = b.build(tmp_path, stamp="t")
     with zipfile.ZipFile(zp) as z:
         names = z.namelist()
     assert "EasyWinWork/app/python/python.exe" in names
@@ -40,5 +40,21 @@ def test_build_zip_extracts_and_runs(tmp_path):
     import build_app_zip as b
     import verify_app_zip as v
 
-    zp = b.build(tmp_path, no_cli=True, stamp="t")
+    zp = b.build(tmp_path, stamp="t")
     assert v.verify(zp, log=lambda *a: None) == []
+
+
+def test_make_tree_keeps_user_data(tmp_path):
+    import build_app_zip as b
+
+    zp = tmp_path / "p.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("EasyWinWork/app/new.txt", "new")
+    old = tmp_path / "out" / "EasyWinWork" / "app"
+    (old / "data").mkdir(parents=True)
+    (old / "data" / "settings.json").write_text("mine", encoding="utf-8")
+    (old / "old.txt").write_text("old", encoding="utf-8")
+    tree = b.make_tree(zp, tmp_path / "out")
+    assert (tree / "app" / "data" / "settings.json").read_text(encoding="utf-8") == "mine"
+    assert (tree / "app" / "new.txt").is_file() and not (tree / "app" / "old.txt").exists()
+    assert not (tmp_path / "out" / ".data_keep").exists()

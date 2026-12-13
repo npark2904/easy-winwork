@@ -24,6 +24,7 @@ PICK = "pick"  # 지정 카드
 IMAGE = "image"  # 이미지 카드
 NOTICE = "notice"
 USAGE = "usage"
+QUOTA = "quota"  # 구독 한도 알림(Claude CLI가 상태가 바뀔 때 준다)
 DONE = "done"
 PROGRESS = "progress"  # 일괄 처리 진행: done/total/label (총 개수를 알 때만 막대 길이가 정해진다)
 ERROR = "error"

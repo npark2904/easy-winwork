@@ -33,6 +33,12 @@ set_field·read_field·click 등에 그대로 씁니다.
 """
 
 
+ATTACH_BRIEF = """
+## 파일
+- 사용자가 결과를 파일로 달라고 하면 run_python으로 out/에 만든 뒤 export_file로 전달합니다. 첨부 파일을 읽는 자세한 방법은 첨부가 오면 함께 안내됩니다.
+"""
+
+
 ATTACH = """
 ## 첨부 파일 (run_python, view_attachment)
 - 사용자가 파일을 첨부하면 요청 뒤에 [첨부 파일 …] **목록**이 붙습니다. 목록에는 이름·종류·크기·시트 이름 같은 정보만 있고 **내용은 읽지 않은 상태**입니다. \
@@ -63,7 +69,7 @@ openpyxl, pypdf, 표준 라이브러리(zipfile, csv, json, re, xml 등)만 쓸 
 GENERIC = """
 ## 화면 지도가 없는 프로그램(일반 모드, win_* 도구)
 대상 목록에 '일반 모드'라고 적힌 프로그램은 화면 지도가 없어서 get_state·set_field 같은 칸 이름 도구를 쓸 수 없고 win_* 도구만 씁니다.
-1. 먼저 win_state로 조작 방식과 열린 창을 봅니다. 조작 방식에 'UI Automation'이 쓸 만하면(최신 앱) win_uia_tree로 요소를 번호로 보고 \
+1. 조작 방식은 [사용 중인 창] 설명에 적혀 있습니다. 적혀 있지 않거나 새 창이 떴는지 확인해야 할 때만 win_state를 부릅니다. 조작 방식에 'UI Automation'이 쓸 만하면(최신 앱) win_uia_tree로 요소를 번호로 보고 \
 win_uia_do(click/toggle/select/set)로 조작하는 것이 가장 정확합니다. 표준 컨트롤은 win_controls의 번호(win_read, win_type, win_click)로, \
 그 외 자체 그림으로 그려진 부분은 win_screenshot으로 보고 그림 속 좌표(x, y)로 win_click 합니다. 클릭·동작에는 무엇을 하는지 label을 꼭 적습니다.
 2. **조작마다 결과를 확인합니다.** 클릭·입력 뒤에는 win_screenshot(필요하면 region으로 확대)이나 win_read로 기대한 대로 되었는지 \
@@ -82,7 +88,7 @@ needs_foreground가 나오면 허용 설정이 꺼진 것이니 사용자에게 
 WEB = """
 ## 브라우저 탭(웹 모드, web_* 도구)
 대상 목록에 '웹 모드'라고 적힌 프로그램은 전용 브라우저(앱의 '웹 열기'로 연 창)에서 페이지의 요소(DOM)를 직접 읽고 조작합니다. 칸 이름 도구(get_state, set_field)는 쓰지 않습니다.
-1. 먼저 web_state로 탭을 보고, web_snapshot으로 보이는 입력칸·버튼·링크를 번호(ref)와 함께 봅니다. 번호는 페이지가 바뀌면(이동·팝업·클릭 뒤) 달라지므로 \
+1. 바로 web_snapshot으로 보이는 입력칸·버튼·링크를 번호(ref)와 함께 봅니다(다른 탭이 필요할 때만 web_state). 번호는 페이지가 바뀌면(이동·팝업·클릭 뒤) 달라지므로 \
 다시 web_snapshot을 부릅니다. 긴 페이지는 query로 걸러 보거나 web_text로 글자만 읽습니다.
 2. 입력은 web_fill, 목록은 web_select, 체크는 web_check, 누르기는 web_click(label에 무엇을 누르는지 꼭 적기)입니다. \
 **조작마다 결과를 확인합니다**: web_fill은 읽어서 확인한 값을 돌려주고, 클릭 뒤에는 web_text나 web_snapshot으로 결과를 봅니다.
@@ -135,13 +141,17 @@ PLAN_FIRST = """
 
 
 def system_prompt(targets_text: str, generic: bool = False, web: bool = False, multi: bool = False, plan_first: bool = False,
-                  excel: bool = False) -> str:
-    return (SYSTEM.format(targets=targets_text) + ATTACH + (GENERIC if generic else "") + (WEB if web else "") + (EXCEL if excel else "")
+                  excel: bool = False, attach: bool = True) -> str:
+    return (SYSTEM.format(targets=targets_text) + (ATTACH if attach else ATTACH_BRIEF) + (GENERIC if generic else "") + (WEB if web else "") + (EXCEL if excel else "")
             + (MULTI if multi else "") + (PLAN_FIRST if plan_first else ""))
 
 
-def system_for(execu) -> str:
-    """도구 실행층(ToolExecutor)의 현재 대상에 맞는 시스템 프롬프트. 어떤 AI 방식이든 같은 글을 쓴다."""
+def system_for(execu, families: set[str] | None = None, attach: bool = True) -> str:
+    """도구 실행층(ToolExecutor)의 현재 대상에 맞는 시스템 프롬프트. 어떤 AI 방식이든 같은 글을 쓴다.
+    families를 주면 그 창 종류의 안내만 싣는다(도중에 바꿀 수 있는 방식: Antigravity)."""
+    if families is not None:
+        return system_prompt(execu.describe_targets(), generic="generic" in families, web="web" in families, excel="excel" in families,
+                             multi=execu.dynamic, plan_first=bool(getattr(execu, "plan_first", False)), attach=attach)
     return system_prompt(execu.describe_targets(),
                          generic=execu.dynamic or any(t.generic and not t.web and not t.excel for t in execu.targets.values()),
                          web=execu.dynamic or any(t.web for t in execu.targets.values()),

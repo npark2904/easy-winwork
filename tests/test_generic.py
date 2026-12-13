@@ -38,7 +38,7 @@ def approve(g, res):
 
 def wide_edit(g):
     """글자 수 제한이 없을 법한 넓은 입력칸."""
-    return next(c for c in g.call("win_controls")["controls"] if c["kind"] == "edit" and c["enabled"] and c["pos"][2] >= 100)
+    return next(c for c in g.call("win_controls")["controls"] if c["kind"] == "edit" and c.get("enabled", True) and c["pos"][2] >= 100)
 
 
 def test_detect_adapter_mockapp(mock):
@@ -189,7 +189,7 @@ def test_executor_generic_end_to_end(mock):
         assert all("approval" not in s.input_schema.get("properties", {}) for s in ex.specs())
 
         ctl = json.loads(ex.run("win_controls", {}).text)["controls"]
-        ed = next(c for c in ctl if c["kind"] == "edit" and c["enabled"] and c["pos"][2] >= 100)
+        ed = next(c for c in ctl if c["kind"] == "edit" and c.get("enabled", True) and c["pos"][2] >= 100)
         out = ex.run("win_type", {"text": "실행층 시험", "control": ed["n"], "replace": True})
         r = json.loads(out.text)
         assert r["ok"] and r["verified"] is True

@@ -1,6 +1,6 @@
 """사내 PC 배포용 EasyWinWork 패키지(zip)를 만든다. 설치 없이 풀어서 쓰는 방식.
 
-    uv run python scripts/build_app_zip.py [--out release] [--no-cli] [--keep-source] [--x86-python 폴더]
+    uv run python scripts/build_app_zip.py [--out release] [--with-cli] [--keep-source] [--x86-python 폴더]
 
 구성(zip 안의 맨 위 폴더 EasyWinWork/. 사용자가 보는 것은 EasyWinWork.exe·읽어보세요.txt 둘뿐이고 나머지는 app/ 안):
     python/            임베디드 Python 3.12(64bit) + 필요한 라이브러리(.venv에서 복사, 개발용·시험용·안 쓰는 Qt 부품은 뺌)
@@ -10,7 +10,9 @@
     python32/          (선택, --x86-python) 32bit 워커용 Python. 32bit 프로그램을 조작해야 할 때만.
 
 사전 준비: doc/EasyWinProbe/python(임베디드 3.12.8 64bit, HANDOFF 7장)과 .venv(uv sync)가 있어야 한다.
-Claude CLI(claude_agent_sdk/_bundled, 약 295MB)는 기본으로 넣는다. 대상 PC에 claude CLI가 따로 설치돼 있으면 --no-cli로 뺄 수 있다.
+AI 연결 프로그램(CLI)은 넣지 않는다: 첫 실행의 설정 마법사가 공식 주소에서 받아 data/cli/에 설치한다(N7). 내려받기를 못 하는 PC에만
+--with-cli로 Claude CLI(claude_agent_sdk/_bundled, 약 295MB)를 넣는다.
+이미 있는 release/EasyWinWork/app/data(대화 기록·설정·설치한 CLI)는 실행 폴더를 새로 풀어도 남긴다.
 데이터(data/: 대화 기록·설정·규칙 사전)는 넣지 않는다. 처음 실행할 때 만들어진다. API 키·로그인 정보도 넣지 않는다.
 """
 from __future__ import annotations
@@ -95,12 +97,19 @@ def build_launcher() -> bytes | None:
 def make_icon(dst: Path) -> bool:
     """프로그램 아이콘(파란 둥근 사각형 + E)을 PNG 내장 .ico로 만든다. PySide6가 없으면 아이콘 없이 간다."""
     try:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-        from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPixmap
+        from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+        from PySide6.QtWidgets import QApplication
     except Exception:  # noqa: BLE001
         return False
-    app = QGuiApplication.instance() or QGuiApplication([])
+    # 같은 프로세스(자동 시험)에서 이어 쓰므로 창 부품까지 되는 QApplication을 만들고, 화면 없는 설정은 남기지 않는다.
+    had = os.environ.get("QT_QPA_PLATFORM")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        app = QApplication.instance() or QApplication([])
+    finally:
+        if had is None:
+            os.environ.pop("QT_QPA_PLATFORM", None)
     images = []
     for size in (256, 48, 32, 16):
         pm = QPixmap(size, size)
@@ -162,7 +171,8 @@ AI가 업무 프로그램(Fiti 등)의 창을 대신 조작해 입력·조회를
 1. 압축을 풉니다. 쓰기 권한이 있는 폴더(바탕화면·문서 등)에 푸세요. Program Files 같은 곳은 피하세요.
 2. EasyWinWork.exe 를 더블클릭합니다. (이 파일 하나면 됩니다. 나머지는 app 폴더 안의 부품이니 지우거나 옮기지 마세요.)
    - Windows 보안 경고가 뜨면 "추가 정보 → 실행". 회사 보안 프로그램이 막으면 우회하지 말고 보안팀에 허용을 요청하세요(app\\문서\\보안팀_자료.md).
-3. 처음 한 번: 화면 왼쪽 아래 "설정 → AI 연결 → 로그인"을 눌러 Claude 계정으로 로그인합니다(브라우저가 열립니다).
+3. 처음 한 번: 설정 마법사가 뜹니다. 쓸 AI(Claude 또는 Gemini)를 고르고 "설치"를 누르면 연결 프로그램을 인터넷에서 받습니다(약 300MB, 한 번만).
+   설치가 끝나면 "로그인"을 눌러 그 AI의 구독 계정으로 로그인합니다(브라우저가 열립니다). 나중에 바꾸려면 화면 왼쪽 아래 "설정".
 4. 입력창 위의 "＋ 창 추가"(또는 입력창에서 @)로 AI가 쓸 창을 고르고(읽기만 하려면 "참조", 입력까지 맡기려면 "조작"), 채팅으로 요청합니다. 창은 여러 개를 동시에 쓸 수 있습니다.
    - 등록·저장·삭제 같은 되돌리기 어려운 동작은 항상 승인 카드가 먼저 나옵니다.
    - 긴급 중지: 화면의 중지 버튼 또는 Ctrl+Alt+Q.
@@ -206,7 +216,7 @@ def crlf(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
 
 
-def collect(no_cli: bool, x86: Path | None, keep_source: bool = False) -> list[tuple[Path | bytes, str]]:
+def collect(with_cli: bool, x86: Path | None, keep_source: bool = False) -> list[tuple[Path | bytes, str]]:
     items: list[tuple[Path | bytes, str]] = []
     if not (EMB / "python.exe").is_file():
         raise SystemExit(f"임베디드 Python이 없습니다: {EMB} (HANDOFF 7장)")
@@ -228,7 +238,7 @@ def collect(no_cli: bool, x86: Path | None, keep_source: bool = False) -> list[t
         rel = p.relative_to(SITE)
         if skip_site(rel, slim=not keep_source):
             continue
-        if no_cli and rel.parts[:2] == ("claude_agent_sdk", "_bundled"):
+        if not with_cli and rel.parts[:2] == ("claude_agent_sdk", "_bundled"):
             continue
         items.append((p, f"{TOP}/app/python/Lib/site-packages/{rel.as_posix()}"))
     # 3) 프로그램 코드와 화면 지도
@@ -270,12 +280,12 @@ def collect(no_cli: bool, x86: Path | None, keep_source: bool = False) -> list[t
     return items
 
 
-def build(out_dir: Path, no_cli: bool = False, x86: Path | None = None, stamp: str | None = None,
+def build(out_dir: Path, with_cli: bool = False, x86: Path | None = None, stamp: str | None = None,
           keep_source: bool = False) -> Path:
-    items = collect(no_cli, x86, keep_source)
+    items = collect(with_cli, x86, keep_source)
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = stamp or dt.date.today().strftime("%Y%m%d")
-    name = f"EasyWinWork_{stamp}{'_nocli' if no_cli else ''}.zip"
+    name = f"EasyWinWork_{stamp}{'_with_cli' if with_cli else ''}.zip"
     zp = out_dir / name
     if zp.exists():
         zp.unlink()
@@ -306,13 +316,27 @@ def build(out_dir: Path, no_cli: bool = False, x86: Path | None = None, stamp: s
 
 
 def make_tree(zp: Path, out_dir: Path) -> Path:
-    """zip을 풀어 바로 실행해 볼 수 있는 폴더(release/EasyWinWork)를 만든다. 기존 폴더는 지우고 새로 만든다."""
+    """zip을 풀어 바로 실행해 볼 수 있는 폴더(release/EasyWinWork)를 만든다. 기존 폴더는 지우고 새로 만들되,
+    사용자의 app/data(대화 기록·설정·설치한 CLI)는 남긴다. data를 옮길 수 없으면(앱 실행 중) 아무것도 지우지 않고 멈춘다."""
     import shutil
 
     tree = out_dir / TOP
-    shutil.rmtree(tree, ignore_errors=True)
-    with zipfile.ZipFile(zp) as z:
-        z.extractall(out_dir)
+    data, keep = tree / "app" / "data", out_dir / ".data_keep"
+    if keep.exists():
+        raise SystemExit(f"지난번에 옮겨 둔 사용자 데이터가 남아 있습니다. 확인한 뒤 옮기거나 지우세요: {keep}")
+    if data.is_dir():
+        try:
+            data.rename(keep)
+        except OSError as e:
+            raise SystemExit(f"사용자 데이터를 옮길 수 없습니다. EasyWinWork를 닫고 다시 실행하세요: {data} ({e})") from e
+    try:
+        shutil.rmtree(tree, ignore_errors=True)
+        with zipfile.ZipFile(zp) as z:
+            z.extractall(out_dir)
+    finally:
+        if keep.is_dir():
+            (tree / "app").mkdir(parents=True, exist_ok=True)
+            keep.rename(tree / "app" / "data")
     return tree
 
 
@@ -325,11 +349,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "release"))
     ap.add_argument("--no-tree", action="store_true", help="풀린 폴더는 만들지 않고 zip만")
-    ap.add_argument("--no-cli", action="store_true", help="Claude CLI(약 295MB)를 넣지 않는다")
+    ap.add_argument("--with-cli", action="store_true", help="Claude CLI(약 295MB)를 함께 넣는다(기본은 첫 실행 때 내려받기)")
     ap.add_argument("--keep-source", action="store_true", help="소스(.py)를 그대로 넣고 Qt 부품도 줄이지 않는다(개발 확인용)")
     ap.add_argument("--x86-python", default=None, help="32bit 임베디드 Python 폴더(선택)")
     a = ap.parse_args()
-    zp = build(Path(a.out), a.no_cli, Path(a.x86_python) if a.x86_python else None, keep_source=a.keep_source)
+    zp = build(Path(a.out), a.with_cli, Path(a.x86_python) if a.x86_python else None, keep_source=a.keep_source)
     mb = zp.stat().st_size / 1e6
     print(f"만들었습니다: {zp} ({mb:.0f} MB)")
     if not a.no_tree:

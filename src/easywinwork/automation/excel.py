@@ -48,6 +48,18 @@ def _err(code: str, message: str, **extra) -> dict:
     return {"ok": False, "error": {"code": code, "message": message, **extra}}
 
 
+def _unwrap(values):
+    """모델이 값을 JSON 글자로 한 번 더 감싸 보내는 경우('"검토일"', '[["a"]]')를 풀어 쓴다. 승인 카드에는 푼 값이 보인다."""
+    if isinstance(values, str) and len(values) >= 2 and values[0] + values[-1] in ('""', "[]"):
+        try:
+            out = json.loads(values)
+        except ValueError:
+            return values
+        if isinstance(out, (str, list)):
+            return out
+    return values
+
+
 class _Bad(Exception):
     def __init__(self, res: dict):
         self.res = res
@@ -60,7 +72,7 @@ TOOL_SPECS = [
      {"type": "object", "properties": {"sheet": {"type": "string"}, "range": {"type": "string"}, "what": {"type": "string", "enum": ["values", "formulas"]}}, "required": []}),
     ("xl_write", "범위에 값을 쓴다. values는 2차원 배열(또는 한 칸이면 값 하나). 쓰기 전에 통합 문서 사본을 뜨고 사용자 승인(바뀌는 칸과 값 표시)을 받으며, 쓴 뒤 다시 읽어 확인한다. "
      "글자가 '='로 시작하면 기본적으로 수식이 아니라 글자로 넣는다. 수식을 넣으려면 formulas=true.",
-     {"type": "object", "properties": {"sheet": {"type": "string"}, "range": {"type": "string"}, "values": {}, "formulas": {"type": "boolean"}, "approval": {"type": "string"}},
+     {"type": "object", "properties": {"sheet": {"type": "string"}, "range": {"type": "string"}, "values": {"type": "array", "items": {"type": "array"}, "description": "행의 목록. 한 칸이면 [[\"검토일\"]]"}, "formulas": {"type": "boolean"}, "approval": {"type": "string"}},
       "required": ["range", "values"]}),
     ("xl_run", "파이썬 코드를 통합 문서 객체에 대해 실행한다(피벗·차트·서식·정렬 등 xl_write로 어려운 것). 변수: app(엑셀), wb(통합 문서), ws(활성 시트), "
      "sheet(이름)(시트 가져오기), Range(주소)(활성 시트 범위), math. print로 출력, 결과는 result 변수에 넣는다. 저장·다른 이름 저장·매크로 실행·파일 열기·import 등은 쓸 수 없다. "
@@ -289,6 +301,7 @@ class ExcelToolbox:
             return _err("protected_view", "제한된 보기(Protected View)라 편집할 수 없습니다. 사용자가 엑셀에서 '편집 사용'을 눌러야 합니다.")
         if bool(self._com(lambda: ws.ProtectContents)):
             return _err("sheet_protected", "시트가 보호되어 있어 쓸 수 없습니다. 사용자가 보호를 해제해야 합니다.")
+        values = _unwrap(values)
         grid = values if isinstance(values, list) and values and isinstance(values[0], list) else ([values] if isinstance(values, list) else [[values]])
         if isinstance(values, list) and values and not isinstance(values[0], list):
             grid = [list(values)]  # 1차원은 한 행

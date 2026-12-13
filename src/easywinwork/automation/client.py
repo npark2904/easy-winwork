@@ -11,7 +11,8 @@ import sys
 import tempfile
 import time
 from ctypes import wintypes as wt
-from multiprocessing.connection import Client
+from multiprocessing import AuthenticationError
+from multiprocessing.connection import Client, Listener
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -27,12 +28,14 @@ class WorkerError(RuntimeError):
 
 
 class WorkerClient:
-    def __init__(self, address: str, authkey: bytes, timeout=20.0, proc=None):
+    def __init__(self, address: str, authkey: bytes, timeout=20.0, proc=None, conns=None):
+        """conns: 워커가 앱에 접속해 온 (주 연결, 제어 연결). 주면 접속을 시도하지 않는다(관리자 워커)."""
         self.address = address
         self.proc = proc
+        self._reconnect = conns is None  # 워커가 접속해 온 연결은 앱이 다시 열 수 없다
         end = time.time() + timeout
         last = None
-        while True:
+        while conns is None:
             try:
                 self.conn = Client(address, family="AF_PIPE", authkey=authkey)
                 break
@@ -46,6 +49,8 @@ class WorkerClient:
         self._authkey = authkey
         self._ctl = None  # 제어용 두 번째 연결(중지·재개). 도구 호출이 오래 걸려도 막히지 않는다
         self._ctl_lock = threading.Lock()
+        if conns is not None:
+            self.conn, self._ctl = conns
 
     def request(self, method: str, **params):
         with self._lock:
@@ -61,6 +66,8 @@ class WorkerClient:
         """중지·재개 같은 급한 요청. 도구 호출 중이어도 기다리지 않도록 별도 연결로 보낸다(워커는 연결마다 스레드)."""
         with self._ctl_lock:
             if self._ctl is None:
+                if not self._reconnect:
+                    raise OSError("워커 제어 연결이 끊겼습니다.")
                 self._ctl = Client(self.address, family="AF_PIPE", authkey=self._authkey)
             try:
                 self._id += 1
@@ -120,6 +127,44 @@ def _runas(exe: str, params: str, cwd: str) -> int:
     return sei.hProcess
 
 
+def _accept(listener, address: str, authkey: bytes, count: int, timeout: float) -> list:
+    """워커가 접속하기를 timeout초까지 기다린다. Listener.accept에는 시간 제한이 없어 다른 스레드에서 받는다."""
+    got: list = []
+    done, give_up = threading.Event(), threading.Event()
+
+    def work():
+        try:
+            while len(got) < count and not give_up.is_set():
+                try:
+                    conn = listener.accept()
+                except (AuthenticationError, EOFError):
+                    continue  # 키가 다른 접속은 버린다
+                got.append(conn)
+        except OSError:
+            pass
+        finally:
+            done.set()
+
+    def wake():  # 기다리는 accept를 깨운다
+        try:
+            Client(address, family="AF_PIPE", authkey=authkey).close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    t = threading.Thread(target=work, daemon=True, name="eww-accept")
+    t.start()
+    done.wait(timeout)
+    if len(got) < count:
+        give_up.set()
+        if not done.is_set():
+            threading.Thread(target=wake, daemon=True).start()
+            t.join(5)
+        for conn in got:
+            conn.close()
+        raise RuntimeError("워커에 연결하지 못했습니다: %d초 안에 접속이 오지 않았습니다." % timeout)
+    return got
+
+
 def python_for(mode: str) -> str:
     if mode == "x86":
         for cand in (VENV32_PY, EMBED32_PY):
@@ -141,16 +186,22 @@ def launch_worker(mode="normal", app="mockapp", hotkey=True, timeout=30.0) -> Wo
     if not hotkey:
         args.append("--no-hotkey")
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    proc = None
-    if mode == "admin":
-        _runas(py, subprocess.list2cmdline(args), str(ROOT))
-    else:
+    proc = listener = None
+    try:
+        if mode == "admin":
+            # 관리자 프로세스가 만든 파이프는 일반 권한 앱이 열 수 없다(WinError 5). 그래서 앱이 파이프를 만들고
+            # 관리자 워커가 접속해 온다(--connect). 서로 authkey를 확인한다.
+            listener = Listener(pipe, family="AF_PIPE", authkey=authkey)
+            _runas(py, subprocess.list2cmdline(args + ["--connect"]), str(ROOT))
+            conns = _accept(listener, pipe, authkey, 2, timeout)
+            return WorkerClient(pipe, authkey, conns=conns)
         err = open(LOG_DIR / "worker-stderr.txt", "ab")
         proc = subprocess.Popen([py, *args], cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=err,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
-    try:
         return WorkerClient(pipe, authkey, timeout=timeout, proc=proc)
     finally:
+        if listener is not None:
+            listener.close()
         if os.path.exists(keyfile):
             time.sleep(0.5)
             try:

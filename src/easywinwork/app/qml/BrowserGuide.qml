@@ -108,7 +108,7 @@ ColumnLayout {
         visible: g.waiting
         Layout.fillWidth: true; radius: Theme.radius; implicitHeight: allowText.implicitHeight + 16; color: Theme.warnBg
         Text { id: allowText; anchors.fill: parent; anchors.margins: 8; wrapMode: Text.Wrap; color: Theme.warn; font.family: Theme.fontFamily
-               text: "④ 브라우저에 '원격 디버깅을 허용하시겠습니까?' 창이 뜹니다. 여기서 허용을 눌러 주세요. 연결되는 동안 브라우저 위쪽에 '자동화 소프트웨어가 제어 중' 띠가 보입니다." }
+               text: "④ 브라우저에 '원격 디버깅을 허용하시겠습니까?' 창이 뜹니다. 여기서 허용을 눌러 주세요. 연결되는 동안 브라우저 위쪽에 '자동화 소프트웨어가 제어 중' 띠가 보입니다.\n이 창은 브라우저의 보안 장치라 연결할 때마다(브라우저를 껐다 켠 뒤에도) 다시 뜨며, 앱이 대신 누를 수 없습니다." }
     }
     Text { visible: controller.myBrowserState === "error"; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.danger
            font.family: Theme.fontFamily; text: "연결하지 못했습니다: " + controller.myBrowserMessage }

@@ -42,6 +42,11 @@ class WorkerLike(Protocol):
     def call_tool(self, name: str, **args) -> dict: ...
 
 
+# 결과 상한이 있을 때의 기본 인자(한글 1자 3바이트). 넘치면 방식이 쪽을 나누고, 쪽을 더 읽는 호출은 대화 전체를 다시 읽혀 비싸다
+RESULT_DEFAULTS = {"web_text": {"max": lambda b: max(1500, b // 3 - 200)}, "web_snapshot": {"limit": lambda b: 60},
+                   "win_uia_tree": {"limit": lambda b: 80}}
+
+
 @dataclass
 class Target:
     name: str  # AI·화면이 부르는 이름: '창 제목 — 프로그램'(예: 시험 접수 — fiti). 칩·@목록·AI가 같은 이름을 쓴다
@@ -190,7 +195,9 @@ class ToolExecutor:
         self.io = io
         self._lock = threading.Lock()  # 워커 연결은 한 번에 하나씩(병렬 도구 호출 대비)
         self._pre: dict | None = None  # 계획 승인으로 미리 허락된 위험 동작
+        self._confirmed: set[str] = set()  # 이번 요청에서 입력해도 된다고 확인한 창(조작 창이 여럿일 때)
         self._batch: dict | None = None  # 일괄 승인: {target, action, file, rows(승인 당시 사본), fields, consumed, until}
+        self.result_budget = 0  # 도구 결과를 한 번에 받을 수 있는 바이트 수(0이면 제한 없음). AI 방식이 정한다
         self.allow_screenshots = True  # 설정: 화면 캡처를 AI에게 보내도 되는가
         self.preapprove_plan = True  # 설정: 계획 승인 후 그 버튼은 다시 묻지 않는가
         self.rules = None  # RuleStore(규칙 사전). 있으면 find_rules·save_rule 도구와 요청 앞 주입을 쓴다
@@ -255,6 +262,25 @@ class ToolExecutor:
                                          " — 참조 전용(읽기 도구만 가능)" if t.access == "read" else ""))
         return "[사용 중인 창]\n" + "\n".join(lines)
 
+    # ------------------------------------------------------------ 창 종류(도구 목록을 줄여 보내는 방식용)
+    def families(self) -> set[str]:
+        """지금 쓰는 창의 종류(mapped·generic·web·excel)."""
+        return {"excel" if t.excel else "web" if t.web else "generic" if t.generic else "mapped" for t in self.targets.values()}
+
+    def specs_for(self, families: set[str], specs: list[ToolSpec]) -> list[ToolSpec]:
+        """specs에서 지금 종류에 필요 없는 창 도구를 뺀 것(안내용 목록일 뿐이고, 쓸 수 있는지는 실행할 때 검사한다)."""
+        if not self.dynamic:
+            return list(specs)
+        keep: set[str] = set()
+        everything: set[str] = set()
+        for fam, items in self.catalogs.items():
+            names = {d["name"] for d in items}
+            everything |= names
+            if fam in families:
+                keep |= names
+        mapped_only = () if "mapped" in families else ("propose_plan", "propose_batch", "pick_target")
+        return [s for s in specs if (s.name not in everything or s.name in keep) and s.name not in mapped_only]
+
     # ------------------------------------------------------------ 도구 목록
     def specs(self) -> list[ToolSpec]:
         multi = len(self.targets) > 1
@@ -290,6 +316,7 @@ class ToolExecutor:
             new = self.store.items[self._announced:]
             self._announced = len(self.store.items)
             text = text + "\n\n" + self.store.manifest(new)
+        self._confirmed.update(n for n in self.targets if "@" + n in text)  # 사용자가 @로 지정한 창은 다시 묻지 않는다
         if self.dynamic:
             brief = self.window_brief()
             if brief != self._brief_sig:
@@ -329,6 +356,7 @@ class ToolExecutor:
     def begin_request(self, precise: bool = False) -> None:
         """사용자 요청 하나가 시작될 때 Runner가 부른다. 어려움 신호 세기를 0으로 되돌린다(정밀 모델로 시작했으면 신호를 세지 않는다)."""
         self.escalation.begin(precise)
+        self._confirmed.clear()
 
     def _maybe_escalate(self, name: str, out: ToolOutput) -> None:
         if self.escalate_cb is None:
@@ -346,17 +374,17 @@ class ToolExecutor:
             go = True
         else:
             opts = ["%s로 계속" % label, "그대로 계속"]
-            ans = self.io.ask("이 작업이 어려워 보입니다: %s. 더 정확한 정밀 모델(%s)로 이어갈까요? "
-                              "정밀 모델은 기본 모델보다 사용량을 훨씬 많이 씁니다(단가 약 20배). 이번 요청이 끝나면 기본 모델로 돌아옵니다." % (reason, label), opts)
+            ans = self.io.ask("이 작업이 어려워 보입니다: %s. 더 똑똑한 모델(%s)로 이어갈까요? "
+                              "더 똑똑한 모델은 기본 모델보다 사용량을 훨씬 많이 씁니다(단가 약 20배). 이번 요청이 끝나면 기본 모델로 돌아옵니다." % (reason, label), opts)
             go = ans == opts[0]
         if not go:
             return
         try:
             self.escalate_cb()
         except Exception as e:  # noqa: BLE001 - 전환에 실패해도 요청은 기본 모델로 계속한다
-            self.io.event(Event("notice", {"level": "warn", "text": "정밀 모델로 바꾸지 못해 기본 모델로 계속합니다: %s" % e}))
+            self.io.event(Event("notice", {"level": "warn", "text": "더 똑똑한 모델로 바꾸지 못해 기본 모델로 계속합니다: %s" % e}))
             return
-        self.io.event(Event("notice", {"level": "info", "text": "%s이(가) 어려워 보여 정밀 모델(%s)로 이어갑니다. 이번 요청이 끝나면 기본 모델로 돌아갑니다." % (reason, label)}))
+        self.io.event(Event("notice", {"level": "info", "text": "%s이(가) 어려워 보여 더 똑똑한 모델(%s)로 이어갑니다. 이번 요청이 끝나면 기본 모델로 돌아갑니다." % (reason, label)}))
 
     def _run(self, name: str, args: dict) -> ToolOutput:
         if name == "ask_user":
@@ -396,6 +424,12 @@ class ToolExecutor:
             return _err_out("wrong_program", "'%s'에서는 쓸 수 없는 도구입니다. 가능한 도구: %s"
                             % (target.name, ", ".join(sorted(self.target_tools.get(target.name, set())))))
         args.pop("approval", None)  # AI가 토큰을 지어내도 쓰지 않는다
+        if self.result_budget:  # 긴 결과를 내는 도구의 기본 크기를 한 번에 받을 수 있는 크기로(AI가 직접 정하면 그대로)
+            for key, val in RESULT_DEFAULTS.get(name, {}).items():
+                args.setdefault(key, val(self.result_budget))
+        declined = self._confirm_window(target, name)
+        if declined is not None:
+            return _to_output(declined)
         if name in XL_BACKUP_TOOLS:
             args.pop("backup_dir", None)
             if self.backup_dir:
@@ -611,10 +645,15 @@ class ToolExecutor:
             self.io.event(Event("notice", {"text": "승인된 계획에 따라 '%s'을(를) 실행합니다." % label}))
             ok, feedback = True, ""
         else:
-            lines = ["대상: %s" % target.name, "동작: %s" % action] + self._source_lines(target) + [str(x) for x in res["error"].get("detail", [])]
+            lines = ["대상: %s" % self.label_of(target)] + self._source_lines(target) + [str(x) for x in res["error"].get("detail", [])]
             if why:
                 lines.append("일괄 승인 대상이 아니라 이 건은 따로 확인합니다: %s" % why)
-            ok, feedback = self.io.approve("위험 동작 '%s'을(를) 실행할까요?" % label, lines)
+            if action.startswith(("win_session:", "web_session:")):
+                title = "이 창에서 AI가 클릭·입력을 시작해도 될까요?"
+                lines.append("승인하면 10분 동안은 다시 묻지 않고 진행합니다(저장·전송·삭제 같은 동작은 그때마다 확인).")
+            else:
+                title = "'%s' — 지금 진행할까요?" % label
+            ok, feedback = self.io.approve(title, lines)
         if not ok:
             return {"ok": False, "error": {"code": "user_declined",
                                            "message": "사용자가 '%s' 실행을 거절했습니다. 다시 시도하지 마세요." % label,
@@ -627,6 +666,31 @@ class ToolExecutor:
         elif row_i is not None:
             self._batch["consumed"].discard(row_i)  # 등록이 안 됐으면 그 행은 다시 쓸 수 있다
         return res
+
+    def label_of(self, t: Target) -> str:
+        """화면(승인 카드)에 보일 대상 이름. 창 제목이 추가할 때와 달라졌으면(브라우저 탭 이동 등) 지금 제목을 보여 준다."""
+        now = " ".join((t.title or "").split())
+        head = t.name.split(" — ")[0].rstrip("…0123456789 ")
+        if not now or now.startswith(head):
+            return t.name
+        short = now if len(now) <= 40 else now[:39] + "…"
+        return "%s — %s" % (short, t.program) if t.program and t.program.casefold() not in short.casefold() else short
+
+    def _confirm_window(self, target: Target, name: str) -> dict | None:
+        """조작 창이 둘 이상이고 요청에 @로 지정하지 않았으면, 화면 지도 창의 첫 입력 전에 창을 확인받는다.
+        (일반·웹·엑셀 창은 처음 조작할 때 이미 승인을 받는다.) 거절하면 오류 결과를 돌려준다."""
+        if target.generic or target.web or target.excel or name in READ_ONLY or target.name in self._confirmed:
+            return None
+        if sum(1 for t in self.targets.values() if t.access == "write") < 2:
+            return None
+        ok, feedback = self.io.approve("이 창에 입력해도 될까요?",
+                                       ["대상: %s" % self.label_of(target),
+                                        "조작할 수 있는 창이 여러 개라, 이번 요청에서 이 창에 처음 입력하기 전에 확인합니다."])
+        if ok:
+            self._confirmed.add(target.name)
+            return None
+        return {"ok": False, "error": {"code": "user_declined", "message": "사용자가 '%s' 창에 입력하는 것을 거절했습니다. 어느 창인지 다시 확인하세요." % target.name,
+                                       "feedback": feedback}}
 
     def _rules_tool(self, name: str, args: dict) -> ToolOutput:
         from ..knowledge.rules import KIND_LABEL, RuleError

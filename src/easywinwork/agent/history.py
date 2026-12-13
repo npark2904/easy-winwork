@@ -171,7 +171,7 @@ class HistoryRecorder:
             self._write("user", {"text": d.get("text", ""), "attachments": names})
             if not self._titled:
                 self._titled = True
-                self.store.set_title(self.conv_id, str(d.get("text", ""))[:40])
+                self.store.set_title(self.conv_id, " ".join(str(d.get("text", "")).split())[:40])
         elif k == E.TEXT:
             self._write("ai", {"text": d.get("text", "")})
         elif k == E.TEXT_DELTA:

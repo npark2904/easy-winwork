@@ -920,7 +920,6 @@ def s_wizard(tmp):
         gui.window.resize(1200, 800)
         ctl._browser_status_fn = status
         ctl.refreshAuth = lambda: ctl._authDone.emit(dict(auth))
-        ctl.wizard.advance_delay_ms = 0
         opened = []
         ctl.openLink = lambda url: opened.append(url)
         return gui, ctl, opened
@@ -957,13 +956,18 @@ def s_wizard(tmp):
     click(gui, "wizAck")
     pump(lambda: cur(ctl) == "browser", 5, "확인 후 브라우저 단계")
     assert ctl.settings.training_ack == ["claude_cli"] and ctl.settings.wizard_steps["privacy"] == "done"
-    # 3) 브라우저: 스위치가 켜지면 자동 감지로 마침 단계로
+    # 3) 브라우저: 스위치가 켜지면 자동으로 알아채되, 넘어가는 것은 사용자가 '다음'을 눌러서
     pump(lambda: any(r["kind"] == "chrome" for r in ctl.browserStatus), 5, "브라우저 상태")
     guide = dlg.findChild(QObject, "wizBrowser")
     assert guide is not None and "설정 필요" in dlg.findChild(QObject, "guideState").property("text")
     check_qml(gui)
     browser["state"] = "ready"
-    pump(lambda: cur(ctl) == "finish", 8, "브라우저 감지 후 마침")
+    pump(lambda: "설정 필요" not in dlg.findChild(QObject, "guideState").property("text"), 8, "브라우저 감지")
+    for _ in range(30):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    assert cur(ctl) == "browser"  # 저절로 넘어가지 않는다
+    click(gui, "wizNext")
+    assert cur(ctl) == "finish"
     assert ctl.settings.wizard_steps == {"ai": "done", "privacy": "done", "browser": "done"}
     check_qml(gui)
     click(gui, "wizNext")
@@ -1138,6 +1142,8 @@ def s_provider_switch(tmp):
     assert "Google" in box("aiLoginHint").property("text")
     assert ctl.preciseModelLabel == "Gemini 4 Neon (High)"
     ctl.setSetting("model", "gemini-4-neon-low")
+    assert ctl.settings.agy_model == "gemini-4-hydrogen-high" and ctl.settingsDirty  # 설정 창에서는 '저장'을 눌러야 반영된다
+    ctl.applySettings()
     assert ctl.settings.agy_model == "gemini-4-neon-low" and ctl.settings.model == "claude-haiku-5-5"
     QMetaObject.invokeMethod(dlg, "close", Qt.ConnectionType.DirectConnection)
     ctl.wizard.chooseProvider("claude_cli")

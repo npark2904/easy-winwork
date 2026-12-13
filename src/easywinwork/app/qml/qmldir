@@ -9,3 +9,6 @@ AppSwitch 1.0 AppSwitch.qml
 AppComboBox 1.0 AppComboBox.qml
 AppSpinBox 1.0 AppSpinBox.qml
 AppTabButton 1.0 AppTabButton.qml
+CliBox 1.0 CliBox.qml
+PrivacyBox 1.0 PrivacyBox.qml
+AppScroll 1.0 AppScroll.qml

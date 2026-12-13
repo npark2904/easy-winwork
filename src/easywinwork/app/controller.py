@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
+import copy
 import csv
 import json
 import os
@@ -31,12 +33,26 @@ from ..agent.usage import DEFAULT_PATH as USAGE_PATH, UsageStore
 from ..agent.backends import providers
 from ..agent.types import Event
 from ..knowledge.rules import RuleStore
+from .fxrate import fetch_usd_krw
 from .learn import LearnController
 from .models import BlockModel, CHAT_ROLES, DictModel, ImageStore
 from .templates import DEFAULT_PATH as TEMPLATES_PATH, TemplateStore
 from .wizard import SetupWizard
 
 TOOL_LABEL = {
+    # 일반 창
+    "win_state": "창 상태 보기", "win_screenshot": "화면 캡처", "win_controls": "화면 구성 보기", "win_read": "글 읽기",
+    "win_windows": "창 목록 보기", "win_use_window": "창 바꾸기", "win_set_text": "글 입력", "win_select": "목록 선택",
+    "win_check": "체크 바꾸기", "win_click": "클릭", "win_type": "글자 치기", "win_key": "키 누르기", "win_menu": "메뉴 고르기",
+    "win_scroll": "스크롤", "win_wait": "기다리는 중",
+    # 웹
+    "web_state": "탭 목록 보기", "web_use_tab": "탭 바꾸기", "web_snapshot": "화면 읽기", "web_text": "글 읽기",
+    "web_screenshot": "화면 캡처", "web_fill": "칸 입력", "web_insert_rich": "본문 넣기", "web_select": "목록 선택",
+    "web_check": "체크 바꾸기", "web_click": "클릭", "web_press": "키 누르기", "web_navigate": "주소 열기", "web_wait": "기다리는 중",
+    # 엑셀·첨부·기타
+    "xl_state": "엑셀 상태 보기", "xl_read": "셀 읽기", "xl_write": "셀 쓰기", "xl_run": "엑셀 작업 실행",
+    "run_python": "첨부 읽기·계산", "view_attachment": "첨부 그림 보기", "export_file": "파일 저장", "request_window": "창 요청",
+    "find_rules": "규칙 찾기", "propose_batch": "일괄 승인 요청", "get_request_images": "붙인 그림 보기",
     "get_state": "화면 읽기", "read_field": "칸 읽기", "set_field": "칸 입력", "set_fields": "칸 입력",
     "select_option": "목록 선택", "list_options": "목록 보기", "toggle": "체크 바꾸기", "set_date": "날짜 입력",
     "lookup": "검색", "click": "버튼 누르기", "read_grid": "표 읽기", "read_dialog": "알림창 읽기",
@@ -146,6 +162,9 @@ class ChatController(QObject):
     quoteRequested = Signal(str)  # 답변 인용: 입력창에 > 로 붙여 넣는다
     templatesChanged = Signal()
     usageChanged = Signal()
+    _rateDone = Signal(int)
+    quotaChanged = Signal()
+    _quotaDone = Signal(str, object, str)
     contextChanged = Signal()
     webOpenRequested = Signal()  # 창 추가 대화상자에서 '웹 브라우저 열기'를 골랐다 → 화면이 주소 입력창을 연다
     browserGuideRequested = Signal(str, int, str, str)  # 내 브라우저 설정 안내를 띄운다: (브라우저 종류, 기다리는 창 번호·0이면 설정만, 창 클래스, 창 제목)
@@ -165,7 +184,7 @@ class ChatController(QObject):
         self._progress_done = 0
         self._progress_total = 0
         self.attach = DictModel(["key", "name", "kind", "size", "state", "note"], self)
-        self.use = DictModel(["name", "title", "access", "kind", "alive", "note"], self)  # 지금 AI가 쓰는 창
+        self.use = DictModel(["name", "label", "title", "access", "kind", "alive", "note"], self)  # 지금 AI가 쓰는 창
         self.openwins = DictModel(["hwnd", "title", "exe", "cls", "elevated", "badges", "mapped", "label"], self)  # 사용 중이 아닌 열린 창
         self.runlog = DictModel(["ts", "label", "name", "ok", "elapsed", "args", "summary", "write", "done"], self)
         self.io = GuiIO(self._emit)
@@ -233,6 +252,15 @@ class ChatController(QObject):
         except Exception:  # noqa: BLE001
             pass
         self._authDone.connect(self._on_auth_done)
+        self._draft: dict | None = None  # 설정 창이 열려 있는 동안의 저장 전 값(저장을 눌러야 settings에 들어간다)
+        self._rate_fn = fetch_usd_krw if settings_path is None else None  # 시험에서는 인터넷에 나가지 않는다
+        self._rateDone.connect(self._on_rate_done)
+        self._quota_fn = providers.quota  # 시험에서 바꿔 끼운다
+        self._quota: list[dict] = []  # 남은 한도(Antigravity: 조회, Claude: 요청 중에 받은 알림)
+        self._quota_note = ""
+        self._quota_busy = False
+        self._quota_for = ""
+        self._quotaDone.connect(self._on_quota_done)
         self._auth_text, self._auth_ok, self._startup_auth = "확인 중…", False, False
         self._turnFinished.connect(self._on_turn_finished)
         self._flush_timer = QTimer(self, interval=33, timeout=self._flush)  # 글자 늘어남은 초당 약 30번만 그린다
@@ -244,6 +272,7 @@ class ChatController(QObject):
 
     # ---- 대화가 길어졌을 때 안내(너무 일찍 뜨지 않게: 요청 한 번의 입력이 10만 토큰을 넘으면 Haiku 단가가 약 5배라 그 직전에 알린다)
     CONTEXT_WARN_TOKENS = 80_000
+    CONTEXT_WARN_GEMINI = 40_000  # Gemini는 캐시가 덜 걸려 긴 대화가 구독 한도를 빨리 깎는다
 
     def _get_ctx_long(self): return self._ctx_long
     contextLong = Property(bool, _get_ctx_long, notify=contextChanged)
@@ -349,8 +378,14 @@ class ChatController(QObject):
         self._auth_ok = bool(st.get("logged_in"))
         plan = ("(%s)" % st["plan"]) if st.get("plan") else ""
         if self._startup_auth and not self._auth_ok:
-            self._add(kind="notice", level="warn", text="AI에 로그인되어 있지 않습니다. 왼쪽 아래 **설정 → AI 연결 → 로그인**을 눌러 %s 계정으로 로그인하세요(브라우저가 열립니다)."
+            self._add(kind="notice", level="warn", action="settings_ai",
+                      text="AI에 로그인되어 있지 않습니다. 오른쪽 단추를 눌러 %s 계정으로 로그인하세요(브라우저가 열립니다)."
                       % providers.info(self.settings.ai_provider)["name"])
+        elif self._auth_ok:  # 시작 때 넣은 '로그인 안 됨' 안내는 로그인하면 바로 고쳐 쓴다(줄 번호가 밀리지 않게 지우지 않는다)
+            for i, it in enumerate(self.chat.items):
+                if it.get("action") == "settings_ai":
+                    self.chat.update(i, level="info", action="", text="%s 로그인이 확인됐습니다. 이제 요청을 보낼 수 있습니다."
+                                     % providers.info(self.settings.ai_provider)["name"])
         self._startup_auth = False
         self._auth_text = ("로그인됨 %s" % plan).strip() if self._auth_ok else "로그인이 필요합니다" + (": " + st["error"] if st.get("error") else "")
         self.authChanged.emit()
@@ -379,10 +414,12 @@ class ChatController(QObject):
     def _fmt_usage(a: dict, krw: int) -> str:
         if not a["requests"]:
             return "아직 없음"
+        txt = "요청 %s회 · 입력 %s · 출력 %s 토큰" % (format(a["requests"], ","), format(a["input"], ","), format(a["output"], ","))
+        if a.get("unknown") and not a.get("known"):
+            return txt + " · 비용 알 수 없음"
         usd = a["cost"]
         money = "$%.2f" % usd if usd >= 0.01 else "$%.4f" % usd
-        txt = "요청 %s회 · 입력 %s · 출력 %s 토큰 · 약 %s (약 %s원)" % (
-            format(a["requests"], ","), format(a["input"], ","), format(a["output"], ","), money, format(int(round(usd * krw)), ","))
+        txt += " · 약 %s (약 %s원)" % (money, format(int(round(usd * krw)), ","))
         if a.get("unknown"):
             txt += " · 단가를 모르는 모델 요청은 금액에서 빠짐"
         return txt
@@ -395,7 +432,7 @@ class ChatController(QObject):
     def usageRows(self):
         if self.usage is None:
             return [{"label": "사용 통계", "text": "저장소를 열지 못했습니다."}]
-        r, krw = self.usage.summary(), self.settings.usd_krw
+        r, krw = self.usage.summary(), self._rate_of(self._view())
         rows = [{"label": "오늘", "text": self._fmt_usage(r["today"], krw)},
                 {"label": "이번 달", "text": self._fmt_usage(r["month"], krw)},
                 {"label": "전체", "text": self._fmt_usage(r["total"], krw)
@@ -403,8 +440,9 @@ class ChatController(QObject):
         mm = self.usage.by_model(time.mktime(time.strptime(time.strftime("%Y-%m-01"), "%Y-%m-%d")))
         if len(mm) > 1 or any(x["model"] != providers.current_models(self.settings)[0] for x in mm):
             rows.append({"label": "모델별(이번 달)", "text": " / ".join(
-                "%s %s회 · $%.4f" % (model_label(x["model"]), format(x["requests"], ","), x["cost"]) for x in mm)})
-        if r["month"]["requests"]:
+                "%s %s회 · %s" % (model_label(x["model"]), format(x["requests"], ","),
+                                 "비용 알 수 없음" if x["cost"] is None else "$%.4f" % x["cost"]) for x in mm)})
+        if r["month"]["requests"] and r["month"]["known"]:
             p = r["projected_month"]
             rows.append({"label": "이번 달 예상", "text": "약 $%.2f (약 %s원) — 지금까지의 사용 속도로 %d일을 채운다고 가정%s" % (
                 p, format(int(round(p * krw)), ","), r["days_in_month"], " (쓴 기간이 짧아 많이 틀릴 수 있음)" if r["elapsed_days"] < 5 else "")})
@@ -417,15 +455,145 @@ class ChatController(QObject):
         self.usageChanged.emit()
         self.toast.emit("사용 통계를 지웠습니다.")
 
+    # ---- 환율: 자동값(하루 한 번)과 직접 정한 값
+    @staticmethod
+    def _rate_of(s: Settings) -> int:
+        return s.usd_krw if s.usd_krw_manual else (s.usd_krw_auto or s.usd_krw)
+
+    @Slot()
+    def refreshRate(self) -> None:
+        """설정의 사용량 화면을 열 때: 오늘 아직 안 가져왔으면 환율을 뒤에서 가져온다."""
+        fn = self._rate_fn
+        if fn is None or self.settings.usd_krw_date == time.strftime("%Y-%m-%d"):
+            return
+
+        def work():
+            v = fn()
+            if v:
+                self._rateDone.emit(v)
+
+        threading.Thread(target=work, daemon=True, name="eww-rate").start()
+
+    @Slot(int)
+    def _on_rate_done(self, v: int) -> None:
+        self.settings.usd_krw_auto, self.settings.usd_krw_date = v, time.strftime("%Y-%m-%d")
+        self.applySettings_quiet()
+        self.settingsChanged.emit()
+        self.usageChanged.emit()
+
+    # ---- 남은 구독 한도
+    QUOTA_WINDOW = {"weekly": "주간", "5h": "5시간", "five_hour": "5시간", "seven_day": "주간",
+                    "seven_day_opus": "주간(Opus)", "seven_day_sonnet": "주간(Sonnet)", "overage": "추가 사용"}
+
+    @Property("QVariantList", notify=quotaChanged)
+    def quotaRows(self):
+        return self._quota if self._quota_for == self.settings.ai_provider else []
+
+    @Property(str, notify=quotaChanged)
+    def quotaNote(self):
+        if self._quota_for == self.settings.ai_provider:
+            return self._quota_note
+        return ""
+
+    @staticmethod
+    def _reset_text(when: float) -> str:
+        return time.strftime("%m월 %d일 %H:%M에 다시 참", time.localtime(when)) if when else ""
+
+    @Slot()
+    def refreshQuota(self) -> None:
+        pid = self.settings.ai_provider
+        if self._quota_for != pid:
+            self._quota, self._quota_note, self._quota_for = [], "", pid
+        if pid != "antigravity_cli":
+            if not self._quota:
+                self._quota_note = "Claude는 남은 양을 따로 물어볼 수 없어, 요청하는 동안 CLI가 알려 줄 때만 표시합니다(보통 한도에 가까울 때)."
+            self.quotaChanged.emit()
+            return
+        if self._quota_busy or self._rate_fn is None and self._quota_fn is providers.quota:  # 시험에서는 진짜 CLI를 부르지 않는다
+            return
+        self._quota_busy, self._quota_note = True, "확인하는 중…"
+        self.quotaChanged.emit()
+        fn = self._quota_fn
+
+        def work():
+            try:
+                self._quotaDone.emit(pid, fn(pid), "")
+            except Exception as e:  # noqa: BLE001
+                self._quotaDone.emit(pid, None, str(e))
+
+        threading.Thread(target=work, daemon=True, name="eww-quota").start()
+
+    @Slot(str, object, str)
+    def _on_quota_done(self, pid: str, rows, err: str) -> None:
+        self._quota_busy = False
+        if pid != self.settings.ai_provider:
+            return
+        out = []
+        for r in rows or []:
+            when = 0.0
+            if r.get("reset"):
+                try:
+                    when = calendar.timegm(time.strptime(r["reset"][:19], "%Y-%m-%dT%H:%M:%S"))
+                except ValueError:
+                    pass
+            out.append({"label": "%s · %s 한도" % (r["group"].replace(" Models", ""), self.QUOTA_WINDOW.get(r["window"], r["window"])),
+                        "remaining": r["remaining"],
+                        "text": "%d%% 남음%s" % (round(r["remaining"] * 100), " · " + self._reset_text(when) if when and r["remaining"] < 1 else "")})
+        self._quota, self._quota_for = out, pid
+        self._quota_note = err or ("" if out else "표시할 한도 정보가 없습니다.")
+        self.quotaChanged.emit()
+
+    def _on_quota_event(self, d: dict) -> None:
+        """Claude CLI가 요청 중에 알려 준 한도 상태."""
+        if d.get("utilization") is None:
+            return
+        if self._quota_for != self.settings.ai_provider:
+            self._quota, self._quota_for = [], self.settings.ai_provider
+        kind = str(d.get("type") or "")
+        left = max(0.0, 1.0 - float(d["utilization"]))
+        label = "Claude · %s 한도" % self.QUOTA_WINDOW.get(kind, kind or "구독")
+        row = {"label": label, "remaining": left, "text": ("%d%% 남음 · %s" % (round(left * 100), self._reset_text(d.get("resets_at") or 0))).rstrip(" ·")}
+        self._quota = [r for r in self._quota if r["label"] != label] + [row]
+        self._quota_note = "마지막 요청 때 받은 값입니다."
+        self.quotaChanged.emit()
+
+    # ---- 설정 창: 저장 전 값
+    def _view(self) -> Settings:
+        """화면에 보일 설정: 설정 창에서 바꿨지만 아직 저장하지 않은 값을 덮어쓴 사본."""
+        if not self._draft:
+            return self.settings
+        s = copy.copy(self.settings)
+        for k, v in self._draft.items():
+            setattr(s, k, v)
+        return s
+
+    @Slot()
+    def beginSettingsEdit(self) -> None:
+        self._draft = {}
+        self.settingsChanged.emit()
+
+    @Slot()
+    def cancelSettingsEdit(self) -> None:
+        """저장하지 않고 닫음: 바꾼 값을 버린다."""
+        draft, self._draft = self._draft, None
+        if draft:
+            self.settingsChanged.emit()
+            self.usageChanged.emit()
+
+    @Property(bool, notify=settingsChanged)
+    def settingsDirty(self):
+        return bool(self._draft)
+
     @Property("QVariantMap", notify=settingsChanged)
     def settingsMap(self):
-        s = self.settings
+        s = self._view()
         model, precise = providers.current_models(s)
         return {"model": model, "effort": s.effort, "model_precise": precise, "auto_escalate": s.auto_escalate, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
                 "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "theme": s.theme, "font_scale": s.font_scale,
-                "always_on_top": s.always_on_top, "notify": s.notify, "plan_first": s.plan_first, "usd_krw": s.usd_krw}
+                "always_on_top": s.always_on_top, "notify": s.notify, "plan_first": s.plan_first, "usd_krw": self._rate_of(s), "usd_krw_manual": s.usd_krw_manual,
+                "usd_krw_auto": s.usd_krw_auto, "usd_krw_date": s.usd_krw_date}
 
     @Property(str, constant=True)
     def hotkeyText(self):
@@ -456,7 +624,7 @@ class ChatController(QObject):
         for c in self._store.conversations():
             if hits is not None and c["id"] not in hits:
                 continue
-            self.convs.append({"id": c["id"], "title": c["title"] or "(제목 없음)",
+            self.convs.append({"id": c["id"], "title": " ".join((c["title"] or "").split()) or "(제목 없음)",
                                "updated": time.strftime("%m-%d %H:%M", time.localtime(c["updated"])),
                                "active": c["id"] == self._conv_id, "pinned": bool(c.get("pinned"))})
 
@@ -517,6 +685,9 @@ class ChatController(QObject):
     def _apply(self, ev: Event) -> None:
         self._recorder(ev)
         k, d = ev.kind, ev.data
+        if k == E.QUOTA:
+            self._on_quota_event(d)
+            return
         if k == E.PROGRESS:
             self._set_progress(int(d.get("done", 0)), int(d.get("total", 0)))
             return
@@ -571,14 +742,18 @@ class ChatController(QObject):
             t, tot = d.get("turn"), d.get("total")
             if t is not None:
                 inp = t.input_tokens + t.cache_read_tokens + t.cache_write_tokens
-                txt = "입력 %d · 출력 %d · 왕복 %d회" % (inp, t.output_tokens, d.get("num_turns", 0))
+                last = int(d.get("last_context") or 0)  # 마지막 모델 호출에 실린 문맥(알려 주는 방식만)
+                txt = "입력 %d · 출력 %d · 모델 호출 %d회" % (inp, t.output_tokens, d.get("num_turns", 0))
+                if last:
+                    txt += " · 마지막 문맥 %d" % last
                 self._set("_status", "이번 요청: " + txt, self.statusChanged)
                 models = d.get("models") or []
                 if models:  # 답변마다 어느 모델이 처리했는지 작게 표시(정밀로 이어갔으면 둘 다)
                     txt += " · 모델 " + " → ".join(model_label(m) for m in models)
                 self._add(kind="footer", text=txt)
-                per_round = inp / max(1, int(d.get("num_turns", 1) or 1))  # 요청 안의 왕복 평균(마지막 왕복보다 작게 나오므로 안내는 보수적으로 늦게 뜬다)
-                if per_round >= self.CONTEXT_WARN_TOKENS and not self._ctx_dismissed:
+                # 문맥 크기: 마지막 호출 값을 알면 그것(Gemini), 모르면 요청 안의 왕복 평균(실제보다 작게 나와 안내가 늦게 뜬다)
+                context = last or inp / max(1, int(d.get("num_turns", 1) or 1))
+                if context >= (self.CONTEXT_WARN_GEMINI if last else self.CONTEXT_WARN_TOKENS) and not self._ctx_dismissed:
                     self._set_ctx(True)
                 if self.usage is not None:
                     try:
@@ -692,6 +867,11 @@ class ChatController(QObject):
             payload["shot"] = {"id": key, "origin": shot.get("origin"), "src_size": shot.get("src_size"),
                                "shown_size": shot.get("shown_size")}
         self._add(kind=kind, cardId=d["card_id"], state="active", payload=payload, summary="")
+        if kind == E.APPROVE and len(self.session.targets) >= 2:  # 창이 여럿이면 어느 창인지 바로 보여 준다
+            for line in payload.get("lines") or []:
+                if str(line).startswith("대상: "):
+                    self.showWindow(str(line)[4:])
+                    break
 
     # ----------------------------------------------------------------- QML이 부르는 것: 보내기·중지
     @Slot(str)
@@ -709,7 +889,7 @@ class ChatController(QObject):
         seed = self._recap() if self._need_seed else ""  # 이번 요청 앞까지의 대화(TURN_START 전에 만든다)
         self._need_seed = False
         if self._title == "새 대화":
-            self._title = (text or ready[0].att.name)[:30]
+            self._title = " ".join((text or ready[0].att.name).split())[:30]
             self.titleChanged.emit()
         self.session.conversation_name = self._title  # 규칙 사전 출처에 남길 대화 이름
         # 첨부는 내용을 글로 넣지 않는다: 작업 폴더에 복사하고 목록만 알린다(목록은 AI에게 가는 요청에 ToolExecutor가 붙인다)
@@ -977,7 +1157,7 @@ class ChatController(QObject):
     def _refresh_use(self) -> None:
         self.use.clear()
         for t in self.session.targets:
-            self.use.append({"name": t.name, "title": t.title or t.name, "access": t.access,
+            self.use.append({"name": t.name, "label": self.session.execu_label(t), "title": t.title or t.name, "access": t.access,
                              "kind": "excel" if t.excel else "web" if t.web else "generic" if t.generic else "mapped", "alive": True,
                              "note": t.description})
         names = [t.name for t in self.session.targets]
@@ -1037,6 +1217,33 @@ class ChatController(QObject):
             self._refresh_use()
             self._poll_windows()
 
+    @Slot(str)
+    def showWindow(self, name_or_label: str) -> None:
+        """'이 창이 어디 있는지 보기': 대상 창 둘레에 잠깐 테두리를 그리고 작업 표시줄에서 깜빡인다(창을 앞으로 옮기지 않는다)."""
+        t = next((x for x in self.session.targets if name_or_label in (x.name, self.session.execu_label(x))), None)
+        if t is None or not t.hwnd:
+            self.toast.emit("그 창을 찾지 못했습니다.")
+            return
+        try:
+            from ..winpick.wininfo import flash_window, is_minimized, window_rect
+
+            flash_window(t.hwnd)
+            if is_minimized(t.hwnd):
+                self.toast.emit("그 창은 최소화되어 있습니다. 작업 표시줄에서 깜빡이는 창입니다.")
+                return
+            rect = window_rect(t.hwnd)
+        except OSError:
+            self.toast.emit("그 창의 위치를 알 수 없습니다.")
+            return
+        from .overlay import FocusMarker
+
+        if self._focus is None:
+            self._focus = FocusMarker()
+        self._focus_token += 1
+        token = self._focus_token
+        self._focus.show_boxes(rect, [{"rect": [rect[0] + 10, rect[1] + 6, rect[2] - 10, rect[3] - 10], "label": ""}])
+        QTimer.singleShot(2500, lambda: self._hide_focus() if token == self._focus_token else None)
+
     @Slot(str, result="QVariantList")
     def mentionSearch(self, query: str) -> list:
         """입력창에서 '@'를 칠 때 보일 후보: 사용 중인 창이 먼저, 그다음 열린 창.
@@ -1045,7 +1252,7 @@ class ChatController(QObject):
         out = []
         for r in self.use.items:
             if not q or q in r["name"].casefold() or q in r["title"].casefold():
-                out.append({"kind": "use", "hwnd": 0, "name": r["name"], "label": r["name"],
+                out.append({"kind": "use", "hwnd": 0, "name": r["name"], "label": r["label"],
                             "sub": "사용 중", "access": r["access"], "actions": ["write", "read", "release"]})
         for r in self.openwins.items:
             if not q or q in r["title"].casefold() or q in r["exe"].casefold() or q in r["mapped"].casefold():
@@ -1156,6 +1363,7 @@ class ChatController(QObject):
     def connectMyBrowser(self, hwnd: int, cls: str, title: str) -> None:
         """설정이 끝난 내 브라우저의 창을 웹 모드로 연결한다. 브라우저에 허용 창이 뜨고, 사용자가 누를 때까지 기다린다."""
         self._set_my("waiting", "브라우저에 뜬 허용 창에서 '허용'을 눌러 주세요(최대 90초).")
+        self._add(kind="notice", level="warn", text="브라우저에 뜬 **허용** 창을 눌러 주세요. 브라우저의 보안 장치라 새로 연결할 때마다(브라우저를 다시 켠 뒤에도) 한 번씩 뜹니다.")
         self._set("_status", "내 브라우저 연결 대기: 허용 창에서 '허용'을 눌러 주세요", self.statusChanged)
 
         def work():
@@ -1652,18 +1860,31 @@ class ChatController(QObject):
     # ----------------------------------------------------------------- 설정
     @Slot(str, "QVariant")
     def setSetting(self, key: str, value) -> None:
-        s = self.settings
+        s = self._view()
         if key in ("model", "model_precise"):  # 고른 AI의 설정 칸에 넣는다
             key = providers.info(s.ai_provider)["model_key" if key == "model" else "precise_key"]
         if key == "allowed_apps":
-            s.allowed_apps = [x.strip() for x in str(value).split(",") if x.strip()]
+            value = [x.strip() for x in str(value).split(",") if x.strip()]
         elif hasattr(s, key):
             cur = getattr(s, key)
             if isinstance(cur, bool):
                 value = bool(value)
             elif isinstance(cur, int):
                 value = max(1, int(value))
-            setattr(s, key, value)
+        else:
+            return
+        if value == getattr(s, key):
+            return
+        changes = {key: value}
+        if key == "usd_krw":  # 직접 고친 환율은 '직접 정한 값'이 된다
+            changes["usd_krw_manual"] = True
+        for k, v in changes.items():
+            if self._draft is None:
+                setattr(self.settings, k, v)
+            elif getattr(self.settings, k) == v:
+                self._draft.pop(k, None)
+            else:
+                self._draft[k] = v
         self.settingsChanged.emit()
 
     @Slot(str, "QVariant")
@@ -1671,7 +1892,11 @@ class ChatController(QObject):
         """화면에서 바로 바꾸는 설정(글자 크기·항상 위·알림 등): 저장하되 AI 연결은 다시 만들지 않는다."""
         if key == "font_scale":
             value = max(70, min(200, int(round(float(value) / 5.0) * 5)))
+        draft, self._draft = self._draft, None  # 바로 저장하는 설정은 '저장 전 값'을 거치지 않는다
         self.setSetting(key, value)
+        if draft is not None:
+            draft.pop(key, None)
+            self._draft = draft
         try:
             self.settings.save(self._settings_path) if self._settings_path else self.settings.save()
         except OSError as e:
@@ -1685,6 +1910,12 @@ class ChatController(QObject):
 
     @Slot()
     def applySettings(self) -> None:
+        if self._draft:
+            for k, v in self._draft.items():
+                setattr(self.settings, k, v)
+        self._draft = None
+        self.settingsChanged.emit()
+        self.usageChanged.emit()
         try:
             self.settings.save(self._settings_path) if self._settings_path else self.settings.save()
         except OSError as e:

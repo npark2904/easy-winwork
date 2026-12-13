@@ -255,6 +255,8 @@ class ClaudeCliRunner:
                         self.io.event(Event("text", {"text": b.text}))
             elif isinstance(msg, RateLimitEvent):
                 info = msg.rate_limit_info
+                self.io.event(Event("quota", {"type": info.rate_limit_type or "", "status": info.status,
+                                              "utilization": info.utilization, "resets_at": info.resets_at}))
                 if info.status != "allowed":
                     self.io.event(Event("notice", {"text": "사용량 한도 %s: %s%s" % (
                         info.rate_limit_type or "", info.status,

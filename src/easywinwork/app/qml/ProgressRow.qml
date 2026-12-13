@@ -65,6 +65,8 @@ Item {
                 }
             }
         }
-        MouseArea { anchors.fill: parent; onClicked: root.expanded = !root.expanded; z: -1; cursorShape: Qt.PointingHandCursor }
+        MouseArea { anchors.fill: parent; onClicked: root.expanded = !root.expanded; z: -1; cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button; Accessible.name: root.expanded ? "진행 내용 접기" : "진행 내용 펼치기"
+                    Accessible.onPressAction: root.expanded = !root.expanded }
     }
 }

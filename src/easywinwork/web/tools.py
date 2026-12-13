@@ -125,7 +125,8 @@ class WebToolbox:
     def _need(self, approval, action: str, why: str):
         if self.approvals.consume(approval, action, ""):
             return
-        raise _Bad(_err("needs_approval", why, action=action))
+        title = self._title()
+        raise _Bad(_err("needs_approval", why, action=action, **({"detail": ["페이지: %s" % title]} if title else {})))
 
     def _session_gate(self, approval):
         if time.time() < self.grant_until:
@@ -201,11 +202,17 @@ class WebToolbox:
         res = self._ext("snapshot", query=str(query or ""), limit=int(limit))
         self.elems = {}
         out = []
+        seen: dict = {}  # 링크 글자별 개수: 같은 글자가 여럿이면 주소로 구별해야 한다
+        for e in res.get("elements", []):
+            if e.get("kind") == "link":
+                seen[e.get("label", "")] = seen.get(e.get("label", ""), 0) + 1
         for e in res.get("elements", []):
             self.elems[int(e["ref"])] = e
             d = {k: e[k] for k in ("ref", "kind", "label", "value", "checked", "options", "disabled", "readonly", "required",
-                                   "secret", "submit", "href", "name", "frame", "rich") if k in e}
-            if e.get("submit") or (e.get("kind") in ("button", "link") and is_web_danger(e.get("label", ""))) or is_danger_text(e.get("label", "")):
+                                   "secret", "submit", "href", "name", "frame", "rich") if k in e and e[k] not in (False, None)}
+            if e.get("kind") == "link" and e.get("label") and seen.get(e.get("label", "")) == 1:
+                d.pop("href", None)  # 글자만으로 구별되면 주소는 보내지 않는다(긴 주소가 결과의 대부분)
+            if (e.get("submit") and not e.get("search")) or (e.get("kind") in ("button", "link") and is_web_danger(e.get("label", ""))) or is_danger_text(e.get("label", "")):
                 d["danger"] = True
             out.append(d)
         r = {"url": res.get("url"), "title": res.get("title"), "elements": out, "total": res.get("total"),
@@ -277,16 +284,36 @@ class WebToolbox:
         e = self._elem(ref, ["button", "link", "checkbox", "radio", "edit", "select"])
         self._session_gate(approval)
         shown = (label or "") + " " + (e.get("label") or "")
-        if is_web_danger(shown) or e.get("submit"):
+        approved = False
+        if is_web_danger(shown) or (e.get("submit") and not e.get("search")):  # 검색만 하는 폼의 단추는 묻지 않는다
             self._need(approval, "web_click:%s" % (label or e.get("label") or "버튼"),
                        "'%s'은(는) 전송·변경을 일으킬 수 있어 사용자 승인이 필요합니다." % (label or e.get("label")))
-        res = self._ext("click", ref=int(ref))
+            approved = True
+        try:
+            res = self._ext("click", ref=int(ref))
+        except _Bad as ex:
+            # 승인을 기다리는 사이 화면이 다시 그려져 번호가 사라진 경우: 같은 것이 분명하면 그 승인으로 한 번 누른다
+            if not approved or ex.res["error"].get("code") != "stale_ref":
+                raise
+            res = self._ext("click", ref=self._refind(e))
         self.elems = {}  # 클릭 뒤에는 페이지가 바뀌었을 수 있다
         return {"clicked": True, "hint": "결과는 web_text 또는 web_snapshot으로 확인하세요(번호가 바뀌었을 수 있음).",
                 "url_before": res.get("url_before")}
 
+    def _refind(self, old: dict) -> int:
+        """사라진 요소와 종류·이름·주소(링크)가 모두 같은 요소가 지금 화면에 **하나뿐**일 때만 그 번호를 돌려준다."""
+        url = self.last_url
+        res = self._ext("snapshot", query="", limit=300)
+        same = [x for x in res.get("elements", [])
+                if all(x.get(k) == old.get(k) for k in ("kind", "label", "name", "href", "frame", "submit")) and not x.get("disabled")]
+        if len(same) != 1 or res.get("truncated") or (url and res.get("url") != url):
+            raise _Bad(_err("stale_ref", "승인을 기다리는 사이 화면이 바뀌어 누를 요소를 확실히 찾지 못했습니다. web_snapshot을 다시 부르세요."))
+        self.elems = {int(x["ref"]): x for x in res.get("elements", [])}
+        return int(same[0]["ref"])
+
     def t_press(self, key, ref=None, approval=None):
-        if key in KEY_NEEDS_APPROVAL:
+        search_enter = key == "Enter" and ref is not None and bool((self.elems.get(int(ref)) or {}).get("search"))
+        if key in KEY_NEEDS_APPROVAL and not search_enter:  # 검색 전용 폼의 검색칸에서 Enter는 묻지 않는다
             self._need(approval, "web_press:%s 키" % key, "%s 키는 제출·삭제를 일으킬 수 있어 사용자 승인이 필요합니다." % key)
         self._session_gate(approval)
         args: dict = {"key": str(key)}

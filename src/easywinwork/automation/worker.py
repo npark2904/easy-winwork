@@ -147,7 +147,8 @@ class Worker:
 
         h = int(hwnd)
         bridge = MyBrowserBridge(int(port), str(path), title_fn=lambda: win32gui.GetWindowText(h),
-                                 rect_fn=lambda: win32gui.GetWindowRect(h))
+                                 rect_fn=lambda: win32gui.GetWindowRect(h),
+                                 front_fn=lambda: win32gui.GetForegroundWindow() == h)
         bridge.stop_event = self.stop.event
         try:
             bridge.connect(float(wait))
@@ -370,10 +371,11 @@ def read_authkey(path: str) -> bytes:
     return key
 
 
-def serve(pipe: str, authkey_file: str, app: str = "mockapp", log_dir="default", hotkey=True) -> int:
+def serve(pipe: str, authkey_file: str, app: str = "mockapp", log_dir="default", hotkey=True, connect=False) -> int:
+    """connect=True: 앱이 만든 파이프에 워커가 접속한다(관리자 워커 — 관리자 쪽 파이프는 일반 권한 앱이 못 연다)."""
     worker = Worker(app, log_dir, hotkey)
     authkey = read_authkey(authkey_file)
-    listener = Listener(pipe, family="AF_PIPE", authkey=authkey)
+    listener = None if connect else Listener(pipe, family="AF_PIPE", authkey=authkey)
 
     def client(conn):
         with conn:
@@ -391,6 +393,8 @@ def serve(pipe: str, authkey_file: str, app: str = "mockapp", log_dir="default",
                     res = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON 형식 오류"}}
                 conn.send_bytes(json.dumps(res, ensure_ascii=False, default=str).encode("utf-8"))
                 if not worker.running:
+                    if listener is None:
+                        return
                     try:  # accept()에서 기다리는 주 스레드를 깨운다
                         Client(pipe, family="AF_PIPE", authkey=authkey).close()
                     except Exception:  # noqa: BLE001
@@ -399,6 +403,12 @@ def serve(pipe: str, authkey_file: str, app: str = "mockapp", log_dir="default",
 
     threads = []
     try:
+        if listener is None:
+            main_conn = Client(pipe, family="AF_PIPE", authkey=authkey)
+            control_conn = Client(pipe, family="AF_PIPE", authkey=authkey)
+            threading.Thread(target=client, args=(control_conn,), daemon=True).start()
+            client(main_conn)  # 주 연결이 끊기면(앱 종료) 워커도 끝낸다
+            return 0
         while worker.running:
             try:
                 conn = listener.accept()
@@ -414,7 +424,8 @@ def serve(pipe: str, authkey_file: str, app: str = "mockapp", log_dir="default",
         worker.stop.close()
         if worker.web_bridge is not None:
             worker.web_bridge.close()
-        listener.close()
+        if listener is not None:
+            listener.close()
     return 0
 
 
@@ -424,8 +435,9 @@ def main(argv=None) -> int:
     p.add_argument("--authkey-file", required=True)
     p.add_argument("--app", default="mockapp")
     p.add_argument("--no-hotkey", action="store_true")
+    p.add_argument("--connect", action="store_true")
     a = p.parse_args(argv)
-    return serve(a.pipe, a.authkey_file, a.app, hotkey=not a.no_hotkey)
+    return serve(a.pipe, a.authkey_file, a.app, hotkey=not a.no_hotkey, connect=a.connect)
 
 
 if __name__ == "__main__":

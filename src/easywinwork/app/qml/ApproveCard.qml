@@ -10,6 +10,12 @@ Item {
     property var payload: ({})
     readonly property bool active: state === "active"
     property int remain: 0
+    readonly property string targetName: {   // "대상: X" 줄은 칩으로 보인다
+        var ls = payload.lines || []
+        for (var i = 0; i < ls.length; i++) if (ls[i].indexOf("대상: ") === 0) return ls[i].substring(4)
+        return ""
+    }
+    readonly property var bodyLines: (payload.lines || []).filter(function (l) { return l.indexOf("대상: ") !== 0 })
     implicitHeight: card.height
     onActiveChanged: if (active) { reject.forceActiveFocus() }
     Component.onCompleted: if (active) reject.forceActiveFocus()
@@ -26,48 +32,61 @@ Item {
         edgeWidth: root.active ? 2 : 1
         ColumnLayout {
             id: col
-            x: 16; y: 14; width: card.width - 32; spacing: 8
+            x: 16; y: 14; width: card.width - 32; spacing: 10
             RowLayout {
-                Layout.fillWidth: true
+                Layout.fillWidth: true; spacing: 8
                 Icon { name: "shield"; size: 18; color: Theme.accent }
-                Text { text: "승인 요청"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fs }
-                Rectangle {   // 되돌릴 수 없는 동작 표시(색만이 아니라 글자·아이콘도 함께)
-                    visible: !!root.payload.danger
-                    radius: 10; height: 20; width: badge.implicitWidth + 16; color: Theme.errBg; border.color: Theme.danger
-                    RowLayout { id: badge; anchors.centerIn: parent; spacing: 4
-                        Icon { name: "alert"; size: 12; color: Theme.danger; weight: 2.2 }
-                        Text { text: "되돌릴 수 없음"; color: Theme.danger; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall - 1 } }
-                }
+                Text { text: "확인해 주세요"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 }
                 Item { Layout.fillWidth: true }
                 Text { visible: root.active && root.remain > 0
                        text: "남은 시간 " + Math.floor(root.remain / 60) + ":" + ("0" + root.remain % 60).slice(-2)
                        color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
             }
-            Text { Layout.fillWidth: true; text: root.payload.title || ""; wrapMode: Text.Wrap; font.bold: true
-                   color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs }
-            Repeater {
-                model: root.payload.lines || []
-                Text {
-                    Layout.fillWidth: true
-                    readonly property bool diff: modelData.indexOf("화면 값이 다름") >= 0
-                    text: (diff ? "주의 · " : "· ") + modelData
-                    wrapMode: Text.Wrap
-                    color: diff ? Theme.danger : Theme.text
-                    font.bold: diff
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.fs - 1
+            Text { objectName: "approveTitle"; Layout.fillWidth: true; text: root.payload.title || ""; wrapMode: Text.Wrap; font.bold: true
+                   color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fsTitle }
+            RowLayout {   // 어느 프로그램·창인지 칩으로
+                visible: root.targetName !== ""; Layout.fillWidth: true; spacing: 8
+                Rectangle {
+                    objectName: "approveTarget"
+                    radius: 13; height: 26; color: Theme.accentWeak; border.color: Theme.accent
+                    Layout.preferredWidth: Math.min(chipRow.implicitWidth + 20, col.width - 90)
+                    RowLayout { id: chipRow; anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 5
+                        Icon { name: "window"; size: 13; color: Theme.accent }
+                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: root.targetName; color: Theme.text; font.bold: true
+                               font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 } }
+                }
+                AppButton { text: "창 보기"; plain: true; visible: root.active; font.pixelSize: Theme.fsSmall
+                            topPadding: 3; bottomPadding: 3; leftPadding: 8; rightPadding: 8
+                            onClicked: controller.showWindow(root.targetName) }
+                Item { Layout.fillWidth: true }
+            }
+            Column {
+                Layout.fillWidth: true; spacing: 3; visible: root.bodyLines.length > 0
+                Repeater {
+                    model: root.bodyLines
+                    Text {
+                        width: col.width
+                        readonly property bool diff: modelData.indexOf("화면 값이 다름") >= 0
+                        text: (diff ? "주의 · " : "") + modelData
+                        wrapMode: Text.Wrap
+                        color: diff ? Theme.danger : Theme.sub
+                        font.bold: diff
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1
+                    }
                 }
             }
             AppTextField {
                 id: why
                 Layout.fillWidth: true; visible: root.active
-                placeholderText: "거절 사유(선택) — AI가 읽고 고칩니다"
+                placeholderText: "거절할 때 이유를 적으면 AI가 읽고 고칩니다(선택)"
                 font.family: Theme.fontFamily; font.pixelSize: Theme.fs
             }
             RowLayout {
-                visible: root.active; spacing: 8
+                visible: root.active; spacing: 8; Layout.fillWidth: true
                 AppButton { id: reject; text: "거절"; onClicked: controller.decide(root.cardId, false, why.text) }
                 AppButton { text: "승인"; primary: true; iconName: "check"; onClicked: controller.decide(root.cardId, true, "") }
-                Text { text: "기본 선택은 '거절'입니다"; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
+                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
+                       text: controller.settingsMap.allow_real_input ? "" : "기다리는 동안 마우스·키보드는 계속 쓰셔도 됩니다" }
             }
             Text {
                 visible: !root.active

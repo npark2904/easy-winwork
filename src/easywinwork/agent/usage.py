@@ -65,11 +65,11 @@ class UsageStore:
 
     def by_model(self, since: float | None = None) -> list[dict]:
         """모델별 합계(요청 수는 그 모델을 쓴 요청 수). 이번 달 등 기간은 since로."""
-        q = "SELECT model, COUNT(*), COALESCE(SUM(cost),0), COALESCE(SUM(inp+cread+cwrite),0), COALESCE(SUM(outp),0) FROM turn" \
+        q = "SELECT model, COUNT(*), SUM(cost), COALESCE(SUM(inp+cread+cwrite),0), COALESCE(SUM(outp),0) FROM turn" \
             + (" WHERE ts >= ?" if since is not None else "") + " GROUP BY model ORDER BY SUM(cost) DESC"
         with self._lock:
             rows = self._db.execute(q, (since,) if since is not None else ()).fetchall()
-        return [{"model": m, "requests": n, "cost": float(c), "input": i, "output": o} for m, n, c, i, o in rows]
+        return [{"model": m, "requests": n, "cost": None if c is None else float(c), "input": i, "output": o} for m, n, c, i, o in rows]
 
     def clear(self) -> None:
         with self._lock:
@@ -79,10 +79,11 @@ class UsageStore:
 
     def _agg(self, since: float | None) -> dict:
         q = "SELECT COALESCE(SUM(part=0),0), COALESCE(SUM(inp+cread+cwrite),0), COALESCE(SUM(outp),0), COALESCE(SUM(cost),0), COALESCE(SUM(est),0)," \
-            " COALESCE(SUM(cost IS NULL),0) FROM turn" + (" WHERE ts >= ?" if since is not None else "")
+            " COALESCE(SUM(cost IS NULL),0), COALESCE(SUM(cost IS NOT NULL),0) FROM turn" + (" WHERE ts >= ?" if since is not None else "")
         with self._lock:
-            n, inp, outp, cost, est, unknown = self._db.execute(q, (since,) if since is not None else ()).fetchone()
-        return {"requests": n, "input": inp, "output": outp, "cost": float(cost), "estimated": est > 0, "unknown": unknown > 0}
+            n, inp, outp, cost, est, unknown, known = self._db.execute(q, (since,) if since is not None else ()).fetchone()
+        return {"requests": n, "input": inp, "output": outp, "cost": float(cost), "estimated": est > 0, "unknown": unknown > 0,
+                "known": known > 0}
 
     def summary(self, now: float | None = None) -> dict:
         """오늘·이번 달·전체 합계와 이번 달 예상 합계. 시각은 이 PC의 현지 시간 기준."""

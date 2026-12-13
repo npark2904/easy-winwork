@@ -13,6 +13,7 @@ Item {
         if (t.length === 0 && attachModel.rowCount() === 0) return
         controller.send(t)
         input.clear()
+        mentioned = []
     }
     function focusInput() { input.forceActiveFocus() }
 
@@ -23,11 +24,13 @@ Item {
 
     // ---- '/'로 자주 쓰는 요청 불러오기
     property var slashItems: []
+    property string slashEmpty: ""
     function updateSlash() {
         var m = /^\/(\S{0,20})$/.exec(input.text)
         if (!m || controller.readOnly) { slash.close(); return }
         var items = controller.templateSearch(m[1])
-        if (items.length === 0) { slash.close(); return }
+        slashEmpty = items.length > 0 ? "" : (controller.templateSearch("").length > 0 ? "'" + m[1] + "'에 맞는 요청이 없습니다."
+                     : "저장한 '자주 쓰는 요청'이 아직 없습니다.\n보낼 글을 입력하고 아래 ☆ 단추를 누르면 여기에 저장됩니다.")
         slashItems = items
         if (slashList.currentIndex < 0 || slashList.currentIndex >= items.length) slashList.currentIndex = 0
         if (!slash.opened) slash.open()
@@ -47,6 +50,49 @@ Item {
     // ---- '@'로 창 지정: 입력창에서 @를 치면 열린 창·사용 중인 창 후보가 뜬다.
     //      줄마다 오른쪽에 동작(조작·참조, 사용 중인 창은 해제도)이 있고 ←→로 고른다. Enter = 확정, Esc = 닫기.
     property var mentionItems: []
+    property var mentioned: []       // 입력창에 넣은 창 이름들(칩으로 그리고 통째로 지운다)
+    property var chipRects: []
+    function chipRanges() {          // [시작, 끝) 목록: 글 안의 '@이름'
+        var out = [], t = input.text
+        for (var i = 0; i < mentioned.length; i++) {
+            var token = "@" + mentioned[i], at = t.indexOf(token)
+            while (at >= 0) { out.push([at, at + token.length]); at = t.indexOf(token, at + token.length) }
+        }
+        return out
+    }
+    function updateChips() {
+        var rects = [], rs = chipRanges()
+        for (var i = 0; i < rs.length; i++) {
+            var from = input.positionToRectangle(rs[i][0]), to = input.positionToRectangle(rs[i][1])
+            if (Math.abs(from.y - to.y) < 1) rects.push(Qt.rect(from.x - 3, from.y, to.x - from.x + 6, from.height))
+            else {   // 줄이 바뀐 긴 이름: 첫 줄은 끝까지, 마지막 줄은 처음부터
+                rects.push(Qt.rect(from.x - 3, from.y, input.width - from.x, from.height))
+                rects.push(Qt.rect(input.leftPadding - 3, to.y, to.x - input.leftPadding + 6, to.height))
+            }
+        }
+        chipRects = rects
+    }
+    // Backspace(back=true)·Delete가 칩에 닿으면 칩 전체를 지운다. 지웠으면 true
+    function removeChip(back) {
+        if (input.selectionStart !== input.selectionEnd) {   // 선택이 칩을 걸치면 칩 전체를 포함시킨다
+            var a = input.selectionStart, b = input.selectionEnd, rs = chipRanges()
+            for (var i = 0; i < rs.length; i++)
+                if (a < rs[i][1] && b > rs[i][0]) { a = Math.min(a, rs[i][0]); b = Math.max(b, rs[i][1]) }
+            if (a !== input.selectionStart || b !== input.selectionEnd) input.select(a, b)
+            return false
+        }
+        var pos = input.cursorPosition, list = chipRanges()
+        for (var k = 0; k < list.length; k++) {
+            var s = list[k][0], e = list[k][1]
+            var hit = back ? (pos > s && (pos <= e || (pos === e + 1 && input.text.charAt(e) === " "))) : (pos >= s && pos < e)
+            if (hit) {
+                var end = input.text.charAt(e) === " " ? e + 1 : e
+                input.remove(s, end); input.cursorPosition = s
+                return true
+            }
+        }
+        return false
+    }
     property int mentionStart: -1
     property int mentionAct: 0       // 지금 줄에서 고른 동작(actions의 번호)
     readonly property var actionText: ({ write: "조작", read: "참조", release: "해제" })
@@ -79,7 +125,9 @@ Item {
             controller.toast("'" + it.name + "' 사용을 끝냈습니다.")
             return
         }
+        if (mentioned.indexOf(it.name) < 0) mentioned = mentioned.concat([it.name])
         input.insert(mentionStart, "@" + it.name + " ")
+        updateChips()
         if (it.kind === "open") controller.useWindow(it.hwnd, action)
         else if (it.access !== action) controller.setAccess(it.name, action)
     }
@@ -163,7 +211,9 @@ Item {
         background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.line2 }
         contentItem: ListView {
             id: slashList
-            implicitHeight: Math.min(contentHeight, 280)
+            implicitHeight: root.slashItems.length > 0 ? Math.min(contentHeight, 280) : emptyText.implicitHeight + 20
+            Text { id: emptyText; objectName: "slashEmpty"; visible: root.slashItems.length === 0; x: 10; y: 10; width: parent.width - 20
+                   wrapMode: Text.Wrap; text: root.slashEmpty; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 }
             model: root.slashItems
             clip: true; currentIndex: 0
             delegate: Rectangle {
@@ -181,7 +231,8 @@ Item {
                     }
                     Icon { name: "trash"; size: 14; color: delT.containsMouse ? Theme.danger : Theme.sub
                            MouseArea { id: delT; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                       onClicked: controller.deleteTemplate(modelData.id) } }
+                                       onClicked: controller.deleteTemplate(modelData.id)
+                                       Accessible.role: Accessible.Button; Accessible.name: "자주 쓰는 요청 삭제" } }
                 }
                 MouseArea { anchors.fill: parent; hoverEnabled: true; z: -1
                             onEntered: slashList.currentIndex = index
@@ -233,7 +284,8 @@ Item {
                                color: Theme.text; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
                         Icon { name: "x"; size: 12; color: Theme.sub
                                MouseArea { anchors.fill: parent; anchors.margins: -4; cursorShape: Qt.PointingHandCursor
-                                           onClicked: controller.removeAttachment(index) } }
+                                           onClicked: controller.removeAttachment(index)
+                                           Accessible.role: Accessible.Button; Accessible.name: "첨부 빼기: " + name } }
                     }
                     MouseArea { anchors.fill: parent; z: -1; cursorShape: Qt.PointingHandCursor
                                 onClicked: controller.previewAttachment(index) }
@@ -266,13 +318,25 @@ Item {
                         selectionColor: Theme.accent; selectedTextColor: Theme.accentInk
                         font.family: Theme.fontFamily; font.pixelSize: Theme.fs
                         leftPadding: 2; rightPadding: 2; topPadding: 6; bottomPadding: 6
-                        background: null
-                        onTextChanged: { if (!root._setting) { root.browsing = false; controller.historyReset() } root.updateMention(); root.updateSlash() }
+                        background: Item {
+                            Repeater {
+                                model: root.chipRects
+                                Rectangle { objectName: "mentionChip"; x: modelData.x; y: modelData.y; width: modelData.width; height: modelData.height
+                                            radius: 6; color: Theme.accentWeak; border.color: Theme.accent }
+                            }
+                        }
+                        onTextChanged: { if (!root._setting) { root.browsing = false; controller.historyReset() } root.updateMention(); root.updateSlash(); Qt.callLater(root.updateChips) }
+                        onWidthChanged: Qt.callLater(root.updateChips)
                         onCursorPositionChanged: root.updateMention()
                         Accessible.name: "요청 입력"
                         Accessible.role: Accessible.EditableText
                         Keys.onPressed: (e) => {
-                            if (slash.opened) {
+                            if ((e.key === Qt.Key_Backspace || e.key === Qt.Key_Delete) && !input.inputMethodComposing
+                                    && !(e.modifiers & (Qt.ControlModifier | Qt.AltModifier))) {
+                                if (root.removeChip(e.key === Qt.Key_Backspace)) { e.accepted = true; return }
+                            }
+                            if (slash.opened && root.slashItems.length === 0 && e.key === Qt.Key_Escape) { slash.close(); e.accepted = true; return }
+                            if (slash.opened && root.slashItems.length > 0) {
                                 if (e.key === Qt.Key_Down) { slashList.currentIndex = Math.min(slashList.currentIndex + 1, root.slashItems.length - 1); e.accepted = true; return }
                                 if (e.key === Qt.Key_Up) { slashList.currentIndex = Math.max(slashList.currentIndex - 1, 0); e.accepted = true; return }
                                 if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Tab) && !input.inputMethodComposing) {
@@ -325,16 +389,42 @@ Item {
                                 onClicked: { if (input.text.trim().length === 0) controller.toast("저장할 요청을 먼저 입력하세요."); else tplDlg.open() }
                                 topPadding: 5; bottomPadding: 5; leftPadding: 8; rightPadding: 8
                                 ToolTip.visible: hovered; ToolTip.text: "지금 입력한 요청을 자주 쓰는 요청으로 저장 (입력창에서 /로 불러오기)" }
-                    AppButton { objectName: "btnPrecise"; text: "정밀"; plain: !controller.precise; primary: controller.precise
+                    AppButton { objectName: "btnPrecise"; text: "더 똑똑하게"; plain: !controller.precise; primary: controller.precise
                                 enabled: !controller.readOnly && !controller.busy
                                 topPadding: 5; bottomPadding: 5; leftPadding: 10; rightPadding: 10
                                 onClicked: controller.setPrecise(!controller.precise)
-                                Accessible.name: "정밀 모드"
+                                Accessible.name: "더 똑똑한 AI에게 맡기기"
                                 ToolTip.visible: hovered; ToolTip.delay: 400
-                                ToolTip.text: controller.precise ? "켜짐: 다음 요청 하나를 " + controller.preciseModelLabel + " 모델로 처리합니다. 보내면 자동으로 꺼집니다."
-                                                                 : "켜고 보내면 그 요청 하나만 더 정확한 " + controller.preciseModelLabel + " 모델로 처리합니다. " + controller.aiInfo.precise_cost }
-                    Text { Layout.fillWidth: true; elide: Text.ElideRight; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
-                           text: "Enter 전송 · Shift+Enter 줄바꿈 · @창 지정(←→ 조작/참조/해제) · /자주 쓰는 요청 · ↑이전 요청 · Ctrl+Shift+W 창 관리" }
+                                ToolTip.text: controller.precise ? "켜짐: 다음 요청 하나를 더 똑똑한 AI(" + controller.preciseModelLabel + ")가 처리합니다. 보내면 자동으로 꺼집니다."
+                                                                 : "어려운 일일 때 켜고 보내면, 그 요청 하나만 더 똑똑한 AI(" + controller.preciseModelLabel + ")에게 맡깁니다. " + controller.aiInfo.precise_cost }
+                    AppButton { objectName: "btnHelp"; iconName: "help"; iconSize: 18; plain: true; active: help.opened
+                                topPadding: 5; bottomPadding: 5; leftPadding: 8; rightPadding: 8
+                                onClicked: help.opened ? help.close() : help.open()
+                                Accessible.name: "입력창 사용법"
+                                ToolTip.visible: hovered && !help.opened; ToolTip.text: "입력창 사용법"
+                                Popup {
+                                    id: help; objectName: "helpPopup"
+                                    y: -height - 8; padding: 14; width: Math.min(root.width - 40, 430)
+                                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                                    background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.line2 }
+                                    contentItem: GridLayout {
+                                        columns: 2; columnSpacing: 14; rowSpacing: 7
+                                        Repeater {
+                                            model: ["Enter", "보내기", "Shift+Enter", "줄바꿈", "@", "AI가 쓸 창 고르기 (←→ 조작·참조·해제)",
+                                                    "/", "자주 쓰는 요청 불러오기 (☆ 단추로 저장)", "↑ / ↓", "이전에 보낸 요청 다시 쓰기",
+                                                    "Ctrl+Shift+W", "사용 중인 창 관리", "Ctrl+.", "중지", "Ctrl+Alt+Q", "비상정지 (어디에서나)"]
+                                            Text {
+                                                readonly property bool isKey: index % 2 === 0
+                                                Layout.fillWidth: !isKey
+                                                text: modelData; wrapMode: Text.Wrap
+                                                color: isKey ? Theme.accent : Theme.text; font.bold: isKey
+                                                font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1
+                                            }
+                                        }
+                                    }
+                                }
+                    }
+                    Item { Layout.fillWidth: true }
                     AppButton {
                         text: controller.busy ? "중지" : "보내기"
                         iconName: controller.busy ? "stop" : "send"

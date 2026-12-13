@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Property, Signal, Slot
 
 # Antigravity CLI(Google) 연결을 마법사 목록에 보일지. 실험·구현이 끝나 켰다(N6). 문제가 생기면 False로 끈다.
 ANTIGRAVITY_READY = True
@@ -51,12 +51,17 @@ PRIVACY = {
     },
     "antigravity_cli": {
         "provider": "Google (Antigravity)",
-        "text": "개인 Google 계정으로 Antigravity를 쓰면 대화가 제품 개선·검토에 쓰일 수 있습니다. Antigravity 설정(Settings > Account > General)의 "
-                "'Enable Telemetry'를 끄도록 안내하고 있으나, 이 스위치가 학습·사람 검토까지 막는지는 자료마다 달라 공식 약관을 함께 확인하세요.",
-        "url": "https://github.com/google-antigravity/antigravity-cli",
-        "button": "Antigravity 공식 안내 열기",
-        "doc_url": "",
-        "note": "Google 쪽 정확한 끄는 위치는 확인이 덜 된 상태입니다(USER_CHECKLIST A7).",
+        "text": "개인 Google 계정으로 Antigravity를 쓰면 대화가 Google의 제품·모델 개선에 쓰이고 담당자가 검토할 수 있습니다. "
+                "'Enable Telemetry'를 끄면 개선용 사용을 멈춥니다(서비스 제공·안전을 위한 처리는 계속됩니다). 이 값은 Google 계정에 저장되며 "
+                "앱이 대신 바꿀 수 없어, 바꾸는 화면을 열어 드립니다.",
+        "url": "",
+        "terminal": True,  # 링크 대신 Antigravity CLI 화면을 연다
+        "button": "학습 사용 설정 열기",
+        "steps": "① 단추를 누르면 검은 창(Antigravity CLI)이 열립니다. ② /config 를 입력하고 Enter. ③ Enable Telemetry 를 고르고 off 로 바꿉니다. "
+                 "④ Esc로 나온 뒤 창을 닫습니다. 다시 켜는 것도 같은 방법입니다.",
+        "doc_url": "https://antigravity.google/terms",
+        "doc_button": "약관 보기",
+        "note": "끄면 Antigravity의 일부 타사 모델(Claude 고급 모델 등)을 쓸 수 없습니다. 이 앱은 Gemini 모델만 쓰므로 영향이 없습니다.",
     },
 }
 COMMERCIAL_NOTE = "회사(기업) 요금제와 API는 기본적으로 대화를 AI 학습에 쓰지 않습니다."
@@ -73,7 +78,7 @@ def provider_list() -> list[dict]:
 
 
 def privacy_for(provider: str) -> dict:
-    return {**PRIVACY.get(provider, PRIVACY["claude_cli"]), "commercial": COMMERCIAL_NOTE}
+    return {"terminal": False, "steps": "", "doc_button": "공식 도움말", **PRIVACY.get(provider, PRIVACY["claude_cli"]), "commercial": COMMERCIAL_NOTE}
 
 
 def auto_done(step_id: str, ctx: dict) -> bool:
@@ -106,7 +111,6 @@ class SetupWizard(QObject):
         self._idx = 0
         self._review = False  # 설정에서 다시 연 경우: 자동으로 건너뛰지 않고 처음부터 보여 준다
         self._start_pending = False
-        self.advance_delay_ms = 1200  # 브라우저가 감지된 뒤 ✓를 잠깐 보여 주고 넘어간다(시험에서는 0)
         controller.authChanged.connect(self._on_state)
         controller.browserStatusChanged.connect(self._on_state)
         # AI 연결 설치기(N7): 고른 제공사의 CLI가 있는지, 없으면 앱이 내려받아 설치한다
@@ -387,7 +391,16 @@ class SetupWizard(QObject):
 
     @Slot()
     def openPrivacyLink(self) -> None:
-        self.c.openLink(privacy_for(self.c.settings.ai_provider)["url"])
+        p = privacy_for(self.c.settings.ai_provider)
+        if not p["terminal"]:
+            self.c.openLink(p["url"])
+            return
+        try:
+            from ..agent.backends.antigravity_cli import open_config_terminal
+
+            open_config_terminal()
+        except Exception as e:  # noqa: BLE001
+            self.c.toast.emit("설정 화면을 열지 못했습니다: %s" % e)
 
     @Slot()
     def openPrivacyDoc(self) -> None:
@@ -402,11 +415,9 @@ class SetupWizard(QObject):
             return
         if self._open and not self._review:
             sid = self.current
-            if sid in ("ai", "browser") and self._state_of(sid) == "done":
+            if sid == "ai" and self._state_of(sid) == "done":
                 self._record(sid, "done")
-                if sid == "browser" and self.advance_delay_ms:
-                    QTimer.singleShot(self.advance_delay_ms, lambda: self._advance() if self.current == "browser" else None)
-                else:
-                    self._advance()
+                self._advance()
                 return
+            # 브라우저 단계는 저절로 넘어가지 않는다: Chrome·Edge를 둘 다 설정할 수 있게 '다음' 단추만 켠다
         self.stepsChanged.emit()

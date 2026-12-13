@@ -31,8 +31,9 @@ Rectangle {
                 readonly property int r: Math.floor(index / root.ncols)
                 readonly property int c: index % root.ncols
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 Layout.preferredWidth: 100
-                implicitHeight: cell.implicitHeight + 12
+                implicitHeight: Math.ceil(cell.implicitHeight) + 12
                 color: r === 0 ? Theme.toolBg : "transparent"
                 Rectangle { width: parent.width; height: 1; color: Theme.border; visible: r > 0 }
                 Rectangle { width: 1; height: parent.height; color: Theme.border; visible: c > 0 }

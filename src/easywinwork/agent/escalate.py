@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-NOT_FAILURES = {"needs_approval", "user_declined", "stopped", "read_only_window"}  # 승인 절차·사용자 중지는 어려움 신호가 아니다
+# 승인 절차·사용자 중지와 '검색 결과 없음'(없는 값을 물어본 것일 뿐, 모델을 바꿔도 같다)은 어려움 신호가 아니다
+NOT_FAILURES = {"needs_approval", "user_declined", "stopped", "read_only_window", "no_result"}
 PLAN_TOOLS = {"propose_plan", "propose_batch"}
 NO_COUNT = {"ask_user", "request_window", "find_rules", "save_rule"}  # 사용자와 대화하는 도구는 호출 수에 넣지 않는다
 

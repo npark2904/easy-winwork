@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 
 // 선 아이콘(그림 모양은 app/icons.py의 PATHS). 색은 color로, 크기는 size로 바꾼다. 이모지 대신 쓴다.
 Item {
@@ -19,8 +20,8 @@ Item {
         anchors.fill: parent
         source: root.name.length > 0 ? "image://icon/" + root.name + "/" + hex(root.color.r) + hex(root.color.g) + hex(root.color.b)
                                        + "/" + root.weight + (root.filled ? "/f" : "") : ""
-        sourceSize: Qt.size(root.size * 3, root.size * 3)   // 확대 화면(배율)에서도 또렷하게
-        smooth: true; mipmap: true
+        sourceSize: Qt.size(Math.round(root.size * Screen.devicePixelRatio), Math.round(root.size * Screen.devicePixelRatio))   // 실제 픽셀 수 그대로(크게 그려 줄이면 흐려진다)
+        smooth: true
         fillMode: Image.PreserveAspectFit
         opacity: root.color.a
         RotationAnimator on rotation { running: root.spin; from: 0; to: 360; duration: 900; loops: Animation.Infinite }

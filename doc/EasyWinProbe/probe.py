@@ -614,14 +614,15 @@ def analyze(hwnd, all_wins, content):
     except Exception as ex:
         errs.append('Win32 자식창 수집 실패: %s' % ex)
 
-    print('[5/6] 화면 요소(UI Automation) 분석 중... (큰 프로그램은 최대 1분 걸려요)')
+    print('[5/6] 화면 요소(UI Automation) 분석 중... (큰 프로그램은 조금 걸려요)')
     t0 = time.time()
-    scan = UiaScan(content).run(hwnd)
+    max_sec = 15 if AUTO else 60  # 창 고르기 화면에서 실행하면 검사 전체를 1분 안에 끝낸다
+    scan = UiaScan(content, max_sec=max_sec).run(hwnd)
     rescan = False
     if is_chromium and len(scan.rows) < 100:
         print('      크롬 계열 프로그램이라 화면 정보가 준비될 때까지 3초 기다린 후 다시 읽습니다...')
         time.sleep(3)
-        scan = UiaScan(content).run(hwnd)
+        scan = UiaScan(content, max_sec=max_sec).run(hwnd)
         rescan = True
     elapsed_ms = int((time.time() - t0) * 1000)
     rows = scan.rows

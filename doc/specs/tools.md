@@ -56,8 +56,8 @@
 | `screen_changed` | 작업 화면이 아닌 다른 화면이 활성이거나 작업 화면이 닫힘(`working, working_open, active`). `open_screen`으로 정한 뒤 계속 |
 | `access_denied` | 권한 차이(대상이 관리자 권한, 워커는 일반 권한) → 관리자 워커 필요 |
 | `no_screen`, `unknown_screen` | 열린 업무 화면이 없음 / 화면 지도에 없는 화면 |
-| `no_result` | 검색 팝업 결과 없음 |
-| `auto_filled` | 검색이 채워 주는 칸(화면 지도 `lookup.fills`)에 직접 쓰려 함. 메시지에 써야 할 검색 칸 이름이 있음 |
+| `no_result` | 검색 팝업 결과 없음. 칸에 남은 검색어는 지우고 검색 전 값을 메시지에 알린다(실패 신호로 세지 않음) |
+| `auto_filled` | 검색이 채워 주는 칸(화면 지도 `lookup.fills`, 없으면 그 세션에서 `lookup` 전후를 견줘 바뀐 글자·숫자 칸, 결과의 `filled`)에 직접 쓰려 함. 메시지에 써야 할 검색 칸 이름이 있음 |
 | `tab_failed`, `lookup_failed`, `open_failed`, `menu_failed` | 탭 전환·검색 팝업·화면 열기·메뉴 조작 실패 |
 | `needs_foreground` | 메시지 방식이 안 통해 실제 키 입력이 필요한데 사용자가 '화면 사용'을 허용하지 않음 |
 | `foreground_lost` | 실제 키 입력 도중 사용자가 다른 창을 골라 멈춤(일부만 입력됐을 수 있으니 다시 읽어 확인) |
@@ -112,7 +112,8 @@
 - 요청: `{"jsonrpc": "2.0", "id": 1, "method": "call_tool", "params": {"name": "set_field", "args": {...}}}`
 - 메서드: `ping`, `status`(연결·권한·비트수), `attach{title_contains?, hwnd?, screenmap?}`(대상이 관리자 권한이면 `warning`), `call_tool{name, args}`, `list_tools`(에이전트용 정의: 이름·설명·입력 스키마), `field_names`(콘솔용), `issue_approval{action}`, `set_allow_foreground{allow}`(실제 키 입력 허용, 기본 금지), `stop`, `resume`, `shutdown`
 - 구현: `automation/worker.py`(서버), `automation/client.py`(`WorkerClient`, `launch_worker(mode)`)
-- 워커 실행기(`launcher.py`): 일반 권한 / 관리자 권한(ShellExecuteEx `runas`) / 32bit Python 선택
+- 워커 실행(`client.py` `launch_worker`): 일반 권한 / 관리자 권한(ShellExecuteEx `runas`) / 32bit Python 선택
+- **연결 방향**: 일반·32bit 워커는 워커가 파이프를 만들고 앱이 접속한다. **관리자 워커는 반대로 앱이 파이프를 만들고 워커가 접속한다**(`--connect`, 주 연결 + 제어 연결 2개, 서로 authkey 확인). 관리자 프로세스가 만든 파이프는 일반 권한 앱이 열 수 없기 때문이다(`WinError 5`). 주 연결이 끊기면 관리자 워커는 끝난다.
 
 ## 4. 디버그 콘솔 (`dev\도구_콘솔.bat`)
 
@@ -191,7 +192,7 @@ GUI·실행층만 `WorkerClient.request(메서드, **인자)`로 부른다. `lis
 |---|---|---|
 | `xl_state` | 통합 문서(이름·저장 여부·읽기 전용)·시트 목록(사용 범위·보호)·선택 범위·제한된 보기 여부·마지막 사본 | 없음 |
 | `xl_read(sheet?, range?, what?)` | 값 또는 수식(`what=formulas`). 한 번에 4,000칸·28,000자까지, 넘으면 잘라 `truncated`·`next_range`로 이어 읽을 범위를 알려 줌(3,000행 × 4열 표는 3번에 읽음) | 없음 |
-| `xl_write(sheet?, range, values, formulas?)` | 범위에 쓰기. 값 하나는 범위 전체에 채움. 쓰기 전 통합 문서 **사본**을 뜨고, 쓴 뒤 다시 읽어 `verified`(엑셀이 입력을 다른 값으로 바꾸면 `verify_failed`와 실제 값). `=`로 시작하는 글자는 `formulas=true`가 아니면 글자로 넣음(수식 실행 방지) | 쓸 때마다(바뀌는 칸 `이전 → 새 값` 표시. 같은 내용의 토큰만 통함) |
+| `xl_write(sheet?, range, values, formulas?)` | 범위에 쓰기. `values`는 행의 목록(값 하나를 그대로 주면 범위 전체에 채움). 모델이 글자를 JSON으로 한 번 더 감싸 보내면 풀어 씀. 쓰기 전 통합 문서 **사본**을 뜨고, 쓴 뒤 다시 읽어 `verified`(엑셀이 입력을 다른 값으로 바꾸면 `verify_failed`와 실제 값). `=`로 시작하는 글자는 `formulas=true`가 아니면 글자로 넣음(수식 실행 방지) | 쓸 때마다(바뀌는 칸 `이전 → 새 값` 표시. 같은 내용의 토큰만 통함) |
 | `xl_run(code, description)` | 파이썬 코드를 `app`·`wb`·`ws`·`sheet(이름)`·`Range(주소)`·`math`로 실행(피벗·차트·서식·정렬). 실행 전 사본, 시간 제한 60초, 중지 버튼이 코드 줄 단위로 끊음 | **매번**(코드 전체 표시) |
 | `xl_save` | 같은 이름으로 저장 | 매번 |
 

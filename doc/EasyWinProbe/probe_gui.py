@@ -21,7 +21,8 @@ for _p in (BASE, os.path.normpath(os.path.join(BASE, '..', '..', 'src'))):
         sys.path.insert(0, _p)
         break
 
-import datetime  # noqa: E402
+import datetime
+import time  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
 import traceback  # noqa: E402
@@ -298,6 +299,7 @@ class ProbeWindow(QWidget):
         self.p_pick.picker.set_auto_refresh(False)
         self.state = {'info': info, 'si': si, 'cap': cap, 'read_zip': '', 'write_zip': '', 'grade': '',
                       'errors': [], 'started': datetime.datetime.now()}
+        self.t0 = time.time()  # 검사 전체를 1분 안에 끝낸다
         self.log_lines = []
         self.p_run.log.clear()
         self.p_run.notice.hide()
@@ -346,6 +348,8 @@ class ProbeWindow(QWidget):
             self._finish()
             return
         key, title, argv = self.queue.pop(0)
+        if key == 'write':  # 읽기 검사에 쓴 시간을 뺀 만큼만 시험한다(최소 20초)
+            argv = argv + ['--limit', str(max(20, int(52 - (time.time() - self.t0))))]
         self.cur = key
         self.p_run.step.setText('<b>%s</b>' % esc(title))
         self._log('')

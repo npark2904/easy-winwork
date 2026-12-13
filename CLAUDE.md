@@ -9,7 +9,7 @@
 - [doc/WORKLOG.md](doc/WORKLOG.md) — **남겨야 할 기록만**: 결정과 이유, 함정·실측 사실, 제외한 것(날짜별 작업 일지가 아님)
 - [doc/HANDOFF.md](doc/HANDOFF.md) — 배경 조사, 대상 프로그램 분석, 사내 환경 제약, 과거의 함정
 - [doc/design/DESIGN.md](doc/design/DESIGN.md) — 화면(QML) 디자인 지침(스타일 A, 색·글자·간격 토큰, 테마 구조). **화면을 만들거나 고치기 전에 읽는다.** 시안 그림도 같은 폴더
-- [doc/specs/planned.md](doc/specs/planned.md) — **지금 만들 것(P8, N6~N7)의 설계**. 구현하면 해당 명세로 옮기고 여기서 지운다
+- [doc/specs/planned.md](doc/specs/planned.md) — **다음에 만들 것의 설계**(지금은 비어 있음). 구현하면 해당 명세로 옮기고 여기서 지운다
 - `doc/specs/` — 세부 명세(MockApp, 화면 지도 형식, 도구 API, 에이전트 구조 `agent.md`: AI 회사 교체 대비 경계, 채팅 화면 `chat-ui.md`: 이벤트·명령 형식과 대상 지정)
 
 ## 문서 갱신 규칙 (반드시)

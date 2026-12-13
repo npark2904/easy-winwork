@@ -32,9 +32,8 @@ Dialog {
         }
     }
 
-    contentItem: ScrollView {
+    contentItem: AppScroll {
         id: sv
-        clip: true; contentWidth: availableWidth
         BrowserGuide {
             width: sv.availableWidth
             objectName: "browserGuide"

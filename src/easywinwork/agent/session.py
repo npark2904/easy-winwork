@@ -160,6 +160,10 @@ class AgentSession:
             return t
         return "%s — %s" % (t, prog)
 
+    def execu_label(self, t: Target) -> str:
+        """화면에 보일 대상 이름(창 제목이 바뀌었으면 지금 제목). AI가 부르는 이름(t.name)은 그대로 둔다."""
+        return ToolExecutor.label_of(None, t)
+
     def unique_name(self, base: str) -> str:
         base = (base or "프로그램").strip() or "프로그램"
         names = {t.name for t in self.targets}

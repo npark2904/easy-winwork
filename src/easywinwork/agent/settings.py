@@ -33,7 +33,10 @@ class Settings:
     font_scale: int = 100  # 글자 크기 배율(%). Ctrl+휠·Ctrl+±·Ctrl+0, 70~200
     always_on_top: bool = False  # 창을 항상 다른 창 위에 둔다(업무 화면 옆에 작게 띄워 쓸 때)
     notify: bool = True  # 창이 비활성일 때 작업 완료·승인 필요를 알림(작업 표시줄 깜빡임·트레이 알림)
-    usd_krw: int = 1400  # 사용 통계에서 달러를 원으로 환산할 때 쓰는 환율(원/달러). 추정용
+    usd_krw: int = 1400  # 사용 통계에서 달러를 원으로 환산할 때 사용자가 직접 정한 환율(원/달러)
+    usd_krw_manual: bool = False  # True면 usd_krw, False면 자동으로 가져온 usd_krw_auto를 쓴다
+    usd_krw_auto: int = 0  # 마지막으로 가져온 환율(0이면 아직 없음)
+    usd_krw_date: str = ""  # 가져온 날짜(하루에 한 번만 가져온다)
     plan_first: bool = False  # 입력·등록 등 바꾸는 작업은 먼저 계획을 보여 주고 승인받은 뒤 실행
     ai_provider: str = "claude_cli"  # 쓸 AI 연결: claude_cli | antigravity_cli. 설정 마법사 1단계에서 고른다
     agy_model: str = "gemini-4-hydrogen-high"  # antigravity_cli의 기본 모델(생각 깊이는 이름에 포함)

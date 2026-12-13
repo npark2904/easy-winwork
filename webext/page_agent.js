@@ -135,6 +135,15 @@
     return el;
   }
 
+  // 검색만 하는 폼인가: GET 방식이고, 검색 역할(role=search)이거나 검색 입력칸(type=search)이 있고, 비밀번호·파일 칸이 없는 것
+  function isSearchForm(el) {
+    const f = el.form;
+    if (!f || (f.getAttribute("method") || "get").toLowerCase() !== "get") return false;
+    if ((el.getAttribute("formmethod") || "get").toLowerCase() !== "get" || el.getAttribute("formaction")) return false;
+    if (f.querySelector("input[type=password],input[type=file],textarea")) return false;
+    return !!(f.closest("[role=search]") || f.querySelector("input[type=search]"));
+  }
+
   function describe(el) {
     const k = kindOf(el);
     const r = el.getBoundingClientRect();
@@ -162,6 +171,7 @@
     }
     if (k === "button" && el.tagName === "INPUT") d.submit = (el.getAttribute("type") || "").toLowerCase() === "submit";
     if (k === "button" && el.tagName === "BUTTON") d.submit = (el.getAttribute("type") || "submit").toLowerCase() === "submit" && !!el.form;
+    if ((d.submit || k === "edit") && isSearchForm(el)) d.search = true;
     if (k === "link") {
       try { const u = new URL(el.href, el.ownerDocument.location.href); d.href = trim(u.origin + u.pathname, 120); } catch (e) { /* 무시 */ }
     }

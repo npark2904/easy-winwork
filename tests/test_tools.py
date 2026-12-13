@@ -387,3 +387,20 @@ def test_search_filled_fields_cannot_be_typed_over(mock: MockApp):
     state = tb.call("get_state", {})
     assert state["fields"]["신청업체명"] == "(주)가나섬유" and state["fields"]["신청업체 지역"] == "서울"
     assert "신청업체명(자동)=" in state["text"]
+
+
+def test_lookup_watches_filled_fields_when_map_is_silent(mock: MockApp):
+    """지도에 fills가 없어도 검색이 채운 칸을 기억해 직접 쓰기를 막고, 없는 검색어는 칸에 남기지 않는다."""
+    d = toolbox(mock)
+    f = d.field("신청업체")
+    saved, f.lookup.fills = list(f.lookup.fills), []
+    try:
+        r = d.call("lookup", {"field": "신청업체", "keyword": "가나섬유"})
+        assert r["ok"] and "신청업체명" in r["filled"], r
+        w = d.call("set_field", {"field": "신청업체명", "value": "아무 이름"})
+        assert not w["ok"] and w["error"]["code"] == "auto_filled"
+        n = d.call("lookup", {"field": "신청업체", "keyword": "없는업체zzz"})
+        assert n["error"]["code"] == "no_result" and "지웠습니다" in n["error"]["message"]
+        assert d.call("read_field", {"field": "신청업체"})["value"] == ""
+    finally:
+        f.lookup.fills = saved

@@ -91,16 +91,16 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 - 구독 사용량 한도에 가까워지면 CLI가 알려 주는 `RateLimitEvent`를 경고로 보여 준다(Pro 요금제 고려).
 - 패키지 `claude-agent-sdk`에 CLI 실행 파일(`claude.exe`)이 들어 있다. 따로 설치할 필요는 없지만 **약 295MB**라서 사내 PC 배포 zip(P6)이 커진다.
 
-## 5-1. 모델 계층화 (기본 Haiku, 어려울 때만 정밀 모델)
+## 5-1. 모델 계층화 (기본 Haiku, 어려울 때만 더 똑똑한 모델)
 
 "이 요청이 어려운가"를 미리 맞히지 않는다. **코드가 확실히 정할 수 있는 신호만** 쓴다. 구현: `agent/escalate.py`(신호 세기, AI 회사 SDK 없음), `ToolExecutor`(카드·전환 요청), `backends/claude_cli.py`(전환 자체).
 
-- **정밀 단추**(입력창): 켜고 보낸 요청 하나만 정밀 모델(`model_precise`, 기본 `claude-sonnet-5-5`)로 처리하고 **보내면 자동으로 꺼진다**. 생각 깊이(effort)는 기본과 같다.
-- **실패 신호 승격**: 요청 하나 동안 도구 결과를 세어 아래를 넘으면 카드("이 작업이 어려워 보입니다: 이유. 정밀 모델(Sonnet 5.5)로 이어갈까요? 단가 약 20배…")로 묻는다. 한 요청에서 한 번만 묻고, 이미 정밀로 시작한 요청은 세지 않는다. 설정 `auto_escalate`를 켜면 묻지 않고 전환하며 안내만 띄운다(기본은 묻기).
+- **`더 똑똑하게` 단추**(입력창, 코드 이름은 precise): 켜고 보낸 요청 하나만 상위 모델(`model_precise`, 기본 `claude-sonnet-5-5`)로 처리하고 **보내면 자동으로 꺼진다**. 생각 깊이(effort)는 기본과 같다.
+- **실패 신호 승격**: 요청 하나 동안 도구 결과를 세어 아래를 넘으면 카드("이 작업이 어려워 보입니다: 이유. 더 똑똑한 모델(Sonnet 5.5)로 이어갈까요? 단가 약 20배…")로 묻는다. 한 요청에서 한 번만 묻고, 이미 정밀로 시작한 요청은 세지 않는다. 설정 `auto_escalate`를 켜면 묻지 않고 전환하며 안내만 띄운다(기본은 묻기).
   - 입력 뒤 재검증 불일치(`verify_failed`·`verified:false`) `escalate_verify_fail`회(2)
   - 같은 도구가 같은 오류 코드로 `escalate_same_error`회(3) 실패
   - 계획 제안(`propose_plan`·`propose_batch`) 없이 도구 호출 `escalate_tool_calls`회(40) 초과
-  - 승인 절차(`needs_approval`·`user_declined`)·중지·참조 전용 거절, 사용자와의 대화 도구(`ask_user` 등)는 세지 않는다. 임계값은 설정 파일에서 바꾸며 평가 묶음(N5)으로 다듬는다.
+  - 승인 절차(`needs_approval`·`user_declined`)·중지·참조 전용 거절·**검색 결과 없음(`no_result`)**, 사용자와의 대화 도구(`ask_user` 등)는 세지 않는다. 임계값은 설정 파일에서 바꾸며 평가 묶음(N5)으로 다듬는다.
 - **전환 방법**: SDK `ClaudeSDKClient.set_model`로 **대화 기억을 그대로 둔 채** 모델만 바꾼다. 요청 도중 호출해도 다음 API 호출부터 바뀐다(실측, WORKLOG). 승격은 **그 요청이 끝날 때까지만**이고 요청이 끝나면(중지·오류 포함) 기본 모델로 돌아온다. 모델이 바뀌면 캐시가 모델별로 새로 쌓인다(첫 호출 약 1천 토큰대는 새로 입력).
 - **effort는 요청 도중·요청 사이에 바꿀 수 없다**(`set_model`만 있고 `set_effort`가 없음, 연결할 때 정해짐). 그래서 정밀 모델용 effort 설정은 없다.
 - **표시·통계**: 답변 끝 줄에 처리한 모델을 작게 보인다("모델 Haiku 5.5 → Sonnet 5.5"). 사용 통계는 요청마다 `modelUsage`의 **직전 값과의 차이**로 모델별 사용량·비용을 기록하고(CLI가 주는 값은 연결 전체의 누적), 요청 수는 모델이 둘이어도 1로 센다. 설정 창에 "모델별(이번 달)" 줄이 뜬다.
@@ -117,18 +117,37 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 | 도구 제한 | 맞춤 에이전트 `eww`(`tools: []`, `enable_mcp_tools: true`) → 파일·셸·브라우저·하위 에이전트 도구가 선언되지 않는다. 남는 것은 `call_mcp_tool`·`list_resources`·`read_resource`·`manage_task`. 둘째 방어선으로 `permissions.deny`(read/write_file, command, read/execute/download_url) |
 | 시작 검사 | `agy agents`에 `eww`가 없으면 연결하지 않는다. `init.permission_mode`가 `request-review`가 아니면 끊는다. 허용 밖 도구가 성공하면 즉시 끊는다 |
 | 도구 통로 | 앱 안의 로컬 HTTP MCP(127.0.0.1 임의 포트, 연결마다 새 `Authorization: Bearer`). 닫을 때 인증값 파일을 지운다. 승인을 기다리는 동안 끊기지 않게 `timeoutSeconds: 3600`(200초 응답까지 실제 확인) |
-| 입력 형식 | CLI는 MCP 도구의 입력 형식을 AI에게 알려 주지 않으므로(지연 로딩) **도구 목록과 입력 형식 전체를 에이전트 지시문에 넣는다** |
+| 입력 형식 | CLI는 MCP 도구의 입력 형식을 AI에게 알려 주지 않으므로(지연 로딩) **도구 목록을 에이전트 지시문에 넣는다**. JSON Schema 대신 `이름(인자:형, 선택?:형) — 설명` 한 줄 표기(`tool_listing`) |
+| 지시문 줄이기 | 지금 쓰는 **창 종류(화면 지도·일반·웹·엑셀)의 안내와 도구만** 싣고, 첨부 안내는 첨부가 있을 때만(`signature`). 대화 시작 전에 종류가 바뀌면 `agent.md`를 다시 쓰고, 시작한 뒤에는 새 안내·도구를 요청 글(또는 `request_window` 결과)에 한 번 덧붙인다(`--conversation`으로 다시 띄워도 CLI는 바뀐 `agent.md`를 읽지 않음). 창 종류 하나에 약 6~9천 자(전체 약 1.8만 자, 전에는 3.2만 자). 도구를 쓸 수 있는지는 지시문과 관계없이 실행층이 검사 |
+| 결과 크기 | `execu.result_budget`(7,600바이트)에 맞춰 `web_text`·`web_snapshot`·`win_uia_tree`의 기본 크기를 줄여 `read_more` 호출을 피한다 |
 | 큰 결과 | 약 1만 바이트를 넘는 결과는 CLI가 파일로 떼어 AI가 못 읽는다 → 8,000바이트 이하로 나눠 주고 `read_more`로 다음 쪽 |
 | 붙인 그림 | 사용자 메시지는 글자만 받으므로 `get_request_images` 도구 결과(이미지)로 준다 |
 | 중지 | 프로세스를 끈다(0.06초). 다음 요청은 `--conversation <id>`로 같은 대화에 이어 붙인다 |
-| 모델 | 기본 `gemini-4-hydrogen-high`, 정밀 `gemini-4-neon-high`(생각 깊이가 이름에 붙음, 설정에서 교체). 정밀은 입력창 '정밀' 단추만: 프로세스를 새 모델로 다시 띄워 같은 대화를 잇는다. 실패 신호에 따른 자동 전환(5-1)은 요청 도중 모델을 못 바꿔 없다 |
+| 모델 | 기본 `gemini-4-hydrogen-high`, 정밀 `gemini-4-neon-high`(생각 깊이가 이름에 붙음, 설정에서 교체). 정밀은 입력창 `더 똑똑하게` 단추만: 프로세스를 새 모델로 다시 띄워 같은 대화를 잇는다. 실패 신호에 따른 자동 전환(5-1)은 요청 도중 모델을 못 바꿔 없다 |
 | 대화 기록 | CLI의 저장을 끌 수 없어 연결을 열고 닫을 때 전용 홈의 `brain/`·`conversations/`·로그를 지운다(앱이 비정상 종료하면 다음 시작 때 지워진다) |
-| 사용량 | 단계별 토큰을 합산. 요금표가 없어 금액은 계산하지 않는다 |
+| 사용량 | 사용량이 붙은 단계 하나가 모델 호출 1번(도구 단계에도 붙는다). `step_index`별 마지막 값을 합산하고 마지막 호출의 문맥(`last_context`)을 함께 보낸다. 요금표가 없어 금액은 계산하지 않는다 |
+| 남은 한도 | `agy usage --output-format json`(모델 호출 없음)의 Gemini 묶음(5시간·주간) |
 | 기타 | `AGY_CLI_DISABLE_AUTO_UPDATE=true`("1"은 안 됨), API 키 환경변수는 넘기지 않는다. 로그인 확인은 `agy login --status` 종료 코드만 본다(출력에 이메일이 있음) |
 
 약관([FAQ](https://antigravity.google/docs/faq/)·[추가 약관](https://antigravity.google/terms) 6항): 수정하지 않은 CLI를 헤드리스로 띄우고 MCP·맞춤 에이전트를 붙이는 것은 허용. OAuth 토큰 직접 사용, 모델 중계, **여러 사용자의 한 계정 공유는 금지**. 개인 계정의 대화는 끄지 않으면 학습에 쓰일 수 있다.
 
 시험: `tests/test_antigravity.py`(가짜 CLI `tests/fake_agy.py` + 진짜 로컬 MCP 서버). 실제 AI 확인은 [SCENARIOS.md](../SCENARIOS.md).
+
+## 5-3. AI 연결 설치기 (CLI는 zip에 넣지 않고 앱이 받는다, N7)
+
+배포 zip에는 CLI가 없고(2026-12-14), 설정 마법사에서 사용자가 `설치`를 누르면 공식 주소에서 받아 `data/cli/<제공사>/`에 둔다. PowerShell·배치를 쓰지 않고 앱의 Python이 받는다.
+
+| | Claude | Antigravity |
+|---|---|---|
+| 버전 | SDK에 번들됐던 버전으로 고정(`_cli_version`) | 매니페스트의 최신 |
+| 매니페스트 | `downloads.claude.ai/claude-code-releases/<버전>/manifest.json`(SHA-256·크기) | `…/manifests/windows_amd64.json`(SHA-512·주소) |
+| 실행 파일 주소 허용 | `downloads.claude.ai` | `storage.googleapis.com` |
+
+- 코드: 공통 `backends/install.py`(검증·크기·디스크 공간·취소·`.part` 정리·검증 뒤 교체·`--version` 확인·호스트 검사), 제공사별 `claude_install.py`·`antigravity_install.py`, 표 `installers.py`.
+- 찾는 순서: 번들(`--with-cli` 판) → 앱이 설치한 것 → PATH의 `.exe` → 공식 설치 위치.
+- 자체 업데이트는 끈다(`DISABLE_AUTOUPDATER=1`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`). 실패하면 원인과 수동 설치 위치를 화면에 보인다.
+- 실측(2026-12-13, 개발 PC): Claude 293MB·Antigravity 286MB, 각 약 14초. 프록시·백신이 있는 사내망에서는 확인하지 않았다(제한이 없다고 가정, 막히면 그때 대응).
+- 시험: `tests/test_cli_install.py`, `tests/ui_scenarios.py` `wizard_cli`.
 
 ## 6. API 방식은 하지 않는다 (2026-12-13 결정)
 

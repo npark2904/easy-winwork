@@ -40,6 +40,13 @@ class FakeExec:
         self.escalate_cb = "이전 Runner가 남긴 것"
         self.result = ToolOutput(json.dumps({"ok": True, "value": "X-1"}))
         self.dynamic, self.targets, self.plan_first = True, {}, False
+        self.store, self.kinds = None, set()
+
+    def families(self):
+        return set(self.kinds)
+
+    def specs_for(self, families, specs):
+        return list(specs)
 
     def specs(self):
         return [SPEC]
@@ -86,7 +93,7 @@ def test_tool_call_goes_through_executor_with_usage(tmp_path):
     assert ex.calls == [("get_thing", {"zq_code": "AB"})] and "X-1" in texts(ex)[0]
     assert (used.input_tokens, used.output_tokens, used.cache_read_tokens) == (300, 12, 50)
     u = ex.io.of("usage")[0]
-    assert u["num_turns"] == 1 and u["models"] == ["m-base"]
+    assert u["num_turns"] == 2 and u["last_context"] == 250 and u["models"] == ["m-base"]  # 도구 단계와 글 응답이 각각 모델 호출 1번
     assert ex.io.of("done") == [{"subtype": "success"}]
     assert ex.escalate_cb is None and ex.begun == [False]  # 대화 도중 모델을 못 바꾸므로 승격 신호는 끈다
 
@@ -301,3 +308,49 @@ def test_split_pages_keeps_every_character():
     s = "가" * 10 + "abc\n" + "나" * 10
     parts = split_pages(s, 12)
     assert "".join(parts) == s and all(len(p.encode("utf-8")) <= 12 for p in parts)
+
+
+def test_instructions_follow_window_kinds(tmp_path):
+    """지시문에는 지금 쓰는 창 종류의 안내만 싣는다. 대화 시작 전이면 지시문을 다시 쓰고, 시작한 뒤에는 요청 글·도구 결과에 덧붙인다."""
+    ex, r = make(tmp_path)
+    ex.result = ToolOutput(json.dumps({"ok": True, "name": "메모장"}))
+    md = lambda: next((tmp_path / "home").rglob("agent.md")).read_text(encoding="utf-8")
+    sent = lambda: next((tmp_path / "home").rglob("transcript.jsonl")).read_text(encoding="utf-8")
+
+    async def go():
+        await r.start()
+        before = md()
+        ex.kinds = {"web"}  # 첫 요청 전에 웹 창이 붙었다
+        await r.send("ECHO a")
+        first = md()
+        ex.kinds = {"web", "excel"}  # 대화 도중에 엑셀이 붙었다
+        await r.send("ECHO b")
+        log, same = sent(), md()
+        ex.kinds = {"web", "excel", "generic"}
+        out = r._call("request_window", {"reason": "x"})
+        again = r._call("request_window", {"reason": "x"})
+        await r.close()
+        return before, first, same, log, out, again
+
+    before, first, same, log, out, again = run(go())
+    assert "## 브라우저 탭" not in before and "## 브라우저 탭" in first and "## 엑셀" not in first
+    assert same == first and "## 엑셀 통합 문서" in log and log.count("[추가 안내와 도구]") == 1
+    assert "## 화면 지도가 없는" in out.text and "## 엑셀" not in out.text and "[추가 안내" not in again.text
+
+
+def test_real_instructions_are_compact():
+    from easywinwork.agent.session import AgentSession
+    from easywinwork.agent.toolexec import ToolExecutor
+
+    ex = ToolExecutor([], IO(), catalogs=AgentSession.catalogs())
+    specs = ex.specs() + [A.IMAGES_TOOL]
+    for fam, limit in (([], 5000), (["mapped"], 8000), (["generic"], 8500), (["web"], 8500), (["excel"], 7000)):
+        text = A._guides(ex, specs, set(fam), False)
+        assert len(text) < limit, (fam, len(text))
+        assert ("win_click" in text) == ("generic" in fam) and ("web_fill" in text) == ("web" in fam)
+        assert ("xl_write" in text) == ("excel" in fam) and ("set_fields(" in text) == ("mapped" in fam)
+    full = A._guides(ex, specs, {"mapped", "generic", "web", "excel"}, True)
+    assert len(full) < 20000
+    for s in specs:  # 줄인 표기에도 모든 인자 이름이 남아 있어야 한다
+        line = A.tool_line(s)
+        assert all(k in line for k in (s.input_schema.get("properties") or {}) if k != "program"), line

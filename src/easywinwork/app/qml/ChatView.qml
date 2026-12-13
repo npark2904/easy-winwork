@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 
 Item {
     id: root
@@ -12,8 +13,9 @@ Item {
     ListView {
         id: list
         anchors.top: parent.top; anchors.bottom: parent.bottom
-        width: Math.min(root.width - 40, 920)
-        x: (root.width - width) / 2
+        width: Math.round(Math.min(root.width - 24, 934))
+        x: Math.round((root.width - width) / 2)
+        rightMargin: 14   // 스크롤바 자리: 내용 위에 겹치지 않게
         topMargin: 16; bottomMargin: 16
         spacing: 12
         clip: true
@@ -74,14 +76,20 @@ Item {
             Component {
                 id: noticeC
                 Item {
-                    implicitHeight: nt.implicitHeight + 10
+                    implicitHeight: nb.height
                     Rectangle {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: Math.min(parent.width, nt.implicitWidth + 28 + 22); height: nt.implicitHeight + 10; radius: Theme.radius
+                        id: nb
+                        x: Math.round((parent.width - width) / 2)
+                        width: Math.round(Math.min(parent.width, nt.implicitWidth + 50 + (act.visible ? act.width + 8 : 0)))
+                        height: Math.ceil(Math.max(nt.implicitHeight + 12, act.visible ? act.height + 10 : 0)); radius: Theme.radius
                         color: model.level === "info" ? Theme.toolBg : Theme.warnBg
                         Icon { x: 10; anchors.verticalCenter: parent.verticalCenter; size: 14
                                name: model.level === "info" ? "info" : "alert"; color: model.level === "info" ? Theme.sub : Theme.warn }
-                        Text { id: nt; x: 30; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, parent.width - 40)
+                        AppButton { id: act; objectName: "noticeAction"; visible: (model.action || "") === "settings_ai"; text: "설정 열기"
+                                    anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                                    topPadding: 3; bottomPadding: 3; leftPadding: 10; rightPadding: 10; font.pixelSize: Theme.fsSmall
+                                    onClicked: Window.window.openSettingsAt("ai") }
+                        Text { id: nt; x: 30; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, parent.width - 40 - (act.visible ? act.width + 8 : 0))
                                wrapMode: Text.Wrap
                                text: model.text || ""
                                color: Theme.text; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
@@ -94,7 +102,7 @@ Item {
                     implicitHeight: er.height
                     Rectangle {
                         id: er
-                        width: parent.width; height: et.implicitHeight + 24; radius: Theme.radiusCard
+                        width: Math.floor(parent.width); height: Math.ceil(et.implicitHeight) + 24; radius: Theme.radiusCard
                         color: Theme.errBg; border.color: Theme.danger
                         Icon { x: 16; y: 14; name: "x"; size: 16; color: Theme.danger; weight: 2.4 }
                         Text { id: et; x: 40; y: 12; width: parent.width - 56; wrapMode: Text.Wrap

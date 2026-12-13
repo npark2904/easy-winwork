@@ -26,7 +26,7 @@ INFO = {
         "has_effort": False,  # 생각 깊이는 모델 이름에 들어 있다
         "auto_escalate": False,  # 요청 도중에는 모델을 바꿀 수 없어 '정밀' 단추만 지원한다
         "precise_cost": "사용량이 더 많이 듭니다.",
-        "usage_note": "Gemini는 요금표가 없어 금액을 계산하지 않고 토큰 수만 셉니다. 남은 구독 한도는 Antigravity에서 확인하세요. "
+        "usage_note": "Gemini는 요금표가 없어 금액을 계산하지 않고 토큰 수만 셉니다(비용 알 수 없음). "
                       "숫자만 저장하며 대화 내용은 담지 않습니다.",
     },
 }
@@ -40,6 +40,15 @@ def current_models(settings) -> tuple[str, str]:
     """(기본 모델, 정밀 모델): 고른 제공사의 설정 값."""
     i = info(settings.ai_provider)
     return getattr(settings, i["model_key"]), getattr(settings, i["precise_key"])
+
+
+def quota(provider: str) -> list[dict] | None:
+    """남은 한도를 바로 물어볼 수 있는 제공사만 목록을 돌려준다. 그 밖(Claude)은 None: 요청 중에 받은 알림을 쓴다."""
+    if provider != "antigravity_cli":
+        return None
+    from . import antigravity_cli
+
+    return antigravity_cli.quota()
 
 
 def auth_status(provider: str) -> dict:

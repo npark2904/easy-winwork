@@ -571,6 +571,15 @@ class Tester:
         self.tabs = tabs
         self.ask = ask
         self.known = set(top_windows(self.pid))
+        self.deadline = 0.0  # 화면을 쓰는 시간 상한(0이면 없음). 넘으면 남은 시험을 건너뛰고 그때까지의 결과를 저장한다
+        self.cut = False
+
+    def over(self):
+        """시간 상한을 넘었으면 True. 시험 하나를 시작하기 전에만 확인한다(시작한 시험은 복원까지 끝낸다)."""
+        if self.deadline and time.time() > self.deadline:
+            self.cut = True
+            return True
+        return False
 
     def settle(self, t=0.3):
         time.sleep(t)
@@ -613,6 +622,8 @@ class Tester:
         for c in tbs[:2]:
             R.p('  대상: ' + c.desc())
             for m in methods:
+                if self.over():
+                    return
                 self.one_text(c, m)
 
     def one_text(self, c, m):
@@ -713,6 +724,8 @@ class Tester:
         for c in cbs[:2]:
             R.p('  대상: ' + c.desc())
             for m in ['setcursel', 'setcursel_notify', 'keys'] + (['sendinput'] if self.si else []):
+                if self.over():
+                    return
                 self.one_combo(c, m)
 
     def notify(self, c):
@@ -785,6 +798,8 @@ class Tester:
         nd = d + 1 if d < 28 else d - 1
         new = '%04d%02d%02d' % (y, mo, nd)
         for m in ['settext', 'keys'] + (['sendinput'] if self.si else []):
+            if self.over():
+                return
             before = snapshot(self.form)
             try:
                 if m == 'settext':
@@ -835,6 +850,8 @@ class Tester:
         R.p('  대상: ' + c.desc())
         methods = ['bm_click', 'msg_click'] + (['sendinput'] if self.si else [])
         for m in methods:
+            if self.over():
+                return
             self.focus_away()
             time.sleep(0.1)
             before = capture_region(self.frame, c.h)
@@ -907,6 +924,8 @@ class Tester:
             return cw * i // n + cw // n // 2, 10
 
         for m in ['msg_click'] + (['sendinput_click'] if self.si else []):
+            if self.over():
+                return
             moved_n = 0
             for i in range(n):
                 x, y = header(i)
@@ -966,6 +985,8 @@ class Tester:
         saved = clip_get()
         try:
             for m in ['ctrl_c_post', 'ctrl_c_attach'] + (['ctrl_c_sendinput'] if self.si else []):
+                if self.over():
+                    break
                 clip_set('')
                 seq = GetClipboardSequenceNumber()
                 try:
@@ -1062,7 +1083,7 @@ class Tester:
                 self.ask('  ※ 검색 창이 자동으로 닫히지 않았습니다. 검색 창의 [닫기]를 직접 누른 뒤 Enter: ')
             else:
                 R.p('  ※ 검색 창이 자동으로 닫히지 않았습니다. 검색 창의 [닫기]를 직접 눌러 주세요(2분 동안 기다림).')
-                wait(lambda: not IsWindow(pop), 120)
+                wait(lambda: not IsWindow(pop), max(8, self.deadline - time.time()) if self.deadline else 120)
             closed = not IsWindow(pop)
         self.settle(0.3)
         side = diff(before_snap, snapshot(self.form))
@@ -1159,7 +1180,10 @@ def out_paths(pname):
     raise RuntimeError('결과를 저장할 폴더가 없습니다.')
 
 
-def run(frame, sendinput=False, tabs=0, ask=input, explorer=True, only=None):
+TIME_LIMIT = 40  # 초. 화면을 쓰는 시간(읽기 검사까지 합쳐 1분 이내가 되게)
+
+
+def run(frame, sendinput=False, tabs=0, ask=input, explorer=True, only=None, limit=TIME_LIMIT):
     pid = pid_of(frame)
     path = probe.proc_path(pid) or ''
     pname = os.path.splitext(os.path.basename(path))[0] if path else 'unknown'
@@ -1179,13 +1203,19 @@ def run(frame, sendinput=False, tabs=0, ask=input, explorer=True, only=None):
     t = Tester(frame, sendinput, tabs, ask)
     R.p('검사 화면: %s (%s)' % (caption(t.form), cls(t.form)))
     initial = snapshot(t.form)
+    # 순서 = 중요한 것부터(시간 상한에 닿으면 뒤의 것이 빠진다)
     steps = [('security', security_scan), ('self', t.test_self_sendinput), ('text', t.test_text),
-             ('combo', t.test_combo), ('date', t.test_date), ('check', t.test_check), ('tab', t.test_tab),
-             ('grid', t.test_grid), ('lookup', t.test_lookup)]
+             ('combo', t.test_combo), ('grid', t.test_grid), ('lookup', t.test_lookup), ('date', t.test_date),
+             ('check', t.test_check), ('tab', t.test_tab)]
+    t.deadline = time.time() + limit if limit else 0.0
+    skipped = []
     for key, fn in steps:
         if only and key not in only:
             continue
         if key == 'self' and not sendinput:
+            continue
+        if t.over():
+            skipped.append(key)
             continue
         try:
             fn()
@@ -1193,6 +1223,11 @@ def run(frame, sendinput=False, tabs=0, ask=input, explorer=True, only=None):
             R.p('  (이 항목에서 오류) ' + traceback.format_exc(limit=2).strip().splitlines()[-1])
             R.data.setdefault('errors', []).append(traceback.format_exc(limit=3))
         handle_dialogs(t.pid, frame, t.known)
+    if t.cut:
+        R.data['time_limit'] = {'seconds': limit, 'skipped': skipped}
+        R.p('')
+        R.p('※ 시간 상한(%d초)에 닿아 남은 시험을 건너뛰었습니다%s. 여기까지의 결과를 저장합니다.'
+            % (limit, ' (%s)' % ', '.join(skipped) if skipped else ''))
     R.sec('【8】 복원 확인: 시작할 때와 지금 화면 비교')
     final = snapshot(t.form)
     changed = diff(initial, final)
@@ -1243,7 +1278,7 @@ INTRO = '''=====================================================
   1. 시험할 프로그램에서 "새 접수" 화면을 열어 두세요(아무것도 입력하지 않은 빈 화면).
      이미 작성 중인 접수나 조회한 기존 접수 화면에서는 하지 마세요.
   2. 화면을 최소화하지 말고 크게 띄워 두세요.
-  3. 시험 중에는 마우스와 키보드를 만지지 마세요(1~2분).
+  3. 시험 중에는 마우스와 키보드를 만지지 마세요(1분 이내, 넘으면 남은 시험을 건너뜁니다).
 
 [검사기가 하는 일]
   - 빈 입력칸 2개에 "EWW1"을 넣었다가 지움 / 목록 2개를 바꿨다가 되돌림
@@ -1272,6 +1307,7 @@ def main(argv=None):
     ap.add_argument('--consent', action='store_true', help='(자동 시험용) 동의 질문 생략')
     ap.add_argument('--sendinput', choices=['y', 'n'], default=None)
     ap.add_argument('--tabs', type=int, default=None)
+    ap.add_argument('--limit', type=int, default=TIME_LIMIT, help='화면을 쓰는 시간 상한(초). 0이면 없음')
     ap.add_argument('--only', default=None, help='쉼표로 구분: security,self,text,combo,date,check,tab,grid,lookup')
     ap.add_argument('--no-explorer', action='store_true')
     ap.add_argument('--auto', action='store_true',
@@ -1284,7 +1320,7 @@ def main(argv=None):
         print('선택한 창: %s' % probe.win_text(a.hwnd))
         print('시험을 시작합니다. 마우스와 키보드를 만지지 마세요...')
         only = set(a.only.split(',')) if a.only else None
-        run(a.hwnd, a.sendinput == 'y', a.tabs or 0, ask=None, explorer=False, only=only)
+        run(a.hwnd, a.sendinput == 'y', a.tabs or 0, ask=None, explorer=False, only=only, limit=a.limit)
         return 0
     print(INTRO)
     frame = a.hwnd or choose_window()
@@ -1319,7 +1355,7 @@ def main(argv=None):
     print()
     print('시험을 시작합니다. 마우스와 키보드를 만지지 마세요...')
     only = set(a.only.split(',')) if a.only else None
-    run(frame, si == 'y', tabs, explorer=not a.no_explorer, only=only)
+    run(frame, si == 'y', tabs, explorer=not a.no_explorer, only=only, limit=a.limit)
     return 0
 
 

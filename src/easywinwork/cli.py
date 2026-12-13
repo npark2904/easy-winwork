@@ -40,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--authkey-file", required=True)
     w.add_argument("--app", default="mockapp")
     w.add_argument("--no-hotkey", action="store_true")
+    w.add_argument("--connect", action="store_true", help="앱이 만든 파이프에 접속(관리자 워커)")
     args, rest = p.parse_known_args(argv)
 
     if args.cmd == "gui":
@@ -56,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         return run(rest)
     if args.cmd == "worker":
         from easywinwork.automation.worker import serve
-        return serve(args.pipe, args.authkey_file, args.app, hotkey=not args.no_hotkey)
+        return serve(args.pipe, args.authkey_file, args.app, hotkey=not args.no_hotkey, connect=args.connect)
     return 1
 
 

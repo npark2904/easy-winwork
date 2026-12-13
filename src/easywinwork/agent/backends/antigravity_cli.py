@@ -25,7 +25,7 @@ import threading
 from pathlib import Path
 
 from .. import events as E
-from ..prompt import system_for
+from ..prompt import ATTACH, EXCEL, GENERIC, WEB, system_for
 from ..toolexec import ToolExecutor
 from ..types import Event, ToolOutput, ToolSpec, Usage
 from . import install as I
@@ -38,6 +38,10 @@ SERVER = "eww"
 ALLOWED_STEPS = {"call_mcp_tool", "list_resources", "read_resource", "manage_task"}  # 맞춤 에이전트에 남는 도구
 DENY = ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# 화면 지도 창 도구(이름에 공통 접두어가 없다)
+MAPPED_NAMES = frozenset(("get_state", "open_screen", "read_field", "set_field", "set_fields", "select_option", "list_options", "toggle",
+                          "set_date", "switch_tab", "lookup", "click", "read_grid", "read_dialog", "set_dialog_field", "answer_dialog",
+                          "wait_for", "screenshot", "propose_plan", "propose_batch", "pick_target"))
 IMAGES_TOOL = ToolSpec("get_request_images", "이번 요청에 사용자가 붙인 그림을 본다.", {"type": "object", "properties": {}})
 # 전용 홈에서 지울 대화 흔적(builtin·설치 정보·업데이트 상태는 둔다)
 HISTORY = ("brain", "conversations", "implicit", "log", "crashes", "presence", "cache", "cli.log",
@@ -89,6 +93,46 @@ def start_login():
                             env=child_env(home), cwd=str(home), creationflags=NO_WINDOW)
 
 
+def parse_quota(text: str) -> list[dict]:
+    """`agy usage --output-format json` 출력에서 한도 목록을 뽑는다(2026-12-14, 1.x 형식 실측). 이 앱이 쓰는 Gemini 묶음만."""
+    groups = json.loads(text)["command"]["data"]["groups"]
+    picked = [g for g in groups if "gemini" in str(g.get("name", "")).lower()] or groups
+    out = []
+    for g in picked:
+        for b in g.get("buckets") or []:
+            if b.get("disabled") or not isinstance(b.get("remaining_fraction"), (int, float)):
+                continue
+            out.append({"group": str(g.get("name", "")), "window": str(b.get("window", "")),
+                        "remaining": float(b["remaining_fraction"]), "reset": str(b.get("reset_time") or "")})
+    return out
+
+
+def quota(timeout: float = 40.0) -> list[dict]:
+    """계정의 남은 구독 한도. 모델을 부르지 않아 사용량이 들지 않는다. 못 읽으면 RuntimeError."""
+    exe = agy_exe()
+    if not exe:
+        raise RuntimeError("Antigravity CLI를 찾지 못했습니다.")
+    home = home_dir()
+    home.mkdir(parents=True, exist_ok=True)
+    try:
+        r = subprocess.run([exe, "usage", "--output-format", "json"], capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                           env=child_env(home), cwd=str(home), creationflags=NO_WINDOW)
+        return parse_quota(r.stdout.decode("utf-8", "replace"))
+    except Exception as e:  # noqa: BLE001 - 출력에는 계정 정보가 있을 수 있어 종류만 알린다
+        raise RuntimeError("남은 사용량을 읽지 못했습니다(%s). 로그인 상태를 확인하세요." % type(e).__name__) from None
+
+
+def open_config_terminal():
+    """사용자가 계정의 'Enable Telemetry'(대화를 제품·모델 개선에 쓰기)를 직접 바꾸도록 CLI 대화 화면을 새 창으로 연다.
+    이 값은 계정에 저장되고 settings.json 키가 없어 앱이 대신 바꾸지 못한다(2026-12-14 공식 문서 확인)."""
+    exe = agy_exe()
+    if not exe:
+        raise RuntimeError("Antigravity CLI를 찾지 못했습니다. 먼저 설치하세요.")
+    home = home_dir()
+    home.mkdir(parents=True, exist_ok=True)
+    return subprocess.Popen([exe], env=child_env(home), cwd=str(home), creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+
 def claim_home(base: Path):
     """이 연결이 쓸 전용 홈과 잠금 파일. 앱을 두 개 띄워도 설정을 덮어쓰거나 남의 대화를 지우지 않게,
     쓰는 중인 홈은 건너뛴다(잠금은 프로세스가 끝나면 저절로 풀린다)."""
@@ -119,28 +163,90 @@ def clear_history(home: Path) -> None:
                 pass
 
 
-def system_text(execu, specs: list[ToolSpec]) -> str:
-    listing = json.dumps([{"name": s.name, "description": s.description, "input_schema": s.input_schema} for s in specs],
-                         ensure_ascii=False, separators=(",", ":"))
+# ---- 도구 목록: JSON Schema 대신 한 줄 서명(글자 수가 절반 이하. CLI가 입력 형식을 AI에게 주지 않아 지시문에 넣어야 한다)
+_TYPES = {"string": "str", "integer": "int", "number": "num", "boolean": "bool"}
+
+
+def _type(s: dict) -> str:
+    if "enum" in s:
+        return "|".join(str(x) for x in s["enum"])
+    t = s.get("type")
+    if t == "array":
+        return "[%s]" % _type(s.get("items") or {})
+    props = s.get("properties")
+    if props:
+        return "{%s}" % ", ".join(_arg(k, v, k in s.get("required", ())) for k, v in props.items())
+    if t == "object":
+        return "object"
+    return _TYPES.get(t, "any") if isinstance(t, str) else "any"
+
+
+def _arg(name: str, schema: dict, required: bool) -> str:
+    return "%s%s:%s" % (name, "" if required else "?", "ref" if name == "ref" and schema.get("type") == "object" else _type(schema))
+
+
+def tool_line(spec: ToolSpec) -> str:
+    """`이름(인자:형, 선택?:형) — 설명 (인자 설명)`. program과 ref의 설명은 머리말에 한 번만 적는다."""
+    s = spec.input_schema
+    req = s.get("required", ())
+    args = ", ".join(_arg(k, v, k in req) for k, v in (s.get("properties") or {}).items() if k != "program")
+    notes = ["%s=%s" % (k, v["description"]) for k, v in (s.get("properties") or {}).items()
+             if k not in ("program", "ref") and v.get("description")]
+    return "%s(%s) — %s%s" % (spec.name, args, spec.description, " [%s]" % "; ".join(notes) if notes else "")
+
+
+def tool_listing(specs: list[ToolSpec]) -> str:
+    head = ["표기: 이름(인자:형, 선택인자?:형) — 설명. a|b는 그중 하나, [..]는 목록, {..}는 객체."]
+    if any("program" in (s.input_schema.get("properties") or {}) for s in specs):
+        head.append("창을 다루는 도구에는 program(str, [사용 중인 창]의 이름)을 함께 줄 수 있고, 창이 둘 이상이면 반드시 준다.")
+    if any('"ref"' in json.dumps(s.input_schema) for s in specs):
+        head.append('ref는 {file:str, path:[..]} 객체다. value 대신 써서 run_python이 out/에 만든 JSON·txt의 값을 도구가 직접 가져온다'
+                    '(path의 숫자는 0부터, 예: {"file":"out/rows.json","path":[3,"수량"]}).')
+    return "\n".join(head + [tool_line(s) for s in specs])
+
+
+def _guides(execu, specs: list[ToolSpec], families: set[str], attach: bool) -> str:
+    dynamic = getattr(execu, "dynamic", False)  # 고정 대상(명령줄)은 도구 목록이 이미 그 대상의 것뿐이다
+    use = execu.specs_for(families, specs) if dynamic else list(specs)
+    if dynamic and not attach:
+        use = [s for s in use if s.name != "view_attachment"]
     return ("%s\n\n[도구를 부르는 법]\n"
-            "아래 도구는 모두 call_mcp_tool로 부른다: ServerName=\"%s\", ToolName=도구 이름, Arguments=input_schema에 맞춘 객체.\n"
-            "입력 형식은 아래 목록이 전부다. 스키마 파일을 읽으려 하지 말고, 이름을 추측하지 말고 목록 그대로 쓴다.\n"
-            "파일·터미널·브라우저 도구는 없다.\n\n[도구 목록]\n%s\n") % (system_for(execu), SERVER, listing)
+            "아래 도구는 모두 call_mcp_tool로 부른다: ServerName=\"%s\", ToolName=도구 이름, Arguments=인자 객체.\n"
+            "인자 형식은 아래 목록이 전부다. 스키마 파일을 읽으려 하지 말고, 이름을 추측하지 말고 목록 그대로 쓴다.\n"
+            "파일·터미널·브라우저 도구는 없다.\n\n[도구 목록]\n%s\n") % (
+        system_for(execu, families, attach) if dynamic else system_for(execu), SERVER, tool_listing(use))
+
+
+def signature(execu) -> tuple[frozenset[str], bool]:
+    """지시문에 실을 것을 정하는 값: (창 종류, 첨부가 있는가). 바뀌면 지시문을 다시 쓰고 CLI를 다시 띄운다."""
+    if not getattr(execu, "dynamic", False):
+        return frozenset(), True
+    return frozenset(execu.families()), bool(execu.store is not None and execu.store.items)
+
+
+def system_text(execu, specs: list[ToolSpec]) -> str:
+    families, attach = signature(execu)
+    return _guides(execu, specs, set(families), attach)
+
+
+def write_agent(home: Path, system: str) -> None:
+    agent = home / ".gemini" / "config" / "agents" / AGENT
+    agent.mkdir(parents=True, exist_ok=True)
+    (agent / "agent.md").write_text(
+        "---\nname: %s\ndescription: EasyWinWork office assistant (MCP tools only)\ntools: []\nenable_mcp_tools: true\n---\n%s"
+        % (AGENT, system), encoding="utf-8")
 
 
 def write_home(home: Path, url: str, token: str, system: str) -> None:
     cli, cfg = home / ".gemini" / "antigravity-cli", home / ".gemini" / "config"
-    agent = cfg / "agents" / AGENT
-    for d in (cli, agent):
+    for d in (cli, cfg):
         d.mkdir(parents=True, exist_ok=True)
     (cli / "settings.json").write_text(json.dumps(
         {"agentMode": "", "permissions": {"deny": DENY, "allow": ["mcp(%s/*)" % SERVER]}}, indent=1), encoding="utf-8")
     (cfg / "mcp_config.json").write_text(json.dumps({"mcpServers": {SERVER: {
         "serverUrl": url, "headers": {"Authorization": "Bearer " + token},
         "timeoutSeconds": 3600}}}, indent=1), encoding="utf-8")  # 사용자 승인을 기다리는 동안 끊기지 않게
-    (agent / "agent.md").write_text(
-        "---\nname: %s\ndescription: EasyWinWork office assistant (MCP tools only)\ntools: []\nenable_mcp_tools: true\n---\n%s"
-        % (AGENT, system), encoding="utf-8")
+    write_agent(home, system)
 
 
 class AntigravityCliRunner:
@@ -165,6 +271,10 @@ class AntigravityCliRunner:
         self._images: list[tuple[str, str]] = []
         self._interrupted = False
         self._work: str | None = None
+        self._sig: tuple | None = None  # 지금 지시문(agent.md)이 담은 창 종류·첨부 여부
+        self._told: set[str] = set()  # AI가 이미 안내받은 창 종류(지시문 + 도중에 덧붙인 것)
+        self._told_attach = False
+        execu.result_budget = 7600  # mcp_http.PAGE_BYTES 안에 한 번에 들어가게
         # 요청 도중에는 모델을 바꿀 수 없다(stream-json). 실패 신호 승격은 쓰지 않고 정밀 단추만 지원한다
         execu.escalate_cb = None
         execu.precise_model = precise_model
@@ -188,6 +298,8 @@ class AntigravityCliRunner:
         self.server.start()
         self.home, self._home_lock = claim_home(self.base_home)
         clear_history(self.home)  # 지난번에 비정상 종료로 남은 기록
+        self._sig = signature(self.execu)
+        self._told, self._told_attach = set(self._sig[0]), self._sig[1]
         write_home(self.home, self.server.url, self.server.token, system_text(self.execu, self.server.specs))
         self._work = tempfile.mkdtemp(prefix="eww-agy-")  # 프로젝트 파일이 작업 공간으로 잡히지 않게 빈 임시 폴더
         r = subprocess.run(self.command + ["agents"], capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -201,7 +313,42 @@ class AntigravityCliRunner:
             imgs = list(self._images)
             msg = "그림 %d장" % len(imgs) if imgs else "이번 요청에 붙인 그림이 없습니다."
             return ToolOutput(json.dumps({"ok": bool(imgs), "message": msg}, ensure_ascii=False), imgs, is_error=not imgs)
-        return self.execu.run(name, args)
+        out = self.execu.run(name, args)
+        if name == "request_window" and not out.is_error:
+            extra = self._more_guides(self.execu.families(), False)  # 요청 도중에 새 종류의 창이 붙었으면 결과에 안내를 덧붙인다
+            if extra:
+                out = ToolOutput(out.text + extra, out.images, out.is_error)
+        return out
+
+    def _more_guides(self, families: set[str], attach: bool) -> str:
+        """지시문에 아직 싣지 않은 창 종류·첨부 안내와 그 도구 목록. 새로 필요한 것이 없으면 빈 글자."""
+        new = set(families) - self._told
+        first_attach = attach and not self._told_attach
+        if not new and not first_attach:
+            return ""
+        self._told |= new
+        self._told_attach = self._told_attach or attach
+        specs = self.execu.specs_for(new, self.server.specs)
+        names = {n for n in MAPPED_NAMES if "mapped" in new}
+        prefixes = tuple(p for fam, p in (("generic", "win_"), ("web", "web_"), ("excel", "xl_")) if fam in new)
+        use = [s for s in specs if s.name in names or (prefixes and s.name.startswith(prefixes)) or (first_attach and s.name == "view_attachment")]
+        guide = "".join(g for fam, g in (("generic", GENERIC), ("web", WEB), ("excel", EXCEL)) if fam in new) + (ATTACH if first_attach else "")
+        return "\n\n[추가 안내와 도구]\n%s\n%s" % (guide, tool_listing(use))
+
+    def _refresh_system(self) -> str:
+        """요청을 보내기 전에 지시문을 지금 창 종류에 맞춘다. 요청 글에 덧붙일 글을 돌려준다.
+        대화가 아직 없으면 지시문(agent.md)을 다시 쓴다. 대화가 시작된 뒤에는 CLI가 처음 지시문을 그대로 쓰므로
+        (2026-12-14 실측: `--conversation`으로 다시 띄워도 바뀐 agent.md를 읽지 않는다) 새로 필요한 안내만 요청 글에 싣는다."""
+        if self.server is None or not getattr(self.execu, "dynamic", False):
+            return ""
+        sig = signature(self.execu)
+        if self.conversation_id:
+            return self._more_guides(sig[0], sig[1])
+        if sig != self._sig:
+            self._sig, self._told, self._told_attach = sig, set(sig[0]), sig[1]
+            write_agent(self.home, system_text(self.execu, self.server.specs))
+            self._kill()
+        return ""
 
     def _spawn(self, model: str) -> None:
         args = self.command + ["--input-format", "stream-json", "--output-format", "stream-json",
@@ -273,6 +420,7 @@ class AntigravityCliRunner:
         if self._images:
             text += "\n\n[사용자가 그림 %d장을 붙였습니다. get_request_images 도구로 먼저 확인하세요.]" % len(self._images)
         model = self.precise_model if precise else self.base_model
+        text += await asyncio.to_thread(self._refresh_system)
         if self.proc is None or self.proc.poll() is not None or self._proc_model != model:
             await asyncio.to_thread(self._kill)
             await asyncio.to_thread(self._spawn, model)
@@ -293,7 +441,8 @@ class AntigravityCliRunner:
         return " / ".join(self._stderr)[-500:] or "오류 내용 없음"
 
     async def _receive(self, model: str) -> Usage:
-        used, rounds, q = Usage(), 0, self._lines
+        q = self._lines
+        steps: dict[int, dict] = {}  # step_index → 그 단계의 마지막 사용량(같은 단계가 여러 번 알려도 한 번만 센다)
         blocks: dict[int, str] = {}  # step_index → 말풍선 id
         texts: dict[int, str] = {}
         while True:
@@ -301,7 +450,7 @@ class AntigravityCliRunner:
             if raw is None:  # CLI가 끝남
                 self._finish_blocks(blocks, texts)
                 if self._interrupted:
-                    self._report(used, rounds, model)
+                    used = self._report(steps, model)
                     self.io.event(Event("done", {"subtype": "interrupted"}))
                     return used
                 await asyncio.to_thread(self._kill)
@@ -320,8 +469,7 @@ class AntigravityCliRunner:
             elif kind == "step_update":
                 u = data.get("usage")
                 if u:
-                    used.add(Usage(u.get("input_tokens", 0), u.get("cache_read_tokens", 0), 0,
-                                   u.get("output_tokens", 0) + u.get("thinking_tokens", 0)))
+                    steps[data.get("step_index", len(steps))] = u
                 st = data.get("step_type")
                 if st == "tool":
                     name = data.get("tool_name")
@@ -339,11 +487,10 @@ class AntigravityCliRunner:
                         if self.stream:
                             self.io.event(E.make(E.TEXT_DELTA, msg_id=blocks[idx], delta=delta))
                     if data.get("state") == "DONE":
-                        rounds += 1
                         self._end_block(idx, blocks, texts)
             elif kind == "result":
                 self._finish_blocks(blocks, texts)
-                self._report(used, rounds, model)
+                used = self._report(steps, model)
                 status = data.get("status") or ""
                 if status != "SUCCESS" and not self._interrupted:
                     self.io.event(Event("error", {"text": "작업이 끝나지 못했습니다: %s %s" % (status, data.get("error") or "")}))
@@ -365,7 +512,14 @@ class AntigravityCliRunner:
         for idx in list(blocks):
             self._end_block(idx, blocks, texts)
 
-    def _report(self, used: Usage, rounds: int, model: str) -> None:
+    def _report(self, steps: dict[int, dict], model: str) -> Usage:
+        """사용량이 붙은 단계 하나가 모델 호출 한 번이다(글 응답뿐 아니라 도구 단계에도 붙는다)."""
+        used, last = Usage(), 0
+        for u in steps.values():
+            used.add(Usage(u.get("input_tokens", 0), u.get("cache_read_tokens", 0), 0,
+                           u.get("output_tokens", 0) + u.get("thinking_tokens", 0)))
+            last = u.get("input_tokens", 0) + u.get("cache_read_tokens", 0)
         self.total.add(used)
-        self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": rounds,
+        self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": len(steps), "last_context": last,
                                       "by_model": {model: used}, "models": [model]}))
+        return used

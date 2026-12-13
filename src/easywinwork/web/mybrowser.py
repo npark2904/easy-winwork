@@ -209,8 +209,9 @@ class MyBrowserBridge(CdpBridge):
     MODE = "attached"
     LABEL = "내 브라우저"
 
-    def __init__(self, port: int, ws_path: str, title_fn=None, rect_fn=None, window_id: int | None = None):
+    def __init__(self, port: int, ws_path: str, title_fn=None, rect_fn=None, window_id: int | None = None, front_fn=None):
         super().__init__(port)
+        self.front_fn = front_fn  # 고른 창이 지금 맨 앞인가(제목·위치가 같은 창을 가려낼 때)
         self.ws_path = ws_path
         self.title_fn = title_fn  # 고른 창의 지금 제목(활성 탭을 알아내는 데 쓴다)
         self.rect_fn = rect_fn  # 고른 창의 화면 위치(제목이 같은 창이 여럿일 때 구별)
@@ -242,6 +243,8 @@ class MyBrowserBridge(CdpBridge):
         wins = {self._win_of.get(t["id"]) for t in cands} - {None}
         if len(wins) > 1 and self.rect_fn:
             wins = self._narrow_by_rect(wins)
+        if len(wins) > 1 and self.front_fn:
+            wins = self._narrow_by_front(wins, cands)
         if not wins:
             raise BridgeError("no_window", "고른 브라우저 창의 탭을 찾지 못했습니다(창 제목: %s)." % (want[0] if want else "?"))
         if len(wins) > 1:
@@ -265,6 +268,23 @@ class MyBrowserBridge(CdpBridge):
                                                             (r - l, bd.get("width", 1e9)), (b - t, bd.get("height", 1e9)))):
                     keep.add(w)
         return keep or wins
+
+    def _narrow_by_front(self, wins: set, cands: list[dict]) -> set:
+        """제목도 위치도 같은 창들: 후보 창의 (지금 보이는) 탭을 하나씩 앞으로 불러 보고, 고른 창이 맨 앞이 되는 것을 찾는다.
+        정확히 하나일 때만 정하고, 아니면 그대로 둬서 '구별 못 함'으로 알린다."""
+        hit = set()
+        for w in wins:
+            tab = next((t for t in cands if self._win_of.get(t["id"]) == w), None)
+            if tab is None:
+                return wins
+            try:
+                self._root.call("Target.activateTarget", {"targetId": tab["id"]}, timeout=5)
+                time.sleep(0.4)
+                if self.front_fn():
+                    hit.add(w)
+            except Exception:  # noqa: BLE001
+                return wins
+        return hit if len(hit) == 1 else wins
 
     @staticmethod
     def _scales():

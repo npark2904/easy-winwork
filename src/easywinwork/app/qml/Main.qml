@@ -47,6 +47,7 @@ ApplicationWindow {
     palette.toolTipBase: Theme.toolBg
     palette.toolTipText: Theme.text
 
+    function openSettingsAt(id) { settings.openAt(id) }
     function confirmLink(url) { linkDlg.url = url; linkDlg.open() }
     function showPreview(m) { preview.show(m) }
 
@@ -81,7 +82,7 @@ ApplicationWindow {
                 color: Theme.panel
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 20; anchors.rightMargin: 12; spacing: 10
-                    Text { text: controller.conversationTitle; elide: Text.ElideRight; Layout.maximumWidth: 320
+                    Text { text: controller.conversationTitle; elide: Text.ElideRight; Layout.maximumWidth: 320; maximumLineCount: 1
                            color: Theme.text; font.bold: true; font.pixelSize: Theme.fsTitle; font.family: Theme.fontFamily }
                     Item { Layout.fillWidth: true }
                     AppButton { objectName: "btnOnTop"; iconName: "pushpin"; iconSize: 18; plain: true; active: !!controller.settingsMap.always_on_top

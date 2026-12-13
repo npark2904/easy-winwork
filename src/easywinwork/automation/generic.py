@@ -409,7 +409,11 @@ class GenericToolbox:
                     text = w.caption(h)
             elif kind == "custom":
                 text = w.caption(h)
-            item = {"n": n, "kind": kind, "class": cls, "pos": [x, y, cw, ch], "enabled": bool(w.IsWindowEnabled(h))}
+            item = {"n": n, "kind": kind, "pos": [x, y, cw, ch]}
+            if not w.IsWindowEnabled(h):
+                item["enabled"] = False
+            if kind in ("custom", "other"):
+                item["class"] = cls  # 종류를 모를 때만 클래스 이름이 도움이 된다
             if w.is_password(h):
                 item["secret"] = True
             elif text:

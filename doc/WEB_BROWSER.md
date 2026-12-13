@@ -55,7 +55,7 @@ Jira·블로그 같은 편집기는 내부에 자체 문서 구조를 갖고 있
 - **걸러내기**: html은 허용한 태그(h1~h6, p, div, br, ul/ol/li, table/thead/tbody/tr/th/td(colspan·rowspan), strong/b/em/i/u/s, code/pre, blockquote, a(http·https·mailto만), hr, span)만 남기고 나머지는 벗기거나(스크립트·스타일·iframe·폼·이미지·svg는 통째로 버림) 속성을 모두 지운다. 이미지는 넣을 수 없다. 한 번에 약 4만 자까지.
 - **넣는 순서**(앞 방법이 글을 못 넣었을 때만 다음으로): ① 페이지 안에서 직접 만든 `DataTransfer`로 `paste` 이벤트를 보냄(편집기가 스스로 처리) ② `execCommand("insertHTML")` ③ 글자만 입력(구조는 사라짐). **사용자의 클립보드는 건드리지 않는다**(시스템 클립보드를 쓰지 않음, 시험에서 클립보드 일련번호가 그대로인 것으로 확인). `mode=replace`는 먼저 영역을 비우고 넣는다.
 - **검증**: 넣은 뒤 영역을 다시 읽어 제목 수·목록 칸·표 수·표 행·링크·코드 블록·인용의 개수(넣기 전과의 차이)와 글자가 기대와 같은지 본다. 다르면 `verify_failed`와 `structure`(기대·실제·어긋난 항목)를 돌려주고 AI는 게시하지 않고 사용자에게 알린다. 편집기가 제목을 `h1`이 아닌 `div`로 바꾸는 경우 등에는 `check_structure=false`로 글자만 확인한다.
-- **승인**: 처음 조작은 세션 승인, **게시·발행·공유·제출·만들기·등록·저장·삭제·전송(영어 Publish·Post·Submit·Send·Create·Share·Delete·Save 포함) 단추는 매번 승인**(웹 전용 위험 글자 목록 `WEB_DANGER_WORDS`; 스냅샷에서 `danger`로 표시). iframe 안의 단추도 같다.
+- **승인**: 처음 조작은 세션 승인, **게시·발행·공유·제출·만들기·등록·저장·삭제·전송(영어 Publish·Post·Submit·Send·Create·Share·Delete·Save 포함) 단추는 매번 승인**(예외: **검색만 하는 폼**(GET 방식이고 검색 역할 또는 `type=search` 칸이 있으며 비밀번호·파일·긴 글 칸이 없음)의 단추와 검색칸 Enter는 위험 글자가 없으면 묻지 않음. 승인 뒤 화면이 다시 그려져 번호가 사라졌으면 종류·이름·주소가 모두 같은 요소가 하나뿐일 때 그 승인으로 한 번 누름)(웹 전용 위험 글자 목록 `WEB_DANGER_WORDS`; 스냅샷에서 `danger`로 표시). iframe 안의 단추도 같다.
 - **실제 Jira·네이버 블로그 편집기에서의 동작은 확인하지 못했다**(계정이 필요해 사람이 확인: USER_CHECKLIST A10). 자체 시험 페이지(`tests/web/editor/`)로 plain contenteditable·자체 붙여넣기 처리 편집기·제목을 div로 바꾸는 편집기·iframe·디자인 모드·다른 출처 iframe을 시험했다.
 
 ## 알려진 한계

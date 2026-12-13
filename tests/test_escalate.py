@@ -133,7 +133,7 @@ def test_executor_asks_once_and_switches_on_yes():
     assert len(io.asked) == 1 and calls == [1]
     q, opts = io.asked[0]
     assert "같은 오류" in q and "Sonnet 5.5" in q and "20배" in q and opts[0].startswith("Sonnet 5.5")
-    assert any(e.kind == "notice" and "정밀 모델" in e.data["text"] for e in io.events)
+    assert any(e.kind == "notice" and "더 똑똑한 모델" in e.data["text"] for e in io.events)
     for _ in range(5):
         ex.run("get_state", {})
     assert len(io.asked) == 1 and calls == [1]  # 같은 요청에서는 다시 묻지 않는다
@@ -157,7 +157,7 @@ def test_executor_auto_escalate_does_not_ask():
     ex, io, calls = make_exec(err("not_found"), auto=True)
     for _ in range(3):
         ex.run("get_state", {})
-    assert not io.asked and calls == [1] and any("정밀 모델" in e.data.get("text", "") for e in io.events if e.kind == "notice")
+    assert not io.asked and calls == [1] and any("더 똑똑한 모델" in e.data.get("text", "") for e in io.events if e.kind == "notice")
 
 
 def test_executor_switch_failure_is_reported_and_request_continues():
