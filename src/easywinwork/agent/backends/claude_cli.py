@@ -67,13 +67,23 @@ def hide_child_consoles() -> None:
 
 
 def cli_exe() -> str | None:
-    """번들된 Claude CLI(없으면 PATH의 claude) 경로."""
-    import shutil
+    """쓸 Claude CLI의 경로. 번들된 것 → PATH의 claude.exe → 공식 설치 위치(~/.local/bin/claude.exe) 순서로 찾는다.
+
+    npm이 만드는 claude.cmd는 SDK가 거부하므로 .exe만 본다. 없으면 None(설정 마법사가 설치를 안내한다).
+    """
+    import os
 
     import claude_agent_sdk
 
     p = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude.exe"
-    return str(p) if p.is_file() else shutil.which("claude")
+    if p.is_file():
+        return str(p)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        e = Path(d) / "claude.exe"
+        if d and Path(d).is_absolute() and e.is_file():
+            return str(e)
+    e = Path.home() / ".local" / "bin" / "claude.exe"
+    return str(e) if e.is_file() else None
 
 
 def auth_status(timeout: float = 30.0) -> dict:
@@ -136,6 +146,7 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     env = {"MCP_TOOL_TIMEOUT": "3600000"}  # 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게(ms)
     return ClaudeAgentOptions(
+        cli_path=cli_exe(),  # 인증 확인·로그인과 같은 CLI를 쓴다(SDK 자체 탐색과 어긋나지 않게)
         system_prompt=system_for(execu),
         tools=[],
         mcp_servers={SERVER: build_server(execu)},
