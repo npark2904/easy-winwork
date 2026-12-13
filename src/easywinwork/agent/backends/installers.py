@@ -11,7 +11,7 @@ from .claude_install import ClaudeInstaller
 from .install import ProviderInstaller, find_on_path, install_dir, installed_exe
 
 INSTALLERS = {"claude_cli": ClaudeInstaller, "antigravity_cli": AntigravityInstaller}
-SIZE_HINT = {"claude_cli": "약 300MB", "antigravity_cli": "약 100MB"}
+SIZE_HINT = {"claude_cli": "약 300MB", "antigravity_cli": "약 290MB"}  # 2026-12-13 실측: 293MB, 286MB
 
 
 def installer_for(provider: str) -> ProviderInstaller:

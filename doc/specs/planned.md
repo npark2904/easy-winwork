@@ -78,13 +78,13 @@
 
 ### 구현 상태
 - **구현됨(자동 시험 통과)**: 공통 부품 `agent/backends/install.py`(받기·SHA 검증·크기 검사·디스크 공간·취소·중간 끊김·`.part` 정리·기존 설치본은 검증 뒤에만 교체·`--version` 실행 확인·받는 주소의 호스트 검사), 제공사 부품 `claude_install.py`(SDK에 번들된 CLI 버전으로 고정)·`antigravity_install.py`(`storage.googleapis.com`만 허용), 제공사 표 `installers.py`(`locate()`: 경로와 출처), 설정 마법사 1단계의 설치 상자(진행률·취소·실패 원인과 수동 설치 안내). 시험: `tests/test_cli_install.py`(가짜 로컬 HTTP 서버), `tests/ui_scenarios.py` `wizard_cli`.
-- **남은 것**: 아래 실험 1~4(실제 내려받기는 사용자 승인 후), 실험 1이 통과하면 기본 zip을 CLI 없는 경량판으로 바꾸기(`build_app_zip.py` 기본값과 DEPLOY.md). 그 전까지 기본 zip은 CLI 포함판 그대로다. 이것이 끝나면 이 장을 `agent.md`·`chat-ui.md`로 옮기고 지운다.
+- **남은 것**: 실험 2·3(사내 PC에서만 확인 가능, USER_CHECKLIST D10), 기본 zip을 CLI 없는 경량판으로 바꿀지 결정(`build_app_zip.py` 기본값과 DEPLOY.md). 사내망에서 내려받기가 되는지 모르므로 그 전까지 기본 zip은 CLI 포함판 그대로다. 이것이 끝나면 이 장을 `agent.md`·`chat-ui.md`로 옮기고 지운다.
 
-### 먼저 실험으로 확인할 것 (미확인)
-1. 앱 폴더에 받은 `claude.exe`가 `claude install` 없이 `cli_path`로 SDK와 정상 동작하는지(로그인 상태 유지, 자체 업데이트 시도 여부와 끄는 방법).
+### 실험 (1·4는 2026-12-13 개발 PC에서 확인, 2·3은 사내 PC에서 확인 필요)
+1. **통과**: 우리 설치기로 Claude 2.1.345(293MB, 14초)를 `data/cli/claude_cli/`에 받았다. 번들 파일과 SHA-256이 같다. `claude install` 없이 `cli_path`로 SDK 대화와 우리 MCP 도구 호출이 됐고, 로그인 상태(`~/.claude`의 기존 로그인)도 그대로 인식됐다. 실행 전후로 실행 파일·`~/.local/bin`·`~/.claude/downloads`가 바뀌지 않아 자체 업데이트 흔적은 없었다. 그래도 버전 고정을 확실히 하려고 실행 환경에 `DISABLE_AUTOUPDATER=1`을 준다. Antigravity 1.5.30(286MB, 13초)도 SHA-512 검증과 `--version` 확인을 통과했다(로그인·대화는 N6 실험에서).
 2. 사내처럼 프록시가 있는 환경에서 `urllib`가 시스템 프록시 설정으로 받아지는지(인증 프록시 포함). 허용해야 할 주소 목록(`downloads.claude.ai`, Antigravity 매니페스트 주소, `storage.googleapis.com`)을 보안팀 협의 자료에 넣는다.
 3. 큰 파일(약 300MB) 중단·실패 처리, 같은 파일을 받는 중 앱 종료, 백신이 받은 파일을 검사·격리하는 경우.
-4. Python으로 받은 파일에는 웹 다운로드 표시(Zone.Identifier)가 안 붙는다는 가정(공식 `agy` 스크립트는 이 표시를 지움).
+4. **통과**: Python으로 받은 파일에는 웹 다운로드 표시(Zone.Identifier)가 붙지 않았다. 있으면 지우는 처리도 남겨 둔다.
 
 ### 완료 기준
 가짜 서버(로컬 HTTP)로 하는 자동 시험: 체크섬 일치·불일치·중간 끊김·디스크 부족·취소, 찾는 순서. 실제 내려받기는 시험 환경에서 Claude 고정 버전 1회(사용자 승인 후)와 Antigravity 1회로 확인하고 결과를 WORKLOG에 적는다. 사내 PC 확인은 USER_CHECKLIST에 둔다.

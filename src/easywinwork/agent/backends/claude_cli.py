@@ -145,7 +145,8 @@ def tool_names(execu: ToolExecutor) -> list[str]:
 def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
                  max_turns: int = 60, stream: bool = False) -> ClaudeAgentOptions:
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    env = {"MCP_TOOL_TIMEOUT": "3600000"}  # 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게(ms)
+    env = {"MCP_TOOL_TIMEOUT": "3600000",  # 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게(ms)
+           "DISABLE_AUTOUPDATER": "1"}  # SDK와 시험한 짝인 CLI 버전을 유지(N7: 앱이 받은 CLI가 스스로 바뀌지 않게)
     return ClaudeAgentOptions(
         cli_path=cli_exe(),  # 인증 확인·로그인과 같은 CLI를 쓴다(SDK 자체 탐색과 어긋나지 않게)
         system_prompt=system_for(execu),
