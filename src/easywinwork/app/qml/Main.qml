@@ -173,6 +173,9 @@ ApplicationWindow {
     SettingsDialog { id: settings; objectName: "settingsDlg" }
     WebOpenDialog { id: webDlg; objectName: "webDlg" }
     Connections { target: controller; function onWebOpenRequested() { webDlg.open() } }
+    SetupWizard { id: wizDlg; objectName: "wizardDlg" }
+    BrowserGuideDialog { id: guideDlg; objectName: "guideDlg" }
+    Connections { target: controller; function onBrowserGuideRequested(kind, hwnd, cls, title) { webDlg.close(); guideDlg.openFor(kind, hwnd, cls, title) } }
     RulesDialog { id: rulesDlg; objectName: "rulesDlg" }
     // 답변 아래 "규칙으로 저장": 규칙 사전을 열고 메모에 답변 앞부분을 미리 넣어 준다(사용자가 고쳐서 저장)
     function addRuleFromAnswer(text) {

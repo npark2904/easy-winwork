@@ -21,7 +21,7 @@ if SCEN not in ("overlay", "focus_real"):
     os.environ["QT_QUICK_BACKEND"] = "software"
     os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 
-from PySide6.QtCore import QCoreApplication  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QMetaObject, Qt  # noqa: E402
 from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -745,6 +745,240 @@ def s_web_open(tmp):
     assert calls == ["https://intranet.example.test/home"]
     assert ctl.settings.web_home_url == "https://intranet.example.test/home"
     assert ctl.settingsMap["web_home_url"] == "https://intranet.example.test/home"
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_browser_guide(tmp):
+    """내 브라우저 연결 안내(N1): Chrome 창을 조작으로 고르면 설정 필요 → 안내 → 스위치 감지 → 허용 대기 → 연결, 정책 차단, 나중에, 설정 목록.
+    브라우저·워커는 가짜로 대체한다(사용자의 실제 브라우저 설정은 읽지도 않는다)."""
+    import easywinwork.app.controller as C
+    from PySide6.QtCore import QObject
+    from easywinwork.app.target_dialog import TargetDialog
+
+    gui, ctl = make_gui(tmp)
+    check_qml(gui)
+    fake = {"state": "need_setup"}
+
+    def status(kind):
+        base = {"kind": kind, "name": {"chrome": "Chrome", "edge": "Edge"}[kind], "address": kind + "://inspect/#remote-debugging",
+                "installed": True, "version": "158.0.0.0", "state": fake["state"]}
+        if fake["state"] == "ready":
+            base.update(port=9222, path="/devtools/browser/x")
+        return base
+
+    ctl._browser_status_fn = status
+    C.browser_kind = lambda hwnd: "chrome"
+    win = FakeWin(201, "업무 포털 - Google Chrome", "chrome.exe", cls="Chrome_WidgetWin_1")
+    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win, "write"))
+    connected = []
+
+    def fake_connect(hwnd, title_hint="", wait=90.0, status_fn=None):
+        connected.append((hwnd, title_hint))
+        t = ctl.session._register(Target("업무 포털 — Chrome", FakeClient(), "내 브라우저 창", generic=True, web=True, hwnd=hwnd, title=title_hint,
+                                         program="Chrome"))
+        return {"title": t.name, "web": True, "generic": True, "adapter": "내 브라우저(로그인 그대로, 고른 창의 탭만)", "name": t.name, "access": "write"}
+
+    ctl.session.connect_my_browser = fake_connect
+    attached = []
+    ctl.session.add_target = lambda hwnd, app, elevated=False, name=None, title_hint="", access="write": (
+        attached.append((hwnd, access)) or {"title": title_hint, "generic": True, "adapter": "가짜", "name": "x", "access": access})
+
+    # 1) 설정이 안 된 브라우저 → 안내 대화상자가 열린다
+    asked = []
+    ctl.browserGuideRequested.connect(lambda *a: asked.append(a))
+    ctl.addWindowDialog()
+    assert asked == [("chrome", 201, "Chrome_WidgetWin_1", "업무 포털 - Google Chrome")], asked
+    guide = gui.window.findChild(QObject, "guideDlg")
+    pump(lambda: guide.property("visible") is True, 5, "안내 대화상자")
+    pump(lambda: any(r["kind"] == "chrome" for r in ctl.browserStatus), 5, "상태 읽기")
+    st = guide.findChild(QObject, "guideState")
+    assert st is not None and "설정 필요" in st.property("text"), st and st.property("text")
+    addr = guide.findChild(QObject, "guideAddr")
+    assert addr.property("text") == "chrome://inspect/#remote-debugging"
+    assert not connected and ctl.use.items == []
+    check_qml(gui)
+
+    # 2) 사용자가 스위치를 켜면 안내가 저절로 감지해 연결 단계로 넘어간다(다시 누를 단추 없음)
+    fake["state"] = "ready"
+    pump(lambda: connected == [(201, "업무 포털 - Google Chrome")], 8, "자동 연결")
+    pump(lambda: [r["name"] for r in ctl.use.items] == ["업무 포털 — Chrome"], 5, "대상 추가")
+    pump(lambda: any(it["kind"] == "notice" and "내 브라우저" in it.get("text", "") and "탭만" in it.get("text", "") for it in ctl.chat.items), 5, "안내문")
+    pump(lambda: guide.property("visible") is False, 5, "안내 닫힘")
+    assert ctl.myBrowserState == ""
+    check_qml(gui)
+
+    # 3) 이미 설정돼 있으면 안내 없이 바로 연결(허용 창만 남음)
+    asked.clear(); connected.clear()
+    win2 = FakeWin(202, "메일 - Google Chrome", "chrome.exe", cls="Chrome_WidgetWin_1")
+    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win2, "write"))
+    ctl.addWindowDialog()
+    assert asked == []
+    pump(lambda: connected == [(202, "메일 - Google Chrome")], 5, "바로 연결")
+
+    # 4) 정책 차단: 안내에 이유가 보이고, 전용 브라우저 단추가 기존 '웹 열기'를 부른다
+    fake["state"] = "blocked"
+    win3 = FakeWin(203, "문서 - Google Chrome", "chrome.exe", cls="Chrome_WidgetWin_1")
+    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win3, "write"))
+    opened = []
+    ctl.session.open_web_browser = lambda url=None: opened.append(url) or {"title": "웹 브라우저", "web": True, "generic": True, "adapter": "웹 모드",
+                                                                             "name": "웹 브라우저", "access": "write"}
+    ctl.addWindowDialog()
+    pump(lambda: guide.property("visible") is True, 5, "차단 안내")
+    pump(lambda: "정책" in (guide.findChild(QObject, "guideState").property("text") or ""), 5, "차단 문구")
+    assert guide.findChild(QObject, "guideAddr") is None or not guide.findChild(QObject, "guideAddr").property("visible")
+    QMetaObject.invokeMethod(guide.findChild(QObject, "guideDedicated"), "click", Qt.ConnectionType.DirectConnection)
+    pump(lambda: opened != [], 5, "전용 브라우저 열기")
+    pump(lambda: guide.property("visible") is False, 5, "닫힘")
+
+    # 5) 나중에: 기존 방식으로 더하고, 이번 실행에서는 같은 브라우저 안내를 다시 띄우지 않는다
+    fake["state"] = "need_setup"
+    win4 = FakeWin(204, "보고서 - Google Chrome", "chrome.exe", cls="Chrome_WidgetWin_1")
+    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win4, "write"))
+    asked.clear()
+    ctl.addWindowDialog()
+    pump(lambda: guide.property("visible") is True, 5, "안내")
+    QMetaObject.invokeMethod(guide.findChild(QObject, "guideLater"), "click", Qt.ConnectionType.DirectConnection)
+    pump(lambda: attached == [(204, "write")], 5, "기존 방식으로 더함")
+    assert "chrome" in ctl._guide_later
+    asked.clear()
+    win5 = FakeWin(205, "다른 - Google Chrome", "chrome.exe", cls="Chrome_WidgetWin_1")
+    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win5, "write"))
+    ctl.addWindowDialog()
+    assert asked == [] and attached[-1] == (205, "write")
+
+    # 6) 참조(읽기)로 고르면 안내가 뜨지 않는다
+    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win5, "read"))
+    asked.clear()
+    ctl.addWindowDialog()
+    assert asked == []
+
+    # 7) 설정 화면의 '브라우저 연결' 목록
+    ctl.refreshBrowserStatus()
+    assert [r["kind"] for r in ctl.browserStatus] == ["chrome", "edge"] and "설정 필요" in ctl.browserStatus[0]["text"]
+    _open_dialog(gui, "settingsDlg")
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_wizard(tmp):
+    """첫 실행 설정 마법사(N0): 첫 실행에만 뜨고, 이미 된 단계는 자동 통과, 나중에는 설정에 남고, 새 필수 단계만 다시 뜬다.
+    로그인·브라우저 상태는 가짜로 바꿔 끼운다(사용자의 실제 계정·브라우저는 건드리지 않는다)."""
+    from PySide6.QtCore import QObject
+    import easywinwork.app.wizard as W
+
+    path = tmp / "s.json"
+    auth = {"logged_in": False}
+    browser = {"state": "need_setup"}
+
+    def status(kind):
+        return {"kind": kind, "name": "Chrome" if kind == "chrome" else "Edge", "address": kind + "://inspect/#remote-debugging",
+                "installed": kind == "chrome", "version": "158.0.0.0", "state": browser["state"] if kind == "chrome" else "not_installed"}
+
+    def build():
+        ctl = ChatController(settings=Settings.load(path), store=HistoryStore(tmp / "h.db"), settings_path=path, rules_path=tmp / "rules.json")
+        gui = App(controller=ctl, tray=False)
+        gui.window.resize(1200, 800)
+        ctl._browser_status_fn = status
+        ctl.refreshAuth = lambda: ctl._authDone.emit(dict(auth))
+        ctl.wizard.advance_delay_ms = 0
+        opened = []
+        ctl.openLink = lambda url: opened.append(url)
+        return gui, ctl, opened
+
+    def click(gui, name):
+        QMetaObject.invokeMethod(gui.window.findChild(QObject, "wizardDlg").findChild(QObject, name), "click", Qt.ConnectionType.DirectConnection)
+        for _ in range(10):
+            QCoreApplication.processEvents()
+
+    def cur(ctl):
+        return ctl.wizard.current
+
+    # 1) 첫 실행: 로그아웃 상태 → 마법사가 AI 연결 단계로 뜬다. 목록에는 Claude만(Antigravity는 N6 전)
+    gui, ctl, opened = build()
+    dlg = gui.window.findChild(QObject, "wizardDlg")
+    assert [p["id"] for p in ctl.wizard.providers] == ["claude_cli"]
+    ctl.wizard.startupCheck()
+    pump(lambda: ctl.wizard.isOpen, 5, "마법사 열림")
+    pump(lambda: dlg.property("visible") is True, 5, "대화상자 보임")
+    assert cur(ctl) == "ai" and [x["id"] for x in ctl.wizard.steps] == ["ai", "privacy", "browser", "finish"]
+    nxt = dlg.findChild(QObject, "wizNext")
+    assert nxt.property("enabled") is False  # 로그인 전에는 '다음'이 막혀 있다(나중에는 가능)
+    check_qml(gui)
+    # 로그인이 되면 저절로 다음 단계로
+    auth["logged_in"] = True
+    ctl.refreshAuth()
+    pump(lambda: cur(ctl) == "privacy", 5, "로그인 후 자동 이동")
+    assert ctl.settings.wizard_steps == {"ai": "done"}
+    # 2) 학습 끄기: 안내 문구·링크, '확인했습니다'를 눌러야 완료
+    assert dlg.findChild(QObject, "wizPrivacyName").property("text").startswith("Claude")
+    assert nxt.property("enabled") is False
+    click(gui, "wizPrivacyOpen")
+    assert opened == ["https://claude.ai/settings/data-privacy-controls"]
+    click(gui, "wizAck")
+    pump(lambda: cur(ctl) == "browser", 5, "확인 후 브라우저 단계")
+    assert ctl.settings.training_ack == ["claude_cli"] and ctl.settings.wizard_steps["privacy"] == "done"
+    # 3) 브라우저: 스위치가 켜지면 자동 감지로 마침 단계로
+    pump(lambda: any(r["kind"] == "chrome" for r in ctl.browserStatus), 5, "브라우저 상태")
+    guide = dlg.findChild(QObject, "wizBrowser")
+    assert guide is not None and "설정 필요" in dlg.findChild(QObject, "guideState").property("text")
+    check_qml(gui)
+    browser["state"] = "ready"
+    pump(lambda: cur(ctl) == "finish", 8, "브라우저 감지 후 마침")
+    assert ctl.settings.wizard_steps == {"ai": "done", "privacy": "done", "browser": "done"}
+    check_qml(gui)
+    click(gui, "wizNext")
+    pump(lambda: not ctl.wizard.isOpen, 5, "닫힘")
+    ctl.shutdown()
+
+    # 4) 두 번째 실행: 기록이 있으니 뜨지 않는다
+    gui, ctl, opened = build()
+    ctl.wizard.startupCheck()
+    for _ in range(60):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    assert not ctl.wizard.isOpen
+    ctl.shutdown()
+
+    # 5) 새 필수 단계가 생기면 그 단계(와 마침)만 한 번 뜬다
+    W.STEPS.insert(3, W.Step("extra", "새 설정", "새로 필요한 설정입니다."))
+    W.STEP_BY_ID["extra"] = W.STEPS[3]
+    try:
+        gui, ctl, opened = build()
+        ctl.wizard.startupCheck()
+        pump(lambda: ctl.wizard.isOpen, 5, "새 단계 마법사")
+        assert [x["id"] for x in ctl.wizard.steps] == ["extra", "finish"]
+        click(gui, "wizSkip")
+        assert ctl.settings.wizard_steps["extra"] == "skipped" and cur(ctl) == "finish"
+        click(gui, "wizNext")
+        ctl.shutdown()
+    finally:
+        W.STEPS.pop(3)
+        W.STEP_BY_ID.pop("extra")
+
+    # 6) 처음부터 전부 '나중에': 모두 건너뜀으로 남고, 설정 '처음 설정'에 보이며, 다시 열 수 있다
+    path.unlink()
+    auth["logged_in"] = False
+    browser["state"] = "need_setup"
+    gui, ctl, opened = build()
+    ctl.wizard.startupCheck()
+    pump(lambda: ctl.wizard.isOpen, 5, "첫 실행 다시")
+    click(gui, "wizSkip"); click(gui, "wizSkip"); click(gui, "wizSkip")
+    assert cur(ctl) == "finish" and ctl.settings.wizard_steps == {"ai": "skipped", "privacy": "skipped", "browser": "skipped"}
+    click(gui, "wizNext")
+    pump(lambda: not ctl.wizard.isOpen, 5, "닫힘")
+    assert [r["text"] for r in ctl.wizard.settingsRows] == ["건너뜀"] * 3
+    ctl.shutdown()
+    gui, ctl, opened = build()
+    ctl.wizard.startupCheck()
+    for _ in range(60):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    assert not ctl.wizard.isOpen  # 건너뛴 것도 다시 자동으로 묻지 않는다
+    sd = _open_dialog(gui, "settingsDlg")
+    check_qml(gui)
+    assert sd.property("visible") is True
+    ctl.wizard.reopen()
+    pump(lambda: ctl.wizard.isOpen, 5, "다시 열기")
+    assert [x["id"] for x in ctl.wizard.steps] == ["ai", "privacy", "browser", "finish"] and cur(ctl) == "ai"
     check_qml(gui)
     ctl.shutdown()
 

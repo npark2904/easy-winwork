@@ -66,6 +66,7 @@ class App(QObject):
         ctx.setContextProperty("openWinModel", c.openwins)
         ctx.setContextProperty("runLogModel", c.runlog)
         ctx.setContextProperty("learn", c.learn)
+        ctx.setContextProperty("wizard", c.wizard)
         self.engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
         if not self.engine.rootObjects():
             raise RuntimeError("화면(QML)을 불러오지 못했습니다.")
@@ -156,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         gui.controller.loadDemo()
     else:
         gui.controller.startupAuthCheck()
+        gui.controller.wizard.startupCheck()
         gui.controller.startWindowWatch()
     if a.auto_attach:
         _auto_attach(gui.controller)

@@ -75,6 +75,14 @@ def test_web_open_dialog_and_attach_notice():
     run("web_open")
 
 
+def test_browser_guide_connect_my_browser_flow():
+    run("browser_guide")
+
+
+def test_setup_wizard_first_run_skip_and_new_required_step():
+    run("wizard", 240)
+
+
 def test_multi_window_chips_popup_mention_and_closed_window():
     run("multi_window")
 

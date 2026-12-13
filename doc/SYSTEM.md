@@ -23,7 +23,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 | `src/easywinwork/app` | 채팅 화면(QML 컴포넌트 `app/qml/`), `controller.py`(화면↔코어), 창 선택기, 강조 덮개, 화면 지도 편집기 |
 | `src/easywinwork/agent` | `session.py` 대상·창 관리, `toolexec.py` **도구 실행층**(승인·참조 전용·계획 대조·첨부·규칙), `backends/claude_cli.py` AI 연결, `prompt.py`, `pyrun.py` 제한 실행기, `attach_store.py` 첨부, `history.py` 대화 기록, `usage.py` 사용 통계, `settings.py` |
 | `src/easywinwork/automation` | 워커(`worker.py`), 도구 정의(`tools.py`), 화면 지도 적용(`screenmap.py`), 일반 모드(`generic.py`, UI Automation `uia.py`), 입력(`inputs.py`), 안전(`safety.py`: 승인 토큰·비상정지·로그) |
-| `src/easywinwork/web` | "웹 열기" 전용 브라우저(CDP) 연결과 `web_*` 도구 |
+| `src/easywinwork/web` | "웹 열기" 전용 브라우저(CDP)·"내 브라우저에 연결"(`mybrowser.py`)과 `web_*` 도구 |
 | `src/easywinwork/knowledge` | 규칙 사전(`rules.py`), 학습한 칸 이름(`learned.py`) |
 | `src/easywinwork/winpick` | 열린 창 목록·미리보기·직접 찍기 선택기 |
 | `mockapp/`, `screenmaps/` | 모의 대상 프로그램과 화면 지도 |
@@ -52,6 +52,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - 대화 기록은 암호화 저장(설정으로 끄기·보관 기간), 사용 통계는 숫자만 저장.
 
 ## 6. 화면(GUI) 기능
+- **첫 실행 설정 마법사**: AI 연결 → 대화 학습 끄기 권장(제공사별 링크) → 브라우저 연결 → 마침. 건너뛴 단계는 설정 "처음 설정"에 남고 새 필수 단계만 다시 뜸([specs/chat-ui.md](specs/chat-ui.md) 7-5).
 - **창 다루기**: 열린 창을 상시 파악, 입력창 위 칩 줄(조작/참조), `＋ 창 추가` 선택기(미리보기·직접 찍기·웹 열기), `@` 멘션(조작/참조/해제를 ←→로), 키보드만으로 창 정리(`Ctrl+Shift+W`). 창 이름은 `창 제목 — 프로그램`으로 통일. 세부 [specs/multi-window.md](specs/multi-window.md).
 - **대화**: 스트리밍·마크다운·표·코드 블록, 질문·승인·지정·일괄 카드, 진행 막대와 조작 중인 칸 강조(대상 창 위), 중지, 다시 실행, 인용, 표 복사·엑셀 저장, 답변을 규칙으로 저장.
 - **입력창**: 첨부(파일·폴더·여러 개·붙여넣기·드래그, 긴 글 접기), ↑ 입력 기록, `/` 자주 쓰는 요청, 계획 먼저 보기 옵션.
@@ -63,7 +64,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 엑셀·워드·PPT·PDF(스캔은 쪽 속 JPEG만)·hwpx·이미지·텍스트·폴더. 목록만 알리고 내용은 AI가 `run_python`(별도 프로세스 + Job Object, 자식 프로세스·창 메시지·클립보드 차단, 메모리·시간·출력 상한, 키 없는 환경)으로 읽습니다. 값 참조(`ref`)로 AI가 값을 옮겨 적지 않고 승인 카드에서 원문과 대조, 새 파일은 `export_file`로 저장 창을 거쳐 내보냅니다. 세부 [specs/attachments.md](specs/attachments.md).
 
 ## 8. 웹
-앱의 `🌐 웹 열기`가 전용 프로필 Edge/Chrome을 띄워 loopback CDP로 연결(확장·관리자 권한 불필요, 로그인 유지). 처음 조작·제출은 승인, 비밀번호·카드번호 칸은 읽지도 쓰지도 않음. 확장 방식은 선택 기능으로 보류([WEB_BROWSER.md](WEB_BROWSER.md), [WEB_EXTENSION.md](WEB_EXTENSION.md)).
+두 방식이 있습니다. ① `🌐 웹 열기`가 전용 프로필 Edge/Chrome을 띄워 loopback CDP로 연결(확장·관리자 권한 불필요, 로그인은 전용 프로필에 유지). ② **내 브라우저에 연결**: 사용자가 브라우저 설정에서 허용 스위치를 한 번 켜면(앱은 안내 화면만, 대신 켜지 않음) 평소 쓰는 로그인된 Chrome/Edge 창에 붙어 **고른 창의 탭만** 조작(연결할 때 브라우저의 허용 창에서 사용자가 허용). 처음 조작·제출은 승인, 비밀번호·카드번호 칸은 읽지도 쓰지도 않음. 확장 방식은 선택 기능으로 보류([WEB_BROWSER.md](WEB_BROWSER.md), [WEB_EXTENSION.md](WEB_EXTENSION.md)).
 
 ## 9. 시험·배포
 - 시험: `uv run pytest -m "not mockapp"`(가짜 워커·가짜 서버·화면 시나리오, 이 PC의 마우스를 거의 안 씀), `uv run pytest`(MockApp 실제 실행 포함, 시험 중 PC를 만지지 말 것), 시나리오 10개 `scripts/run_scenarios.py`(결과 [SCENARIOS.md](SCENARIOS.md)). 시험 방법 [TESTING.md](TESTING.md).
@@ -71,4 +72,4 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - 사내 PC 검사기 `doc/EasyWinProbe/`(입력 방식 매트릭스 [specs/input_matrix.md](specs/input_matrix.md)).
 
 ## 10. 아직 없는 것
-**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: 첫 실행 설정 마법사, 내 브라우저에 연결(로그인 그대로), 엑셀 COM 어댑터, 모델 계층화(정밀 단추·실패 신호 승격), 웹 서식 편집기 글쓰기, 고정 평가 묶음, Antigravity CLI 방식. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
+**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: 엑셀 COM 어댑터, 모델 계층화(정밀 단추·실패 신호 승격), 웹 서식 편집기 글쓰기, 고정 평가 묶음, Antigravity CLI 방식. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).

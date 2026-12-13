@@ -28,15 +28,18 @@ def _http(port: int, path: str, method: str = "GET", timeout: float = 5.0):
 class Cdp:
     """연결 하나(페이지 또는 브라우저)에 대한 CDP 호출. 이벤트 메시지는 무시한다."""
 
-    def __init__(self, ws_url: str, stop_event=None):
-        self.ws = WebSocket(ws_url)
+    def __init__(self, ws_url: str, stop_event=None, connect_timeout: float = 10.0):
+        self.ws = WebSocket(ws_url, timeout=connect_timeout)
         self.n = 0
         self.stop_event = stop_event
 
-    def call(self, method: str, params: dict | None = None, timeout: float = 20.0) -> dict:
+    def call(self, method: str, params: dict | None = None, timeout: float = 20.0, session: str | None = None) -> dict:
         self.n += 1
         mid = self.n
-        self.ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        msg = {"id": mid, "method": method, "params": params or {}}
+        if session:
+            msg["sessionId"] = session
+        self.ws.send(json.dumps(msg))
         end = time.time() + timeout
         while True:
             if self.stop_event is not None and self.stop_event.is_set():
@@ -69,6 +72,9 @@ def browser_command(port: int, method: str, params: dict | None = None):
 
 
 class CdpBridge:
+    MODE = "dedicated"
+    LABEL = "전용 브라우저"  # 끊김 안내 문구에 쓰는 이름
+
     def __init__(self, port: int):
         self.port = port
         self.stop_event: threading.Event | None = None
@@ -98,7 +104,7 @@ class CdpBridge:
     def info(self) -> dict:
         v = self._version() or {}
         b = v.get("Browser", "")
-        return {"version": 1, "browser": "edge" if "Edg" in b else "chrome", "ext_version": "cdp", "mode": "dedicated"}
+        return {"version": 1, "browser": "edge" if "Edg" in b else "chrome", "ext_version": "cdp", "mode": self.MODE}
 
     def wait_connected(self, timeout: float) -> bool:
         end = time.time() + timeout
@@ -125,7 +131,7 @@ class CdpBridge:
         try:
             items = _http(self.port, "/json/list")
         except Exception:  # noqa: BLE001
-            raise BridgeError("extension_disconnected", "전용 브라우저와 연결이 끊겼습니다(창이 닫혔을 수 있습니다).") from None
+            raise BridgeError("extension_disconnected", "%s와 연결이 끊겼습니다(창이 닫혔을 수 있습니다)." % self.LABEL) from None
         hidden = ("devtools://", "edge://", "chrome://", "chrome-extension://", "chrome-untrusted://")  # 브라우저 안내·설정 탭은 조작 대상이 아님
         return [t for t in items if t.get("type") == "page" and not str(t.get("url", "")).startswith(hidden)]
 
@@ -153,7 +159,7 @@ class CdpBridge:
                 for k, (c, _) in list(self._sess.items()):
                     c.close()
                     self._sess.pop(k, None)
-                raise BridgeError("extension_disconnected", "전용 브라우저와 연결이 끊겼습니다: %s" % e) from None
+                raise BridgeError("extension_disconnected", "%s와 연결이 끊겼습니다: %s" % (self.LABEL, e)) from None
 
     def _do(self, cmd: str, args: dict, timeout: float) -> dict:
         if cmd == "ping":
@@ -164,7 +170,7 @@ class CdpBridge:
                               "active": i == 0} for i, t in enumerate(tabs)]}
         if cmd == "activate":
             n, t = self._target_of(args)
-            _http(self.port, "/json/activate/" + t["id"])
+            self._activate(t)
             return {}
         n, t = self._target_of(args)
         if cmd == "navigate":
@@ -180,6 +186,9 @@ class CdpBridge:
         if cmd in PAGE_CMDS:
             return self._page(n, t, cmd, {k: v for k, v in args.items() if k != "tab"}, timeout)
         raise BridgeError("unsupported", "지원하지 않는 명령: %s" % cmd)
+
+    def _activate(self, t: dict) -> None:
+        _http(self.port, "/json/activate/" + t["id"])
 
     def _cdp(self, n: int, t: dict) -> Cdp:
         c = self._sess.get(n)

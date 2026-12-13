@@ -45,6 +45,17 @@ def is_browser_window(hwnd: int) -> bool:
         return False
 
 
+def browser_kind(hwnd: int) -> str | None:
+    """창이 Chrome이면 "chrome", Edge이면 "edge", 그 밖에는 None. (내 브라우저에 연결할 수 있는 브라우저만)"""
+    try:
+        from ..automation.adapters import exe_name
+
+        n = (exe_name(int(hwnd)) or "").lower()
+    except Exception:  # noqa: BLE001
+        return None
+    return "chrome" if n == "chrome.exe" else "edge" if n == "msedge.exe" else None
+
+
 def find_app_for_window(cls: str, title: str, maps_dir: Path = MAPS_DIR) -> str | None:
     """창(클래스·제목)에 맞는 화면 지도 앱 id. 없으면 None(일반 모드는 아직 없음)."""
     for app, info in known_apps(maps_dir).items():
@@ -276,6 +287,45 @@ class AgentSession:
         self._register(Target(name or "브라우저", client, desc, generic=True, web=True, hwnd=int(hwnd), title="브라우저",
                               program="브라우저"))
         return client, r
+
+    def connect_my_browser(self, hwnd: int, title_hint: str = "", wait: float = 90.0, status_fn=None) -> dict:
+        """사용자의 평소 브라우저 창 하나를 로그인 그대로 웹 모드 대상으로 추가한다(고른 창의 탭만).
+
+        브라우저의 허용 스위치가 켜져 있어야 한다(앱이 대신 켜지 않는다). 연결할 때 브라우저가 허용 창을 띄우므로
+        사용자가 누를 때까지 최대 wait초 기다린다. 명세: doc/WEB_BROWSER.md
+        """
+        from ..web import mybrowser as MB
+
+        old = next((t for t in self.targets if t.hwnd and t.hwnd == int(hwnd)), None)
+        if old is not None:
+            self.set_access(old.name, "write")
+            return {"title": title_hint, "name": old.name, "access": old.access, "already": True}
+        kind = browser_kind(hwnd)
+        if kind is None:
+            raise WorkerError({"code": "not_chrome_edge", "message": "Chrome 또는 Edge 창만 '내 브라우저에 연결'할 수 있습니다."})
+        st = (status_fn or MB.status)(kind)
+        if st["state"] != "ready":
+            raise WorkerError({"code": "browser_not_ready", "state": st["state"],
+                               "message": "%s에서 원격 디버깅 허용을 아직 켜지 않았거나 브라우저가 꺼져 있습니다(상태: %s)." % (st["name"], st["state"])})
+        client = launch_worker("normal", "generic")
+        try:
+            res = client.request("attach_mybrowser", port=st["port"], path=st["path"], hwnd=int(hwnd),
+                                 allow_screenshots=bool(self.settings.allow_screenshots), wait=float(wait))
+            if not res.get("connected"):
+                raise WorkerError({"code": res.get("error") or "browser_unreachable", "message": res.get("adapter", "내 브라우저에 연결하지 못했습니다")})
+        except Exception:
+            client.close()
+            raise
+        self.clients.append(client)
+        if self.settings.allow_real_input:
+            client.request("set_allow_foreground", allow=True)
+        program = st["name"]
+        desc = ("내 브라우저 창 (웹 모드: 로그인된 평소 브라우저에서 이 창의 탭만 페이지 요소(DOM)로 읽고 조작, 화면 지도 없음. 브라우저: %s)"
+                % res.get("extension", {}).get("browser", program))
+        t = self._register(Target(self.display_name(title_hint, program), client, desc, generic=True, web=True, access="write",
+                                  hwnd=int(hwnd), title=title_hint, program=program))
+        res["name"], res["access"] = t.name, t.access
+        return res
 
     def open_web_browser(self, url: str | None = None) -> dict:
         """전용 브라우저(Edge/Chrome, 전용 프로필)를 띄우거나 재사용하고, 그 브라우저를 웹 모드 대상으로 추가한다.

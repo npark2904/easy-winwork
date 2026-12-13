@@ -128,6 +128,35 @@ class Worker:
         return {"connected": True, "extension": info, "title": "웹 브라우저 (%s)" % info.get("browser"),
                 "adapter": "전용 브라우저(페이지 요소를 직접 제어, 정확도 높음)", "generic": True, "web": True}
 
+    def m_attach_mybrowser(self, port, path, hwnd, allow_screenshots=True, wait=90.0):
+        """사용자의 평소 브라우저(허용 스위치를 켠 Chrome/Edge)에 붙어, **고른 창의 탭만** 웹 모드로 쓴다. 명세: doc/WEB_BROWSER.md
+        브라우저가 허용 창을 띄우고 사용자가 누를 때까지(최대 wait초) 기다린다. 연결은 앱이 도는 동안 한 번만 연다."""
+        import win32gui
+
+        from ..web.cdp import BridgeError
+        from ..web.mybrowser import MyBrowserBridge
+        from ..web.tools import WebToolbox
+
+        h = int(hwnd)
+        bridge = MyBrowserBridge(int(port), str(path), title_fn=lambda: win32gui.GetWindowText(h),
+                                 rect_fn=lambda: win32gui.GetWindowRect(h))
+        bridge.stop_event = self.stop.event
+        try:
+            bridge.connect(float(wait))
+        except BridgeError as e:
+            bridge.close()
+            return {"connected": False, "error": e.code, "adapter": e.message}
+        with self.lock:
+            if self.web_bridge is not None:
+                self.web_bridge.close()
+            self.web_bridge = bridge
+            self.web = WebToolbox(bridge, log=self.tools.log, approvals=self.tools.approvals, stop=self.stop,
+                                  allow_screenshots=bool(allow_screenshots))
+            self.mode = "web"
+        info = bridge.info()
+        return {"connected": True, "extension": info, "title": "내 브라우저 (%s)" % info.get("browser"),
+                "adapter": "내 브라우저(로그인 그대로, 고른 창의 탭만)", "generic": True, "web": True}
+
     def m_detect_adapter(self, hwnd):
         """창 하나의 조작 방식 판정(읽기 전용). GUI가 연결 전에 정확도를 보여 줄 때 쓴다."""
         from .adapters import detect_adapter

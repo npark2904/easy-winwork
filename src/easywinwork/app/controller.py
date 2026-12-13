@@ -24,7 +24,7 @@ from ..agent import attachments as A
 from ..agent import events as E
 from ..agent.gui_io import GuiIO
 from ..agent.history import HistoryRecorder, HistoryStore
-from ..agent.session import AgentSession, find_app_for_window, known_apps
+from ..agent.session import AgentSession, browser_kind, find_app_for_window, known_apps
 from ..agent.settings import Settings
 from ..agent.usage import DEFAULT_PATH as USAGE_PATH, UsageStore
 from ..agent.types import Event
@@ -32,6 +32,7 @@ from ..knowledge.rules import RuleStore
 from .learn import LearnController
 from .models import BlockModel, CHAT_ROLES, DictModel, ImageStore
 from .templates import DEFAULT_PATH as TEMPLATES_PATH, TemplateStore
+from .wizard import SetupWizard
 
 TOOL_LABEL = {
     "get_state": "화면 읽기", "read_field": "칸 읽기", "set_field": "칸 입력", "set_fields": "칸 입력",
@@ -144,6 +145,9 @@ class ChatController(QObject):
     usageChanged = Signal()
     contextChanged = Signal()
     webOpenRequested = Signal()  # 창 추가 대화상자에서 '웹 브라우저 열기'를 골랐다 → 화면이 주소 입력창을 연다
+    browserGuideRequested = Signal(str, int, str, str)  # 내 브라우저 설정 안내를 띄운다: (브라우저 종류, 기다리는 창 번호·0이면 설정만, 창 클래스, 창 제목)
+    browserStatusChanged = Signal()
+    myBrowserChanged = Signal()
 
     def __init__(self, settings: Settings | None = None, store: HistoryStore | None = None,
                  images: ImageStore | None = None, core: AsyncCore | None = None, settings_path: Path | None = None,
@@ -168,6 +172,7 @@ class ChatController(QObject):
         self.learn = LearnController(self, RuleStore(rules_path) if rules_path else RuleStore())
         self.learn.toast.connect(self.toast)
         self.session.rules = self.learn.store
+        self.wizard = SetupWizard(self)  # 첫 실행 설정 마법사(N0)
         self.session.on_windows_changed = self._useRefresh.emit  # 도구 스레드에서 불려도 신호라서 안전하다
         self._lister = None  # 열린 창 조회 함수(시험에서 바꿔 끼운다). 기본은 winpick.list_windows
         self._alive = None  # 창이 아직 있는지 확인하는 함수(시험용)
@@ -196,6 +201,10 @@ class ChatController(QObject):
         self._ctx_dismissed = False  # 이 대화에서 사용자가 안내를 닫았는지
         self._need_seed = False  # 다음 요청에 이전 대화 글을 참고용으로 붙인다(옛 대화 이어가기·AI 재연결 뒤)
         self._started_pump = False
+        self._browser_rows: list[dict] = []  # 내 브라우저 연결 상태(설정 안내·마법사가 읽는다)
+        self._guide_later: set[str] = set()  # 이번 실행에서 '나중에'를 고른 브라우저(안내를 다시 띄우지 않는다)
+        self._my_state, self._my_msg = "", ""  # 내 브라우저 연결 진행: "" | "waiting"(허용 창 기다림) | "error"
+        self._browser_status_fn = None  # 브라우저 상태 조회 함수(시험에서 바꿔 끼운다). 기본은 web.mybrowser.status
         # 말풍선 상태
         self._msg_rows: dict[str, int] = {}
         self._msg_text: dict[str, str] = {}
@@ -1021,7 +1030,109 @@ class ChatController(QObject):
         if access == "web":
             self.webOpenRequested.emit()
             return
+        if access == "write" and self._my_browser_flow(win):
+            return
         self.attachWindow(win.hwnd, win.cls, win.title, bool(win.elevated), access)
+
+    # ----------------------------------------------------------------- 내 브라우저에 연결(N1). 명세: doc/WEB_BROWSER.md
+    def _browser_status_of(self, kind: str) -> dict:
+        from ..web import mybrowser as MB
+
+        return (self._browser_status_fn or MB.status)(kind)
+
+    def _my_browser_flow(self, win) -> bool:
+        """Chrome/Edge 창을 '조작'으로 고르면: 설정돼 있으면 바로 연결, 아니면 설정 안내를 띄운다. 처리했으면 True.
+        '나중에'를 고른 브라우저는 안내 없이 기존 방식(화면 읽기 위주)으로 더한다."""
+        kind = browser_kind(win.hwnd)
+        if kind is None or kind in self._guide_later:
+            return False
+        st = self._browser_status_of(kind)
+        if st["state"] == "ready":
+            self.connectMyBrowser(win.hwnd, win.cls, win.title)
+        else:
+            self.browserGuideRequested.emit(kind, int(win.hwnd), win.cls or "", win.title or "")
+        return True
+
+    @staticmethod
+    def _browser_text(st: dict) -> str:
+        return {
+            "ready": "설정됨 — 연결할 수 있습니다",
+            "need_setup": "설정 필요 — 아래 순서대로 한 번만 켜 주세요",
+            "not_running": "스위치는 켜져 있는데 브라우저가 꺼져 있습니다 — 브라우저를 열어 주세요",
+            "blocked": "사내 정책으로 막혀 있습니다 — 전용 브라우저를 쓰세요",
+            "version_low": "브라우저 버전이 낮습니다(144 이상 필요) — 브라우저를 업데이트하거나 전용 브라우저를 쓰세요",
+            "not_installed": "설치되어 있지 않습니다",
+        }.get(st["state"], st["state"])
+
+    @Slot()
+    def refreshBrowserStatus(self) -> None:
+        """Chrome·Edge의 연결 준비 상태를 다시 읽는다(읽기만 한다: 브라우저 설정은 건드리지 않는다)."""
+        from ..web import mybrowser as MB
+
+        rows = []
+        for kind in MB.KINDS:
+            try:
+                st = self._browser_status_of(kind)
+            except Exception:  # noqa: BLE001
+                continue
+            if st["state"] == "not_installed":
+                continue
+            rows.append({"kind": kind, "name": st["name"], "state": st["state"], "address": st["address"],
+                         "version": st.get("version") or "", "text": self._browser_text(st)})
+        if rows != self._browser_rows:
+            self._browser_rows = rows
+            self.browserStatusChanged.emit()
+
+    @Property("QVariantList", notify=browserStatusChanged)
+    def browserStatus(self):
+        return self._browser_rows
+
+    @Property(str, notify=myBrowserChanged)
+    def myBrowserState(self):
+        return self._my_state
+
+    @Property(str, notify=myBrowserChanged)
+    def myBrowserMessage(self):
+        return self._my_msg
+
+    def _set_my(self, state: str, msg: str = "") -> None:
+        self._my_state, self._my_msg = state, msg
+        self.myBrowserChanged.emit()
+
+    @Slot(str, int, str, str)
+    def showBrowserGuide(self, kind: str, hwnd: int = 0, cls: str = "", title: str = "") -> None:
+        """설정 안내 화면을 연다(설정·마법사·웹 열기 대화상자에서)."""
+        self.browserGuideRequested.emit(kind, int(hwnd), cls, title)
+
+    @Slot(str)
+    def launchBrowser(self, kind: str) -> None:
+        """사용자의 브라우저를 그냥 연다(설정 페이지는 앱이 열 수 없어 주소를 복사해 붙여넣게 한다)."""
+        from ..web import mybrowser as MB
+
+        if not MB.launch_browser(kind):
+            self.toast.emit("브라우저를 찾지 못했습니다.")
+
+    @Slot(int, str, str)
+    def connectMyBrowser(self, hwnd: int, cls: str, title: str) -> None:
+        """설정이 끝난 내 브라우저의 창을 웹 모드로 연결한다. 브라우저에 허용 창이 뜨고, 사용자가 누를 때까지 기다린다."""
+        self._set_my("waiting", "브라우저에 뜬 허용 창에서 '허용'을 눌러 주세요(최대 90초).")
+        self._set("_status", "내 브라우저 연결 대기: 허용 창에서 '허용'을 눌러 주세요", self.statusChanged)
+
+        def work():
+            try:
+                res = self.session.connect_my_browser(int(hwnd), title)
+                self._targetDone.emit(res, "")
+            except Exception as e:  # noqa: BLE001
+                self._targetDone.emit(None, str(e) if hasattr(e, "code") else "%s: %s" % (type(e).__name__, e))
+
+        threading.Thread(target=work, daemon=True, name="eww-my-browser").start()
+
+    @Slot(str, int, str, str)
+    def browserGuideLater(self, kind: str, hwnd: int, cls: str, title: str) -> None:
+        """'나중에': 이번 실행에서는 이 브라우저의 안내를 다시 띄우지 않고, 기다리던 창은 기존 방식으로 더한다."""
+        self._guide_later.add(kind)
+        if hwnd:
+            self.attachWindow(int(hwnd), cls, title, False, "write")
 
     @Slot(str)
     def openWebBrowser(self, url: str) -> None:
@@ -1066,8 +1177,12 @@ class ChatController(QObject):
     def _on_target_done(self, res, err: str) -> None:
         if err or res is None:
             self._set("_status", "", self.statusChanged)
+            if self._my_state == "waiting":
+                self._set_my("error", err)
             self._add(kind="error", text="창에 연결하지 못했습니다: %s" % err)
             return
+        if self._my_state:
+            self._set_my("")
         self._set("_status", "연결됨", self.statusChanged)
         self._refresh_use()
         if res.get("already"):
@@ -1075,7 +1190,12 @@ class ChatController(QObject):
             return
         name, ro = res.get("name", ""), res.get("access") == "read"
         mode = "참조 전용(읽기만)" if ro else "조작 가능"
-        if res.get("web"):
+        if res.get("web") and res.get("adapter", "").startswith("내 브라우저"):
+            self._add(kind="notice", level="info",
+                      text="'%s'을(를) 추가했습니다 (내 브라우저, %s). 로그인된 이 브라우저 창의 탭만 AI가 읽고 조작합니다(다른 창의 탭은 보지 않습니다). "
+                           "처음 클릭·입력할 때와 제출·전송·삭제는 승인을 받고, 비밀번호 칸은 읽지 않습니다. "
+                           "브라우저 위쪽의 '자동화 소프트웨어가 제어 중' 띠는 연결이 유지되는 동안 보입니다." % (name, mode))
+        elif res.get("web"):
             self._add(kind="notice", level="info",
                       text="'%s'을(를) 추가했습니다 (웹 모드, %s). 이 창에서 사내 시스템에 로그인하고 업무 화면을 연 뒤 요청하세요"
                            "(로그인은 이 전용 브라우저에 유지됩니다). 처음 클릭·입력할 때와 제출·전송·삭제는 승인을 받고, 비밀번호 칸은 읽지 않습니다."

@@ -9,7 +9,7 @@ Dialog {
     anchors.centerIn: parent
     width: Math.min(560, parent.width - 40)
     standardButtons: Dialog.NoButton
-    onAboutToShow: { controller.refreshAuth(); controller.refreshUsage() }
+    onAboutToShow: { controller.refreshAuth(); controller.refreshUsage(); controller.refreshBrowserStatus() }
     readonly property var s: controller.settingsMap
     background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     header: Text { text: "설정"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
@@ -96,6 +96,37 @@ Dialog {
             Text { text: "계획 먼저 보기"; color: Theme.text; font.family: Theme.fontFamily }
             AppSwitch { checked: dlg.s.plan_first; onToggled: controller.setSetting("plan_first", checked)
                      text: checked ? "바꾸는 작업은 계획 승인 후 시작" : "AI가 판단"; font.family: Theme.fontFamily }
+        }
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+        RowLayout {
+            Layout.fillWidth: true; spacing: 10
+            Text { text: "처음 설정"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
+            Item { Layout.fillWidth: true }
+            AppButton { objectName: "wizReopen"; text: "설정 마법사 다시 열기"; onClicked: { dlg.close(); wizard.reopen() } }
+        }
+        Repeater {
+            model: wizard.settingsRows
+            RowLayout {
+                objectName: "setupRow_" + modelData.id
+                Layout.fillWidth: true; spacing: 10
+                Text { text: modelData.title; Layout.preferredWidth: 180; color: Theme.text; font.family: Theme.fontFamily }
+                Text { text: (modelData.state === "done" ? "✓ " : "") + modelData.text; Layout.fillWidth: true; font.family: Theme.fontFamily
+                       color: modelData.state === "done" ? Theme.ok : Theme.warn }
+            }
+        }
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+        Text { text: "브라우저 연결 (평소 브라우저를 로그인 그대로 조작)"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
+        Repeater {
+            model: controller.browserStatus
+            RowLayout {
+                objectName: "browserRow_" + modelData.kind
+                Layout.fillWidth: true; spacing: 10
+                Text { text: modelData.name; color: Theme.text; Layout.preferredWidth: 60; font.family: Theme.fontFamily }
+                Text { text: modelData.text; Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily
+                       color: modelData.state === "ready" ? Theme.ok : Theme.sub }
+                AppButton { text: modelData.state === "ready" ? "안내 보기" : "설정 안내 열기"
+                            onClicked: { dlg.close(); controller.showBrowserGuide(modelData.kind, 0, "", "") } }
+            }
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
         RowLayout {
