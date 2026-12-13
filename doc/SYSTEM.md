@@ -38,7 +38,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - API 방식(Claude API·Gemini API)은 하지 않기로 했습니다(2026-12-13, [WORKLOG.md](WORKLOG.md) 7장). 구독 로그인으로 쓰는 Antigravity CLI(Google) 방식은 다음에 만들 것입니다([specs/planned.md](specs/planned.md) N6).
 
 ## 4. AI가 쓰는 도구
-- **워커 도구**(화면 지도 방식): `get_state`, `open_screen`, `read_field`, `set_field`, `set_fields`, `select_option`, `list_options`, `toggle`, `set_date`, `switch_tab`, `lookup`, `click`, `read_grid`, `read_dialog`, `set_dialog_field`, `answer_dialog`, `wait_for`, `screenshot`. 일반 모드(화면 지도 없는 프로그램)는 `win_*` 도구, 웹은 `web_*` 12개, **열린 엑셀 통합 문서는 `xl_*` 5개**(`xl_state`·`xl_read`·`xl_write`·`xl_run`·`xl_save`: COM으로 범위를 한 번에 읽고 씀, 쓰기·코드 실행 전 사본 저장, 쓰기·코드·저장은 매번 승인)([specs/tools.md](specs/tools.md), [WEB_BROWSER.md](WEB_BROWSER.md)).
+- **워커 도구**(화면 지도 방식): `get_state`, `open_screen`, `read_field`, `set_field`, `set_fields`, `select_option`, `list_options`, `toggle`, `set_date`, `switch_tab`, `lookup`, `click`, `read_grid`, `read_dialog`, `set_dialog_field`, `answer_dialog`, `wait_for`, `screenshot`. 일반 모드(화면 지도 없는 프로그램)는 `win_*` 도구, 웹은 `web_*` 13개(`web_insert_rich`: 제목·목록·표가 든 서식 글을 편집기에 넣고 구조 검증, 같은 출처 iframe 안도 조작), **열린 엑셀 통합 문서는 `xl_*` 5개**(`xl_state`·`xl_read`·`xl_write`·`xl_run`·`xl_save`: COM으로 범위를 한 번에 읽고 씀, 쓰기·코드 실행 전 사본 저장, 쓰기·코드·저장은 매번 승인)([specs/tools.md](specs/tools.md), [WEB_BROWSER.md](WEB_BROWSER.md)).
 - **실행층 도구**: `ask_user`(질문 카드), `propose_plan`(승인 카드, 칸 값을 화면에서 직접 읽어 대조), `propose_batch`(여러 건 일괄 승인), `pick_target`(못 찾은 칸을 사용자가 가리키기), `request_window`, `find_rules`/`save_rule`(규칙 사전), 첨부 `run_python`/`view_attachment`/`export_file`.
 - AI에게 좌표 클릭 같은 저수준 도구는 주지 않습니다. `run_python`은 첨부 읽기 전용 제한 실행기이며 업무 프로그램을 조작하지 못합니다. 코드 실행 예외는 엑셀의 `xl_run` 하나(매번 승인·사본·이름 걸러내기는 실수 방지일 뿐이라는 한계 명시).
 
@@ -72,4 +72,4 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - 사내 PC 검사기 `doc/EasyWinProbe/`(입력 방식 매트릭스 [specs/input_matrix.md](specs/input_matrix.md)).
 
 ## 10. 아직 없는 것
-**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: 웹 서식 편집기 글쓰기, 고정 평가 묶음, Antigravity CLI 방식. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
+**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: 고정 평가 묶음, Antigravity CLI 방식. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).

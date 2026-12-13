@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>편집기 시험 페이지</title>
+<style>body{font:14px sans-serif;margin:12px} .ed{border:1px solid #888;min-height:50px;margin:6px 0;padding:4px} iframe{width:480px;height:130px;border:1px solid #444}</style>
+</head><body>
+<h3>서식 편집기 시험 페이지 (가상)</h3>
+<div>일반 편집 영역</div>
+<div id="plain" class="ed" contenteditable="true" aria-label="일반 편집기"></div>
+<div>자체 붙여넣기 처리 편집기(문서 모델을 가진 편집기를 흉내냄)</div>
+<div id="pm" class="ed" contenteditable="true" aria-label="모델 편집기"></div>
+<div>제목을 div로 바꾸는 편집기(제목 태그가 사라지는 편집기를 흉내냄)</div>
+<div id="flat" class="ed" contenteditable="true" aria-label="평평한 편집기"></div>
+<div>읽기 전용 편집 영역 아님: 일반 입력칸</div>
+<input id="title" aria-label="제목 입력칸" type="text">
+<button id="publish">게시</button>
+<div id="pubcount">published=0</div>
+<pre id="log"></pre>
+<iframe id="f1" title="같은 출처 편집기 프레임" src="frame.html"></iframe>
+<iframe id="f2" title="디자인 모드 프레임" src="design.html"></iframe>
+<iframe id="x1" title="다른 출처 프레임"></iframe>
+<script>
+  window.__published = 0;
+  document.getElementById("publish").onclick = () => { window.__published++; };
+  setInterval(() => { document.getElementById("pubcount").textContent = "published=" + window.__published; }, 100);
+  const q = new URLSearchParams(location.search);
+  if (q.get("other")) document.getElementById("x1").src = q.get("other") + "frame.html";
+  const log = document.getElementById("log");
+  function parse(h) { return new DOMParser().parseFromString(h, "text/html"); }
+  document.getElementById("pm").addEventListener("paste", (e) => {
+    e.preventDefault();
+    const h = e.clipboardData.getData("text/html");
+    log.textContent += "PASTE:" + h + "\n";           // 받은 내용을 글자로 기록(걸러졌는지 보려고)
+    document.getElementById("pm").insertAdjacentHTML("beforeend", parse(h).body.innerHTML);
+  });
+  document.getElementById("flat").addEventListener("paste", (e) => {
+    e.preventDefault();
+    const d = parse(e.clipboardData.getData("text/html"));
+    d.body.querySelectorAll("h1,h2,h3,h4,h5,h6").forEach((h) => { const p = d.createElement("div"); p.className = "se-title"; p.innerHTML = h.innerHTML; h.replaceWith(p); });
+    document.getElementById("flat").insertAdjacentHTML("beforeend", d.body.innerHTML);
+  });
+</script></body></html>

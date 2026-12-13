@@ -44,6 +44,12 @@ TOOL_SPECS = [
     ("web_screenshot", "현재 탭의 보이는 부분 그림을 찍는다(화면 캡처 전송이 허용된 경우). 글자로 부족할 때만 쓴다.", _obj({})),
     ("web_fill", "입력칸(ref)에 글자를 넣는다. 처음 조작할 때는 사용자 승인이 필요하다. 줄바꿈은 넣을 수 없다(web_press Enter). "
      "넣은 뒤 읽어서 확인한 값(verified)을 돌려준다. 비밀번호 칸은 거절된다.", _obj({"ref": I, "text": S, "approval": S}, ["ref", "text"])),
+    ("web_insert_rich", "서식 있는 편집 영역(Jira·블로그 글쓰기 편집기 등 contenteditable, snapshot에서 rich=true)에 제목·목록·표·굵게·링크·코드가 든 글을 넣는다. "
+     "html에는 h1~h6, p, ul/ol/li, table/tr/th/td, strong/em/code/pre/blockquote/a(http·mailto), br만 쓴다(스크립트·스타일·이미지·이벤트 속성은 걸러짐). "
+     "mode: append(끝에 덧붙임, 기본) 또는 replace(영역 전체를 바꿈). 사용자의 클립보드는 건드리지 않는다. 붙여넣기 이벤트 → HTML 삽입 → 글자 입력 순으로 시도하고, "
+     "넣은 뒤 영역을 다시 읽어 구조(제목 수·목록 칸·표 행·링크·코드 블록)와 글자를 확인한 결과(verified, structure)를 돌려준다. "
+     "구조가 안 맞으면 verify_failed와 함께 기대·실제 개수를 알려 주니 그대로 게시하지 말고 사용자에게 알린다. 게시·등록·저장 단추는 여전히 매번 승인.",
+     _obj({"ref": I, "html": S, "mode": {"type": "string", "enum": ["append", "replace"]}, "check_structure": B, "approval": S}, ["ref", "html"])),
     ("web_select", "목록(select)에서 항목을 고른다. option은 항목 이름 또는 값. 이름이 여러 개에 맞으면 오류와 함께 후보를 알려 준다.",
      _obj({"ref": I, "option": S, "approval": S}, ["ref", "option"])),
     ("web_check", "체크박스·라디오를 켜거나(checked=true) 끈다.", _obj({"ref": I, "checked": B, "approval": S}, ["ref"])),
@@ -58,6 +64,16 @@ TOOL_SPECS = [
 ]
 TOOL_NAMES = [t[0] for t in TOOL_SPECS]
 READ_ONLY = {"web_state", "web_use_tab", "web_snapshot", "web_text", "web_screenshot", "web_wait"}
+# 웹에서 되돌리기 어려운 단추 글자(화면 지도용 DANGER_WORDS에 더해). 글쓰기 편집기의 게시·발행·만들기 단추도 매번 승인을 받는다.
+WEB_DANGER_WORDS = ("게시", "발행", "올리기", "공유", "제출", "만들기", "publish", "post", "submit", "send", "create", "share", "delete", "save")
+
+
+def is_web_danger(text: str) -> bool:
+    t = text or ""
+    return is_danger_text(t) or any(w in t.lower() for w in WEB_DANGER_WORDS)
+
+
+MAX_RICH_CHARS = 40000  # web_insert_rich 한 번에 넣는 html 상한
 
 
 class _Bad(Exception):
@@ -83,7 +99,7 @@ class WebToolbox:
         args = {**(args or {}), **kw}
         t0 = time.time()
         res = self._call_once(name, args)
-        self.log.write(name, {k: v for k, v in args.items() if k != "text"} | ({"text": "(%d자)" % len(str(args["text"]))} if "text" in args else {}),
+        self.log.write(name, {k: v for k, v in args.items() if k not in ("text", "html")} | {k: "(%d자)" % len(str(args[k])) for k in ("text", "html") if k in args},
                        res, time.time() - t0)
         return res
 
@@ -188,12 +204,15 @@ class WebToolbox:
         for e in res.get("elements", []):
             self.elems[int(e["ref"])] = e
             d = {k: e[k] for k in ("ref", "kind", "label", "value", "checked", "options", "disabled", "readonly", "required",
-                                   "secret", "submit", "href", "name") if k in e}
-            if is_danger_text(e.get("label", "")) or e.get("submit"):
+                                   "secret", "submit", "href", "name", "frame", "rich") if k in e}
+            if e.get("submit") or (e.get("kind") in ("button", "link") and is_web_danger(e.get("label", ""))) or is_danger_text(e.get("label", "")):
                 d["danger"] = True
             out.append(d)
-        return {"url": res.get("url"), "title": res.get("title"), "elements": out, "total": res.get("total"),
-                "truncated": res.get("truncated"), "note": res.get("note")}
+        r = {"url": res.get("url"), "title": res.get("title"), "elements": out, "total": res.get("total"),
+             "truncated": res.get("truncated"), "note": res.get("note")}
+        if res.get("blocked_frames"):
+            r["blocked_frames"] = res["blocked_frames"]
+        return r
 
     def t_text(self, ref=None, max=4000):
         args: dict = {"max": int(max)}
@@ -224,6 +243,24 @@ class WebToolbox:
             return _err("verify_failed", "입력한 값이 화면 값과 다릅니다.", shown=res.get("value"))
         return {"value": res.get("value"), "verified": True}
 
+    def t_insert_rich(self, ref, html, mode="append", check_structure=True, approval=None):
+        self._elem(ref, ["edit"])
+        e = self.elems.get(int(ref), {})
+        if not e.get("rich"):
+            return _err("not_rich", "서식 있는 편집 영역이 아닙니다(snapshot에서 rich=true인 요소만). 일반 입력칸에는 web_fill을 쓰세요.")
+        html = str(html)
+        if len(html) > MAX_RICH_CHARS:
+            return _err("too_long", "한 번에 넣을 수 있는 내용은 약 %d자까지입니다. 나눠서 넣으세요." % MAX_RICH_CHARS)
+        if mode not in ("append", "replace"):
+            return _err("bad_args", "mode는 append 또는 replace입니다.")
+        self._session_gate(approval)
+        res = self._ext("insert_rich", ref=int(ref), html=html, mode=mode, check_structure=bool(check_structure))
+        st = res.get("structure") or {}
+        if res.get("verified") is False:
+            return _err("verify_failed", "넣었지만 구조가 기대와 다릅니다(%s). 게시하지 말고 사용자에게 알리세요." % ", ".join(st.get("mismatch") or []),
+                        method=res.get("method"), structure=st)
+        return {"method": res.get("method"), "verified": True, "structure": st, "inserted_chars": res.get("inserted_chars")}
+
     def t_select(self, ref, option, approval=None):
         self._elem(ref, ["select"])
         self._session_gate(approval)
@@ -240,7 +277,7 @@ class WebToolbox:
         e = self._elem(ref, ["button", "link", "checkbox", "radio", "edit", "select"])
         self._session_gate(approval)
         shown = (label or "") + " " + (e.get("label") or "")
-        if is_danger_text(shown) or e.get("submit"):
+        if is_web_danger(shown) or e.get("submit"):
             self._need(approval, "web_click:%s" % (label or e.get("label") or "버튼"),
                        "'%s'은(는) 전송·변경을 일으킬 수 있어 사용자 승인이 필요합니다." % (label or e.get("label")))
         res = self._ext("click", ref=int(ref))

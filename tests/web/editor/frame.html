@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>프레임</title></head><body>
+<div id="fed" contenteditable="true" aria-label="프레임 편집기" style="border:1px solid #888;min-height:40px"></div>
+<button id="fpub">게시</button>
+<script>document.getElementById("fpub").onclick = () => { try { window.top.__published++; } catch (e) {} };</script>
+</body></html>

@@ -15,7 +15,7 @@ from .bridge import BridgeError
 from .ws import WebSocket, WsError
 
 AGENT_PATH = Path(__file__).resolve().parents[3] / "webext" / "page_agent.js"
-PAGE_CMDS = {"snapshot", "text", "fill", "select", "check", "click", "press"}
+PAGE_CMDS = {"snapshot", "text", "fill", "select", "check", "click", "press", "insert_rich"}
 
 
 def _http(port: int, path: str, method: str = "GET", timeout: float = 5.0):

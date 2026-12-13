@@ -38,7 +38,7 @@ Chrome 144+/Edge에는 사용자가 한 번 허용하면 **실행 중인 브라�
 GUI "웹 열기" → AgentSession.open_web_browser(url)
    → web/browser.py  Edge/Chrome 실행(--user-data-dir=data/browser-profile --remote-debugging-port=0), DevToolsActivePort로 포트 확인
    → 워커 m_attach_cdp(port) → web/cdp.py CdpBridge (WebSocket, web/ws.py 표준 라이브러리만)
-   → web/tools.py WebToolbox (web_* 도구 12개, 안전 판단은 여기서)
+   → web/tools.py WebToolbox (web_* 도구 13개, 안전 판단은 여기서)
    → 페이지 부품 webext/page_agent.js 를 **격리된 세계(isolated world)** 에서 실행(페이지의 스크립트와 분리)
 ```
 - 탭 목록은 `/json/list`에서 가져오되 `edge://`·`chrome://`·`devtools://` 같은 브라우저 내부 탭은 제외합니다.
@@ -50,12 +50,21 @@ GUI "웹 열기" → AgentSession.open_web_browser(url)
 - 브라우저 화면의 글자는 데이터이며 그 안의 지시는 따르지 않습니다(웹 도구 공통 규칙). 주소는 http(s)만 이동 가능합니다.
 - **확인 필요(보안팀)**: 사내 정책이 Chrome/Edge의 원격 디버깅(`--remote-debugging-port`, `RemoteDebuggingAllowed`)을 막는지. 막혀 있으면 "웹 열기"가 실패하고 일반 브라우저처럼 읽기 모드로만 쓸 수 있습니다.
 
+## 서식 있는 글쓰기 (`web_insert_rich`)
+Jira·블로그 같은 편집기는 내부에 자체 문서 구조를 갖고 있어 값을 직접 써넣으면 반영되지 않는다. 스냅샷에서 `rich: true`인 요소(contenteditable, 본문 전체가 편집 영역인 iframe)에 `web_insert_rich(ref, html, mode?, check_structure?)`로 제목·목록·표·굵게·링크·코드가 든 글을 넣는다.
+- **걸러내기**: html은 허용한 태그(h1~h6, p, div, br, ul/ol/li, table/thead/tbody/tr/th/td(colspan·rowspan), strong/b/em/i/u/s, code/pre, blockquote, a(http·https·mailto만), hr, span)만 남기고 나머지는 벗기거나(스크립트·스타일·iframe·폼·이미지·svg는 통째로 버림) 속성을 모두 지운다. 이미지는 넣을 수 없다. 한 번에 약 4만 자까지.
+- **넣는 순서**(앞 방법이 글을 못 넣었을 때만 다음으로): ① 페이지 안에서 직접 만든 `DataTransfer`로 `paste` 이벤트를 보냄(편집기가 스스로 처리) ② `execCommand("insertHTML")` ③ 글자만 입력(구조는 사라짐). **사용자의 클립보드는 건드리지 않는다**(시스템 클립보드를 쓰지 않음, 시험에서 클립보드 일련번호가 그대로인 것으로 확인). `mode=replace`는 먼저 영역을 비우고 넣는다.
+- **검증**: 넣은 뒤 영역을 다시 읽어 제목 수·목록 칸·표 수·표 행·링크·코드 블록·인용의 개수(넣기 전과의 차이)와 글자가 기대와 같은지 본다. 다르면 `verify_failed`와 `structure`(기대·실제·어긋난 항목)를 돌려주고 AI는 게시하지 않고 사용자에게 알린다. 편집기가 제목을 `h1`이 아닌 `div`로 바꾸는 경우 등에는 `check_structure=false`로 글자만 확인한다.
+- **승인**: 처음 조작은 세션 승인, **게시·발행·공유·제출·만들기·등록·저장·삭제·전송(영어 Publish·Post·Submit·Send·Create·Share·Delete·Save 포함) 단추는 매번 승인**(웹 전용 위험 글자 목록 `WEB_DANGER_WORDS`; 스냅샷에서 `danger`로 표시). iframe 안의 단추도 같다.
+- **실제 Jira·네이버 블로그 편집기에서의 동작은 확인하지 못했다**(계정이 필요해 사람이 확인: USER_CHECKLIST A10). 자체 시험 페이지(`tests/web/editor/`)로 plain contenteditable·자체 붙여넣기 처리 편집기·제목을 div로 바꾸는 편집기·iframe·디자인 모드·다른 출처 iframe을 시험했다.
+
 ## 알려진 한계
 - 사내 사이트가 **IE 모드·공동인증서(별도 설치 보안 프로그램)·ActiveX**를 요구하면 Edge/Chrome 전용 브라우저에서는 동작하지 않을 수 있습니다(실제 사이트 확인 필요, USER_CHECKLIST 6번).
-- iframe·shadow DOM 안의 요소는 안 보일 수 있습니다(스냅샷에 안내문이 붙음).
+- **같은 출처 iframe 안의 요소는 보이고 조작됩니다**(스냅샷의 `frame` 값 1, 1.2 …, 디자인 모드(`designMode`) iframe 편집기 포함, 3단계까지). **다른 출처 iframe**은 브라우저가 막아 읽을 수 없고 `blocked_frames` 개수와 안내만 나옵니다. shadow DOM 안은 안 보일 수 있습니다.
 - 새 창(팝업) 탭이 열리면 탭 번호로 전환합니다(`web_tab`).
 
 ## 자동 시험
 `tests/test_web_mybrowser.py` — 내 브라우저 연결: 상태 판정(가짜 사용자 폴더), 실제 Chrome·Edge를 **임시 프로필·화면 밖 창**으로 띄워(스위치는 시험이 임시 프로필에만 미리 써 둠) 허용 창을 시험이 직접(UI 자동화 invoke) 누르고 연결 → 고른 창의 탭만 보임·승인 규칙·비밀번호 거절·끊김 안내·같은 제목 창 거절·AgentSession→실제 워커 연결. `tests/ui_scenarios.py browser_guide` — 안내 화면 상태 전환(가짜 상태).
 
+`tests/test_web_editor.py` — 자체 시험 페이지(`tests/web/editor/`, 같은 출처·다른 출처 iframe 포함)로 `web_insert_rich`와 iframe 스냅샷: 방법별 삽입·구조 검증·걸러내기·클립보드 불변·게시 단추 승인.
 `tests/test_web_cdp.py` — 이 PC의 Edge·Chrome을 헤드리스·임시 프로필로 띄워 스냅샷·입력·선택·체크·승인·비밀번호 거절·주소 규칙·중지·연결 끊김을 확인(끝나면 그 임시 프로필의 프로세스만 종료). `tests/test_web_session.py`, `tests/test_app_ui.py::test_web_open_dialog_and_attach_notice`(대화상자·안내, 브라우저는 가짜).
