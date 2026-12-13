@@ -35,7 +35,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - 기본 모델 `claude-haiku-5-5`, effort `high`(설정에서 변경). 도구는 같은 프로세스 MCP로 제공하고, CLI 기본 도구·사용자 설정은 끄며, 대화 기록을 디스크에 남기지 않고, 배포판에서 터미널 창을 숨깁니다.
 - 안전장치는 모두 **도구 실행층·워커**에 있어 AI 방식과 무관합니다. AI 회사 SDK는 `agent/backends/` 밖에서 import하지 않습니다.
 - 연결이 끊기면 다음 요청에서 자동으로 다시 연결하고 지금까지의 대화 글을 참고용 데이터로 다시 전달합니다(AI 기억은 프로그램 안에만 있음).
-- Claude API·Gemini API 방식은 하지 않기로 했습니다(2026-12-13, [WORKLOG.md](WORKLOG.md) 7장).
+- API 방식(Claude API·Gemini API)은 하지 않기로 했습니다(2026-12-13, [WORKLOG.md](WORKLOG.md) 7장). 구독 로그인으로 쓰는 Antigravity CLI(Google) 방식은 다음에 만들 것입니다([specs/planned.md](specs/planned.md) N6).
 
 ## 4. AI가 쓰는 도구
 - **워커 도구**(화면 지도 방식): `get_state`, `open_screen`, `read_field`, `set_field`, `set_fields`, `select_option`, `list_options`, `toggle`, `set_date`, `switch_tab`, `lookup`, `click`, `read_grid`, `read_dialog`, `set_dialog_field`, `answer_dialog`, `wait_for`, `screenshot`. 일반 모드(화면 지도 없는 프로그램)는 `win_*` 도구, 웹은 `web_*` 12개([specs/tools.md](specs/tools.md), [WEB_BROWSER.md](WEB_BROWSER.md)).
@@ -71,4 +71,4 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - 사내 PC 검사기 `doc/EasyWinProbe/`(입력 방식 매트릭스 [specs/input_matrix.md](specs/input_matrix.md)).
 
 ## 10. 아직 없는 것
-**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: 첫 실행 설정 마법사, 내 브라우저에 연결(로그인 그대로), 엑셀 COM 어댑터, 모델 계층화(정밀 단추·실패 신호 승격), 웹 서식 편집기 글쓰기, 고정 평가 묶음. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
+**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: 첫 실행 설정 마법사, 내 브라우저에 연결(로그인 그대로), 엑셀 COM 어댑터, 모델 계층화(정밀 단추·실패 신호 승격), 웹 서식 편집기 글쓰기, 고정 평가 묶음, Antigravity CLI 방식. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
