@@ -22,6 +22,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
 from ..agent import attach_store as S
 from ..agent import attachments as A
 from ..agent import events as E
+from ..agent.escalate import model_label
 from ..agent.gui_io import GuiIO
 from ..agent.history import HistoryRecorder, HistoryStore
 from ..agent.session import AgentSession, browser_kind, find_app_for_window, known_apps
@@ -124,6 +125,7 @@ class ChatController(QObject):
     _useRefresh = Signal()  # 사용 중인 창이 바뀜(AI가 request_window로 더한 경우 포함, 어느 스레드에서든)
 
     busyChanged = Signal()
+    preciseChanged = Signal()
     targetChanged = Signal()
     statusChanged = Signal()
     panelChanged = Signal()
@@ -190,6 +192,7 @@ class ChatController(QObject):
         self._recorder = HistoryRecorder(None, None, enabled=False)
         self._conv_id: str | None = None
         self._busy = False
+        self._precise = False  # 정밀 단추: 켜고 보낸 요청 하나만 상위 모델로 처리하고 자동으로 꺼진다(N3)
         self._read_only = False
         self._target_title = ""
         self._status = ""
@@ -268,6 +271,18 @@ class ChatController(QObject):
         self._add(kind="notice", level="info",
                   text="대화를 정리했습니다. AI의 기억을 비우고, 다음 요청에 지금까지의 대화 글만 요약처럼 붙여 이어갑니다(화면 읽기·도구 결과는 빠져 비용이 줄어듭니다).")
     busy = Property(bool, _get_busy, notify=busyChanged)
+
+    def _get_precise(self): return self._precise
+
+    @Slot(bool)
+    def setPrecise(self, on: bool) -> None:
+        self._set("_precise", bool(on), self.preciseChanged)
+
+    precise = Property(bool, _get_precise, notify=preciseChanged)
+
+    @Property(str, notify=settingsChanged)
+    def preciseModelLabel(self) -> str:
+        return model_label(self.settings.model_precise)
 
     def _get_target(self): return self._target_title
     targetTitle = Property(str, _get_target, notify=targetChanged)
@@ -376,6 +391,10 @@ class ChatController(QObject):
                 {"label": "이번 달", "text": self._fmt_usage(r["month"], krw)},
                 {"label": "전체", "text": self._fmt_usage(r["total"], krw)
                  + (" (%s부터)" % time.strftime("%Y-%m-%d", time.localtime(r["since"])) if r["since"] else "")}]
+        mm = self.usage.by_model(time.mktime(time.strptime(time.strftime("%Y-%m-01"), "%Y-%m-%d")))
+        if len(mm) > 1 or any(x["model"] != self.settings.model for x in mm):
+            rows.append({"label": "모델별(이번 달)", "text": " / ".join(
+                "%s %s회 · $%.4f" % (model_label(x["model"]), format(x["requests"], ","), x["cost"]) for x in mm)})
         if r["month"]["requests"]:
             p = r["projected_month"]
             rows.append({"label": "이번 달 예상", "text": "약 $%.2f (약 %s원) — 지금까지의 사용 속도로 %d일을 채운다고 가정%s" % (
@@ -392,7 +411,7 @@ class ChatController(QObject):
     @Property("QVariantMap", notify=settingsChanged)
     def settingsMap(self):
         s = self.settings
-        return {"model": s.model, "effort": s.effort, "history_enabled": s.history_enabled,
+        return {"model": s.model, "effort": s.effort, "model_precise": s.model_precise, "auto_escalate": s.auto_escalate, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
                 "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "theme": s.theme, "font_scale": s.font_scale,
@@ -544,13 +563,17 @@ class ChatController(QObject):
                 inp = t.input_tokens + t.cache_read_tokens + t.cache_write_tokens
                 txt = "입력 %d · 출력 %d · 왕복 %d회" % (inp, t.output_tokens, d.get("num_turns", 0))
                 self._set("_status", "이번 요청: " + txt, self.statusChanged)
+                models = d.get("models") or []
+                if models:  # 답변마다 어느 모델이 처리했는지 작게 표시(정밀로 이어갔으면 둘 다)
+                    txt += " · 모델 " + " → ".join(model_label(m) for m in models)
                 self._add(kind="footer", text=txt)
                 per_round = inp / max(1, int(d.get("num_turns", 1) or 1))  # 요청 안의 왕복 평균(마지막 왕복보다 작게 나오므로 안내는 보수적으로 늦게 뜬다)
                 if per_round >= self.CONTEXT_WARN_TOKENS and not self._ctx_dismissed:
                     self._set_ctx(True)
                 if self.usage is not None:
                     try:
-                        self.usage.record(self.settings.model, t)
+                        by_model = d.get("by_model") or {self.settings.model: t}
+                        self.usage.record_request(by_model)
                     except Exception:  # noqa: BLE001 - 통계 기록 문제로 대화가 막히면 안 된다
                         pass
         self._trim_scroll()
@@ -703,7 +726,10 @@ class ChatController(QObject):
         self.attach.clear()
         self._prepared.clear()
         self._start_pump()
-        self.core.put(("turn", req, imgs, seed))
+        precise, self._precise = self._precise, False
+        if precise:
+            self.preciseChanged.emit()
+        self.core.put(("turn", req, imgs, seed, precise))
         self._refresh_convs()
 
     RECAP_MAX_CHARS = 6000  # 이어가기 때 AI에 다시 전달하는 이전 대화 글의 상한(토큰 절약: 최근 것부터 채운다)
@@ -757,7 +783,11 @@ class ChatController(QObject):
                         await self._runner.start()
                     await asyncio.to_thread(self.session.resume_workers)
                     seed = cmd[3] if len(cmd) > 3 else ""
-                    await self._runner.send((seed + cmd[1]) if seed else cmd[1], cmd[2])
+                    body = (seed + cmd[1]) if seed else cmd[1]
+                    if len(cmd) > 4 and cmd[4]:
+                        await self._runner.send(body, cmd[2], precise=True)  # 정밀 단추를 켜고 보낸 요청
+                    else:
+                        await self._runner.send(body, cmd[2])
                 except Exception as e:  # noqa: BLE001
                     # 연결이 끊긴 채 남은 Runner를 버린다: 그래야 다음 요청에서 새로 연결한다(AI는 기억을 잃으므로 대화 글을 다시 전달)
                     await self._close_runner()

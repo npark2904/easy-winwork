@@ -72,10 +72,12 @@ class FakeClient:
 class FakeRunner:
     def __init__(self, script):
         self.script, self.seen, self.interrupted = script, [], False
+        self.precise_seen: list[bool] = []
 
     async def start(self): ...
 
-    async def send(self, text, images=None):
+    async def send(self, text, images=None, precise=False):
+        self.precise_seen.append(bool(precise))
         self.seen.append((text, images or []))
         await self.script(self, text, images or [])
 
@@ -262,6 +264,43 @@ def s_stream_history(tmp):
     # 삭제
     ctl.deleteConversation(cid)
     assert ctl.convs.rowCount() == 0 and not ctl.readOnly
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_precise(tmp):
+    """정밀 단추: 켜고 보낸 요청 하나만 정밀로 가고 자동으로 꺼진다. 답변마다 모델 표시, 모델별 사용 통계(요청 수는 1)."""
+    gui, ctl = make_gui(tmp)
+
+    async def script(r, text, images):
+        ctl.io.event(Event("usage", {"turn": Usage(100, 0, 0, 10), "total": Usage(), "num_turns": 2,
+                                     "by_model": {"claude-haiku-5-5": Usage(60, 0, 0, 5, 0.001), "claude-sonnet-5-5": Usage(40, 0, 0, 5, 0.01)},
+                                     "models": ["claude-haiku-5-5", "claude-sonnet-5-5"]}))
+
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    root = gui.window.contentItem()
+    btn = find_item(root, "btnPrecise")
+    assert btn is not None and not ctl.precise and btn.property("primary") is False
+    assert ctl.preciseModelLabel == "Sonnet 5.5"
+    ctl.setPrecise(True)
+    pump(lambda: btn.property("primary") is True, what="정밀 단추 켜짐 표시")
+    ctl.send("어려운 요청")
+    pump(lambda: not ctl.busy, what="요청 끝")
+    assert runner.precise_seen == [True] and not ctl.precise, "보낸 뒤 자동으로 꺼져야 함"
+    pump(lambda: btn.property("primary") is False, what="정밀 단추 꺼짐 표시")
+    foot = [it["text"] for it in ctl.chat.items if it["kind"] == "footer"][-1]
+    assert "모델 Haiku 5.5 → Sonnet 5.5" in foot, foot
+    ctl.send("쉬운 요청")
+    pump(lambda: not ctl.busy and len(runner.precise_seen) == 2, what="두 번째 요청 끝")
+    assert runner.precise_seen == [True, False]
+    rows = {r["label"]: r["text"] for r in ctl.usageRows}
+    assert "요청 2회" in rows["오늘"], rows  # 모델이 둘이어도 요청 수는 요청 수대로
+    assert "Sonnet 5.5 2회" in rows["모델별(이번 달)"] and "Haiku 5.5 2회" in rows["모델별(이번 달)"], rows
+    ctl.setSetting("model_precise", "claude-opus-5-5")
+    assert ctl.settingsMap["model_precise"] == "claude-opus-5-5" and ctl.preciseModelLabel == "Opus 5.5"
+    ctl.setSetting("auto_escalate", True)
+    assert ctl.settingsMap["auto_escalate"] is True
     check_qml(gui)
     ctl.shutdown()
 

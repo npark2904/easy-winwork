@@ -88,6 +88,21 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 - 구독 사용량 한도에 가까워지면 CLI가 알려 주는 `RateLimitEvent`를 경고로 보여 준다(Pro 요금제 고려).
 - 패키지 `claude-agent-sdk`에 CLI 실행 파일(`claude.exe`)이 들어 있다. 따로 설치할 필요는 없지만 **약 295MB**라서 사내 PC 배포 zip(P6)이 커진다.
 
+## 5-1. 모델 계층화 (기본 Haiku, 어려울 때만 정밀 모델)
+
+"이 요청이 어려운가"를 미리 맞히지 않는다. **코드가 확실히 정할 수 있는 신호만** 쓴다. 구현: `agent/escalate.py`(신호 세기, AI 회사 SDK 없음), `ToolExecutor`(카드·전환 요청), `backends/claude_cli.py`(전환 자체).
+
+- **정밀 단추**(입력창): 켜고 보낸 요청 하나만 정밀 모델(`model_precise`, 기본 `claude-sonnet-5-5`)로 처리하고 **보내면 자동으로 꺼진다**. 생각 깊이(effort)는 기본과 같다.
+- **실패 신호 승격**: 요청 하나 동안 도구 결과를 세어 아래를 넘으면 카드("이 작업이 어려워 보입니다: 이유. 정밀 모델(Sonnet 5.5)로 이어갈까요? 단가 약 20배…")로 묻는다. 한 요청에서 한 번만 묻고, 이미 정밀로 시작한 요청은 세지 않는다. 설정 `auto_escalate`를 켜면 묻지 않고 전환하며 안내만 띄운다(기본은 묻기).
+  - 입력 뒤 재검증 불일치(`verify_failed`·`verified:false`) `escalate_verify_fail`회(2)
+  - 같은 도구가 같은 오류 코드로 `escalate_same_error`회(3) 실패
+  - 계획 제안(`propose_plan`·`propose_batch`) 없이 도구 호출 `escalate_tool_calls`회(40) 초과
+  - 승인 절차(`needs_approval`·`user_declined`)·중지·참조 전용 거절, 사용자와의 대화 도구(`ask_user` 등)는 세지 않는다. 임계값은 설정 파일에서 바꾸며 평가 묶음(N5)으로 다듬는다.
+- **전환 방법**: SDK `ClaudeSDKClient.set_model`로 **대화 기억을 그대로 둔 채** 모델만 바꾼다. 요청 도중 호출해도 다음 API 호출부터 바뀐다(실측, WORKLOG). 승격은 **그 요청이 끝날 때까지만**이고 요청이 끝나면(중지·오류 포함) 기본 모델로 돌아온다. 모델이 바뀌면 캐시가 모델별로 새로 쌓인다(첫 호출 약 1천 토큰대는 새로 입력).
+- **effort는 요청 도중·요청 사이에 바꿀 수 없다**(`set_model`만 있고 `set_effort`가 없음, 연결할 때 정해짐). 그래서 정밀 모델용 effort 설정은 없다.
+- **표시·통계**: 답변 끝 줄에 처리한 모델을 작게 보인다("모델 Haiku 5.5 → Sonnet 5.5"). 사용 통계는 요청마다 `modelUsage`의 **직전 값과의 차이**로 모델별 사용량·비용을 기록하고(CLI가 주는 값은 연결 전체의 누적), 요청 수는 모델이 둘이어도 1로 센다. 설정 창에 "모델별(이번 달)" 줄이 뜬다.
+- Haiku가 스스로 상위 모델에 묻는 도구는 없다.
+
 ## 6. API 방식은 하지 않는다 (2026-12-13 결정)
 
 Claude API·Gemini API 방식(우리 도구 루프)은 계획에서 뺐다. 필요하면 git 기록 `74c5fc4`에 만들어 본 코드(`agent/loop.py`, `backends/claude_api.py`·`gemini.py`)가 있다. 사외 AI 승인이 안 나는 등 방식을 바꿔야 할 때는 이 구조의 경계(Runner·ToolExecutor)를 쓰면 된다.

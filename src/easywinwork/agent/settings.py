@@ -12,6 +12,11 @@ DEFAULT_PATH = Path(__file__).resolve().parents[3] / "data" / "settings.json"
 class Settings:
     model: str = "claude-haiku-5-5"
     effort: str = "high"
+    model_precise: str = "claude-sonnet-5-5"  # 정밀 단추·실패 신호 때 요청 하나 동안 쓰는 상위 모델(effort는 기본과 같음: 연결 때 정해져 대화 도중 못 바꿈)
+    auto_escalate: bool = False  # 실패 신호가 나면 묻지 않고 정밀 모델로 전환(기본은 카드로 묻기)
+    escalate_verify_fail: int = 2  # 재검증 불일치 이 횟수면 승격 신호
+    escalate_same_error: int = 3  # 같은 도구가 같은 오류로 이 횟수 실패하면 승격 신호
+    escalate_tool_calls: int = 40  # 계획 제안 없이 도구를 이 횟수 넘게 부르면 승격 신호
     history_enabled: bool = True  # 대화 기록을 디스크에 저장
     retention_days: int = 30
     allow_screenshots: bool = True  # 화면 캡처를 AI에게 보내도 되는가

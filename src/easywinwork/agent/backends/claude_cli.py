@@ -34,6 +34,7 @@ from ..types import Event, ToolOutput, ToolSpec, Usage
 SERVER = "eww"
 DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_EFFORT = "high"  # Haiku 5.5 기본값은 medium이라 명시(사용자 결정)
+DEFAULT_PRECISE_MODEL = "claude-sonnet-5-5"  # 정밀 단추·실패 신호 때 쓰는 상위 모델(effort는 연결 때 정해져 대화 도중 못 바꿈: WORKLOG)
 WORK_DIR = Path(__file__).resolve().parents[4] / "data" / "agent"  # CLI 작업 폴더(프로젝트 파일과 분리)
 
 
@@ -155,12 +156,19 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
 
 class ClaudeCliRunner:
     def __init__(self, execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
-                 stream: bool = False):
+                 stream: bool = False, precise_model: str = DEFAULT_PRECISE_MODEL):
         self.execu = execu
         self.io = execu.io
         self.stream = stream
         self.options = make_options(execu, model, effort, stream=stream)
         self.client: ClaudeSDKClient | None = None
+        # 모델 계층화(N3): 기본 모델은 대화 내내, 정밀 모델은 요청 하나 동안만(요청이 끝나면 기본으로 되돌린다)
+        self.base_model, self.precise_model, self.current = model, precise_model, model
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._prev_mu: dict[str, dict] = {}  # 직전 요청까지의 모델별 누적(CLI는 요청마다가 아니라 연결 전체의 누적 값을 준다)
+        self._prev_cost = 0.0
+        execu.escalate_cb = self.escalate_now
+        execu.precise_model = precise_model
         self.total = Usage()
         self._open_block: str | None = None  # 지금 글자가 늘어나는 중인 말(블록) id
         self._streamed = 0  # 이번 AI 메시지에서 스트리밍으로 이미 보낸 글 블록 수
@@ -176,9 +184,39 @@ class ClaudeCliRunner:
             if saved is not None:
                 os.environ["ANTHROPIC_API_KEY"] = saved
 
-    async def send(self, text: str, images: list[tuple[str, str]] | None = None) -> Usage:
-        """사용자 요청 하나를 처리한다. images는 (mime, base64) 목록(첨부 이미지)."""
+    async def _set_model(self, model: str) -> None:
+        """대화 기억을 그대로 둔 채 모델만 바꾼다(SDK의 set_model. 요청 도중에도 다음 API 호출부터 적용됨: 실측)."""
+        assert self.client
+        await self.client.set_model(model)
+        self.current = model
+
+    def escalate_now(self) -> None:
+        """(도구 실행 스레드에서 부름) 지금 요청의 남은 부분을 정밀 모델로 처리하도록 바꾼다. 실패하면 예외."""
+        loop = self._loop
+        if loop is None or self.client is None:
+            raise RuntimeError("AI 연결이 없습니다")
+        if self.current == self.precise_model:
+            return
+        asyncio.run_coroutine_threadsafe(self._set_model(self.precise_model), loop).result(timeout=30)
+
+    async def send(self, text: str, images: list[tuple[str, str]] | None = None, precise: bool = False) -> Usage:
+        """사용자 요청 하나를 처리한다. images는 (mime, base64) 목록(첨부 이미지). precise면 이 요청만 정밀 모델로 처리한다."""
         assert self.client, "start()를 먼저 부르세요"
+        self._loop = asyncio.get_running_loop()
+        self.execu.begin_request(precise)
+        want = self.precise_model if precise else self.base_model
+        if want != self.current:
+            await self._set_model(want)
+        try:
+            return await self._send(text, images)
+        finally:
+            if self.current != self.base_model and self.client is not None:  # 요청이 끝나면(중지·오류 포함) 기본 모델로 돌아온다
+                try:
+                    await self._set_model(self.base_model)
+                except Exception:  # noqa: BLE001 - 연결이 이미 끊겼으면 다음 연결이 기본 모델로 시작한다
+                    pass
+
+    async def _send(self, text: str, images: list[tuple[str, str]] | None = None) -> Usage:
         text = self.execu.augment_request(text)  # 규칙 사전 중 관련 항목만 요청 뒤에 붙인다
         if images:
             content = [{"type": "text", "text": text}] + [
@@ -210,16 +248,38 @@ class ClaudeCliRunner:
                         " (사용률 %.0f%%)" % (info.utilization * 100) if info.utilization is not None else "")}))
             elif isinstance(msg, ResultMessage):
                 u = msg.usage or {}
+                cost = None
+                if msg.total_cost_usd is not None:  # 연결 전체의 누적 값이므로 직전까지의 값을 빼서 이 요청 몫만 쓴다
+                    cost = max(0.0, msg.total_cost_usd - self._prev_cost)
+                    self._prev_cost = msg.total_cost_usd
                 used = Usage(u.get("input_tokens", 0), u.get("cache_read_input_tokens", 0),
-                             u.get("cache_creation_input_tokens", 0), u.get("output_tokens", 0),
-                             msg.total_cost_usd)
+                             u.get("cache_creation_input_tokens", 0), u.get("output_tokens", 0), cost)
+                by_model = self._by_model(msg.model_usage, used)
                 self.total.add(used)
-                self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": msg.num_turns}))
+                self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": msg.num_turns,
+                                              "by_model": by_model, "models": list(by_model)}))
                 if msg.is_error:
                     self.io.event(Event("error", {"text": "작업이 끝나지 못했습니다: %s %s" % (
                         msg.subtype, "; ".join(msg.errors or []))}))
                 self.io.event(Event("done", {"subtype": msg.subtype}))
         return used
+
+    def _by_model(self, mu: dict | None, fallback: Usage) -> dict[str, Usage]:
+        """이 요청에서 모델별로 쓴 양. CLI가 주는 modelUsage는 연결 전체 누적이라 직전 값과의 차이를 낸다. 없으면 현재 모델 하나로 본다."""
+        if not mu:
+            return {self.current: fallback}
+        out: dict[str, Usage] = {}
+        for model, v in mu.items():
+            p = self._prev_mu.get(model) or {}
+            d = Usage(max(0, v.get("inputTokens", 0) - p.get("inputTokens", 0)),
+                      max(0, v.get("cacheReadInputTokens", 0) - p.get("cacheReadInputTokens", 0)),
+                      max(0, v.get("cacheCreationInputTokens", 0) - p.get("cacheCreationInputTokens", 0)),
+                      max(0, v.get("outputTokens", 0) - p.get("outputTokens", 0)),
+                      max(0.0, float(v.get("costUSD", 0.0)) - float(p.get("costUSD", 0.0))))
+            if d.input_tokens or d.output_tokens or d.cache_read_tokens or d.cache_write_tokens:
+                out[model] = d
+        self._prev_mu = {m: dict(v) for m, v in mu.items()}
+        return out or {self.current: fallback}
 
     def _on_stream(self, msg: StreamEvent) -> None:
         """API 스트림 이벤트 → text_delta / text_end. (하위 에이전트 글은 무시)"""

@@ -24,6 +24,10 @@ def test_stream_history_readonly_and_delete():
     run("stream_history")
 
 
+def test_precise_button_one_shot_and_model_stats():
+    run("precise")
+
+
 def test_stop_cancels_open_cards():
     run("stop")
 

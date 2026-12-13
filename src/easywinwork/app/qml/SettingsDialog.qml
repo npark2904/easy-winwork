@@ -48,6 +48,18 @@ Dialog {
                 onActivated: controller.setSetting("effort", currentText)
                 font.family: Theme.fontFamily
             }
+            Text { text: "정밀 모델"; color: Theme.text; font.family: Theme.fontFamily }
+            AppComboBox {
+                Layout.fillWidth: true; editable: true
+                model: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]
+                onEditTextChanged: controller.setSetting("model_precise", editText)
+                Component.onCompleted: editText = dlg.s.model_precise
+                font.family: Theme.fontFamily
+                ToolTip.visible: hovered; ToolTip.text: "입력창의 '정밀' 단추나 실패 신호 때 요청 하나 동안 쓰는 모델(기본 모델보다 사용량이 훨씬 많음). 생각 깊이는 기본과 같습니다."
+            }
+            Text { text: "어려우면 자동으로 정밀"; color: Theme.text; font.family: Theme.fontFamily }
+            AppSwitch { checked: dlg.s.auto_escalate; onToggled: controller.setSetting("auto_escalate", checked)
+                     text: checked ? "묻지 않고 전환" : "카드로 묻기"; font.family: Theme.fontFamily }
             Text { text: "대화 기록 저장"; color: Theme.text; font.family: Theme.fontFamily }
             AppSwitch { checked: dlg.s.history_enabled; onToggled: controller.setSetting("history_enabled", checked)
                      text: checked ? "저장(암호화)" : "저장 안 함"; font.family: Theme.fontFamily }

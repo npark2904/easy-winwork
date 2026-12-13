@@ -4,7 +4,7 @@
 > 배경 조사와 대상 프로그램 분석은 [HANDOFF.md](HANDOFF.md)에 있습니다.
 
 - 최종 갱신: 2026-12-13
-- 현재 단계: 1차 범위는 완료(자동 시험 통과). **지금 할 일은 P8(N0~N6, N0 설정 마법사·N1 내 브라우저에 연결·N2 엑셀 COM은 완료): 모델 계층화, 웹 편집기 글쓰기, 고정 평가 묶음, Antigravity CLI 방식** — 설계는 [specs/planned.md](specs/planned.md), 목록은 6장. 사내 PC 검사기 v4 결과가 오면 **실제 Fiti 화면 지도 → 읽기 전용 → 안전한 쓰기 → 실제 접수 1건(승인)**(P6)을 진행한다. 지금 만들어져 있는 것은 [SYSTEM.md](SYSTEM.md), 사람이 할 일은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
+- 현재 단계: 1차 범위는 완료(자동 시험 통과). **지금 할 일은 P8(N0~N6, N0 설정 마법사·N1 내 브라우저에 연결·N2 엑셀 COM·N3 모델 계층화는 완료): 웹 편집기 글쓰기, 고정 평가 묶음, Antigravity CLI 방식** — 설계는 [specs/planned.md](specs/planned.md), 목록은 6장. 사내 PC 검사기 v4 결과가 오면 **실제 Fiti 화면 지도 → 읽기 전용 → 안전한 쓰기 → 실제 접수 1건(승인)**(P6)을 진행한다. 지금 만들어져 있는 것은 [SYSTEM.md](SYSTEM.md), 사람이 할 일은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
 - AI 연결은 지금 **Claude CLI(구독 로그인)** 로 동작한다. 두 번째로 **Antigravity CLI(Google 구독 로그인)** 를 더할 계획이다(P8-N6, 실험 통과가 조건). 계획에서 뺀 것은 **API 방식**(Claude API·Gemini API)뿐이다(2026-12-13, 검증 불가, WORKLOG 7장).
 
 ---
@@ -145,7 +145,7 @@
 - [x] **N1 내 브라우저에 연결**: 실행 중인 Chrome/Edge에 로그인 그대로 붙기(고른 창의 탭만) + 설정 안내 화면(`BrowserGuide.qml`: 창 추가·웹 열기·설정에서 사용, 마법사 N0도 같은 부품). 실험 결과는 [WEB_BROWSER.md](WEB_BROWSER.md). 실제 사내 PC·실제 계정 확인은 [USER_CHECKLIST.md](USER_CHECKLIST.md) A8
 - [x] **N0 첫 실행 설정 마법사**: AI 연결 → 학습 사용 끄기 권장(제공사별 링크) → 브라우저 연결 → 마침. 단계는 목록으로 만들어 나중에 추가 가능, 건너뛴 단계는 설정에 남음([specs/chat-ui.md](specs/chat-ui.md) 7-5). 링크 실제 확인은 USER_CHECKLIST A7
 - [x] **N2 엑셀 COM 어댑터**: 워커 도구 `xl_state`·`xl_read`·`xl_write`·`xl_run`·`xl_save`. 쓰기 전 사본, 쓰기·`xl_run`·저장은 매번 승인([specs/tools.md](specs/tools.md) 엑셀 도구). 이 PC에 엑셀이 없어 가짜 COM 객체로만 시험함: 실제 엑셀 확인은 USER_CHECKLIST A9
-- [ ] **N3 모델 계층화**: 입력창 정밀 단추, 실패 신호(재검증 불일치 2회·같은 오류 3회·도구 40회) 승격 카드, 답변별 모델 표시, 모델별 통계
+- [x] **N3 모델 계층화**: 입력창 정밀 단추, 실패 신호(재검증 불일치 2회·같은 오류 3회·계획 없이 도구 40회) 승격 카드(설정 `auto_escalate`), 답변별 모델 표시, 모델별 통계([specs/agent.md](specs/agent.md) 5-1). 임계값은 N5 측정으로 다듬기
 - [ ] **N4 웹 서식 편집기 글쓰기**: `web_insert_rich`, iframe 지원, 넣은 뒤 구조 검증. Jira 먼저, 네이버 블로그 다음
 - [ ] **N5 고정 평가 묶음**: 과제 20~30개를 모델별·반복 실행해 표로. N3 기준을 다듬는 근거
 - [ ] **N6 Antigravity CLI 방식**: Google 구독 로그인으로 쓰는 두 번째 AI 연결. CLI를 자식 프로세스로 띄우고 우리 도구를 MCP로 제공. **먼저 실험**(기본 도구를 모두 끌 수 있는지 등 8가지), 통과할 때만 구현. CLI 설치는 사용자 승인 필요

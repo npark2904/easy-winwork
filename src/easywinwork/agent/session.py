@@ -433,6 +433,11 @@ class AgentSession:
         execu.store = self.attachments()
         execu.runner = self.code_runner
         execu.allow_code = self.settings.allow_attachment_code
+        from .escalate import Thresholds
+
+        execu.escalation.th = Thresholds(max(1, self.settings.escalate_verify_fail), max(1, self.settings.escalate_same_error),
+                                         max(1, self.settings.escalate_tool_calls))
+        execu.auto_escalate = self.settings.auto_escalate
         execu.backup_dir = str(execu.store.root / "excel-backups")  # 엑셀 쓰기·코드 실행 전 사본(대화 작업 폴더 안)
         for c in self.clients:  # 엑셀 코드 실행 설정은 연결된 워커에 바로 반영
             if any(t.client is c and t.excel for t in self.targets):
@@ -442,7 +447,7 @@ class AgentSession:
         execu._announced = 0  # 새 AI 연결은 앞선 첨부를 모르므로 목록을 다시 알린다
         execu.rules = self.rules
         execu.conversation = self.conversation_name
-        return ClaudeCliRunner(execu, self.settings.model, self.settings.effort, stream=stream)
+        return ClaudeCliRunner(execu, self.settings.model, self.settings.effort, stream=stream, precise_model=self.settings.model_precise)
 
     # ------------------------------------------------------------ 중지
     def stop_workers(self, reason: str = "사용자 중지") -> None:

@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from .escalate import EscalationMonitor, model_label
 from .refs import RefError, resolve_ref
 from .types import Event, PickRequest, ToolOutput, ToolSpec, UserIO
 
@@ -198,6 +199,11 @@ class ToolExecutor:
         self.allow_code = True  # 설정: 첨부 코드 실행 허용
         self.backup_dir: str | None = None  # 엑셀 쓰기·코드 실행 전에 통합 문서 사본을 두는 폴더(대화 작업 폴더 안). 없으면 임시 폴더
         self.plan_first = False  # 설정: 바꾸는 작업은 먼저 계획 승인(시스템 프롬프트에 반영)
+        # 모델 계층화(N3): 요청 하나 동안 어려움 신호를 세고, 기준을 넘으면 정밀 모델로 이어갈지 묻는다. 전환 자체는 Runner가 한다(escalate_cb).
+        self.escalation = EscalationMonitor()
+        self.escalate_cb = None  # Runner가 달아 주는 함수: 정밀 모델로 바꾼다(실패하면 예외). 없으면 신호를 세지 않는다
+        self.precise_model = ""  # 카드에 보일 정밀 모델 이름
+        self.auto_escalate = False  # 설정: 묻지 않고 전환
         self._src: dict[str, dict[str, tuple[Any, str]]] = {}  # 대상별 {칸: (첨부 원문 값, 출처)}: ref로 넣은 값, 승인 카드 원문 대조용
         self._announced = 0  # 이미 AI에게 목록으로 알린 첨부 개수(새 AI 연결이면 0으로 되돌려 다시 알린다)
         self.conversation = ""  # 규칙 출처에 남길 대화 이름
@@ -316,7 +322,41 @@ class ToolExecutor:
             self.io.event(Event("tool_end", {"name": name, "ok": not out.is_error,
                                              "elapsed": round(time.time() - t0, 2),
                                              "summary": out.text[:200]}))
+            self._maybe_escalate(name, out)
             return out
+
+    # ------------------------------------------------------------ 모델 계층화(N3)
+    def begin_request(self, precise: bool = False) -> None:
+        """사용자 요청 하나가 시작될 때 Runner가 부른다. 어려움 신호 세기를 0으로 되돌린다(정밀 모델로 시작했으면 신호를 세지 않는다)."""
+        self.escalation.begin(precise)
+
+    def _maybe_escalate(self, name: str, out: ToolOutput) -> None:
+        if self.escalate_cb is None:
+            return
+        try:
+            res = json.loads(out.text) if out.text.startswith("{") else {}
+        except ValueError:
+            res = {}
+        reason = self.escalation.observe(name, res if isinstance(res, dict) else {})
+        if reason is None:
+            return
+        self.escalation.decided()  # 이번 요청에서는 한 번만 묻는다
+        label = model_label(self.precise_model)
+        if self.auto_escalate:
+            go = True
+        else:
+            opts = ["%s로 계속" % label, "그대로 계속"]
+            ans = self.io.ask("이 작업이 어려워 보입니다: %s. 더 정확한 정밀 모델(%s)로 이어갈까요? "
+                              "정밀 모델은 기본 모델보다 사용량을 훨씬 많이 씁니다(단가 약 20배). 이번 요청이 끝나면 기본 모델로 돌아옵니다." % (reason, label), opts)
+            go = ans == opts[0]
+        if not go:
+            return
+        try:
+            self.escalate_cb()
+        except Exception as e:  # noqa: BLE001 - 전환에 실패해도 요청은 기본 모델로 계속한다
+            self.io.event(Event("notice", {"level": "warn", "text": "정밀 모델로 바꾸지 못해 기본 모델로 계속합니다: %s" % e}))
+            return
+        self.io.event(Event("notice", {"level": "info", "text": "%s이(가) 어려워 보여 정밀 모델(%s)로 이어갑니다. 이번 요청이 끝나면 기본 모델로 돌아갑니다." % (reason, label)}))
 
     def _run(self, name: str, args: dict) -> ToolOutput:
         if name == "ask_user":

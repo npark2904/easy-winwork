@@ -43,4 +43,4 @@ def test_only_numbers_are_stored(tmp_path):
     s = UsageStore(tmp_path / "u.db")
     s.record("claude-haiku-5-5", Usage(1, 2, 3, 4, 0.01))
     cols = [r[1] for r in sqlite3.connect(str(tmp_path / "u.db")).execute("PRAGMA table_info(turn)")]
-    assert cols == ["ts", "model", "inp", "cread", "cwrite", "outp", "cost", "est"]  # 글을 담는 칸이 없다
+    assert cols == ["ts", "model", "inp", "cread", "cwrite", "outp", "cost", "est", "part"]  # 글을 담는 칸이 없다

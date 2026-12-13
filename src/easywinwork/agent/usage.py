@@ -38,21 +38,38 @@ class UsageStore:
         self._db.execute("CREATE TABLE IF NOT EXISTS turn(ts REAL, model TEXT, inp INTEGER, cread INTEGER, cwrite INTEGER,"
                          " outp INTEGER, cost REAL, est INTEGER)")
         self._db.execute("CREATE INDEX IF NOT EXISTS turn_ts ON turn(ts)")
+        if "part" not in {r[1] for r in self._db.execute("PRAGMA table_info(turn)")}:  # 옛 파일 이전: 한 요청이 모델 둘을 썼을 때 둘째 줄 표시
+            self._db.execute("ALTER TABLE turn ADD COLUMN part INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
 
     def close(self) -> None:
         with self._lock:
             self._db.close()
 
-    def record(self, model: str, u: Usage, ts: float | None = None) -> None:
+    def record(self, model: str, u: Usage, ts: float | None = None, part: int = 0) -> None:
+        """part=1이면 같은 요청의 두 번째 이후 모델 줄(요청 수에서 빠진다)."""
         cost, est = u.cost_usd, 0
         if cost is None:
             cost, est = estimate_cost(model, u), 1
         with self._lock:
-            self._db.execute("INSERT INTO turn VALUES(?,?,?,?,?,?,?,?)",
+            self._db.execute("INSERT INTO turn(ts,model,inp,cread,cwrite,outp,cost,est,part) VALUES(?,?,?,?,?,?,?,?,?)",
                              (ts if ts is not None else time.time(), model, u.input_tokens, u.cache_read_tokens,
-                              u.cache_write_tokens, u.output_tokens, cost, est))
+                              u.cache_write_tokens, u.output_tokens, cost, est, part))
             self._db.commit()
+
+    def record_request(self, by_model: dict[str, Usage], ts: float | None = None) -> None:
+        """요청 하나가 쓴 모델별 사용량을 남긴다(정밀 모델로 이어갔으면 두 줄, 요청 수는 1)."""
+        ts = ts if ts is not None else time.time()
+        for i, (model, u) in enumerate(by_model.items()):
+            self.record(model, u, ts, part=1 if i else 0)
+
+    def by_model(self, since: float | None = None) -> list[dict]:
+        """모델별 합계(요청 수는 그 모델을 쓴 요청 수). 이번 달 등 기간은 since로."""
+        q = "SELECT model, COUNT(*), COALESCE(SUM(cost),0), COALESCE(SUM(inp+cread+cwrite),0), COALESCE(SUM(outp),0) FROM turn" \
+            + (" WHERE ts >= ?" if since is not None else "") + " GROUP BY model ORDER BY SUM(cost) DESC"
+        with self._lock:
+            rows = self._db.execute(q, (since,) if since is not None else ()).fetchall()
+        return [{"model": m, "requests": n, "cost": float(c), "input": i, "output": o} for m, n, c, i, o in rows]
 
     def clear(self) -> None:
         with self._lock:
@@ -61,7 +78,7 @@ class UsageStore:
             self._db.execute("VACUUM")
 
     def _agg(self, since: float | None) -> dict:
-        q = "SELECT COUNT(*), COALESCE(SUM(inp+cread+cwrite),0), COALESCE(SUM(outp),0), COALESCE(SUM(cost),0), COALESCE(SUM(est),0)," \
+        q = "SELECT COALESCE(SUM(part=0),0), COALESCE(SUM(inp+cread+cwrite),0), COALESCE(SUM(outp),0), COALESCE(SUM(cost),0), COALESCE(SUM(est),0)," \
             " COALESCE(SUM(cost IS NULL),0) FROM turn" + (" WHERE ts >= ?" if since is not None else "")
         with self._lock:
             n, inp, outp, cost, est, unknown = self._db.execute(q, (since,) if since is not None else ()).fetchone()

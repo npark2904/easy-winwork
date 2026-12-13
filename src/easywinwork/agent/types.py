@@ -107,8 +107,8 @@ class Runner(Protocol):
 
     async def start(self) -> None: ...
 
-    async def send(self, text: str) -> Usage:
-        """사용자 요청 하나를 처리한다(도구 호출 여러 번 포함). 진행 상황은 UserIO.event로 알린다."""
+    async def send(self, text: str, images=None, precise: bool = False) -> Usage:
+        """사용자 요청 하나를 처리한다(도구 호출 여러 번 포함). 진행 상황은 UserIO.event로 알린다. precise면 이 요청만 정밀 모델로."""
         ...
 
     async def interrupt(self) -> None: ...
