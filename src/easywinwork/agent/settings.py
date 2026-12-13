@@ -10,7 +10,6 @@ DEFAULT_PATH = Path(__file__).resolve().parents[3] / "data" / "settings.json"
 
 @dataclass
 class Settings:
-    provider: str = "claude_cli"  # AI 방식: claude_cli(구독 로그인) | claude_api | gemini_api (agent/providers.py)
     model: str = "claude-haiku-5-5"
     effort: str = "high"
     history_enabled: bool = True  # 대화 기록을 디스크에 저장

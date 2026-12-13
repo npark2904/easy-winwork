@@ -5,7 +5,7 @@
 
 - 최종 갱신: 2026-12-13
 - 현재 단계: **개발 가능한 범위는 완료**(자동 시험 통과). 지금 만들어져 있는 것은 [SYSTEM.md](SYSTEM.md), 남은 일은 6장과 [USER_CHECKLIST.md](USER_CHECKLIST.md). 다음 큰 일은 사내 PC 검사기 v4 결과를 받아 **실제 Fiti 화면 지도 → 읽기 전용 → 안전한 쓰기 → 실제 접수 1건(승인)** 순서로 적용하는 것(P6).
-- AI 연결은 **Claude CLI(구독 로그인)가 기본**이고, 설정에서 **Claude API 키 / Gemini API 키 방식**으로 바꿀 수 있다(2026-12-13 구현, Gemini 실제 호출은 키가 있는 사용자 확인 대기).
+- AI 연결은 **Claude CLI(구독 로그인) 하나**다. Claude API·Gemini API 방식은 2026-12-13에 계획에서 제외했다(검증 불가, WORKLOG 7장).
 
 ---
 
@@ -70,10 +70,9 @@
 - **안정성**: 대상 앱이 멈춰서 메시지 응답이 없어도 GUI는 멈추지 않습니다. 워커는 강제 종료 후 재시작할 수 있습니다.
 
 ### 에이전트 루프 방식
-- **AI 방식 3가지**(설정의 `provider`, 구조 [specs/agent.md](specs/agent.md)): `claude_cli`(기본, Claude CLI/Agent SDK, 구독 로그인 — 사용자 결정 2026-12-11, 개인용이라 구독 정책은 문제 삼지 않음), `claude_api`, `gemini_api`(API 키, 우리 `AgentLoop`). CLI 기본 도구·사용자 설정은 끄고 우리 도구만 허용합니다(설정표 specs/agent.md 5장).
-- 층 구분: `Runner`(대화 진행: `ClaudeCliRunner` 또는 `AgentLoop`) → `ModelBackend`(모델 호출 1회: Claude API / Gemini) → `ToolExecutor`(도구 실행층, 공통). **승인 토큰·검증·비상정지·로그는 루프가 아니라 실행층과 워커에 있어** 방식을 바꿔도 같습니다. AI 회사 SDK·주소는 `agent/backends/` 안에서만 씁니다. 도구 정의는 한 곳, 변환은 백엔드가 합니다.
-- **모델 기본값은 `claude-haiku-5-5`, effort `high`**(사용자 결정, 2026-12-11. 이미지 분석이 많고 토큰을 아껴야 함). Haiku 5.5의 effort 기본값은 `medium`이므로 명시합니다. 설정에서 바꿀 수 있습니다.
-- API 방식 규칙: `AgentLoop`가 요청 입력을 추정 9만 토큰 이하로 줄이고(오래된 도구 결과·그림·앞 요청), Claude API는 자동 캐시·생각 블록 돌려보내기·`refusal` 처리, Gemini는 스키마 변환·서명 돌려보내기·차단 사유 표시. 새 패키지 설치 없이 표준 라이브러리 HTTP를 씁니다(공식 SDK를 쓰려면 의존성 승인 필요). 서버 호스팅형(Managed Agents)은 사용자 PC의 창을 조작해야 해서 맞지 않습니다.
+- **Claude CLI(Claude Agent SDK) 방식**(사용자 결정, 2026-12-11. API 키를 받을 수 없어 시작했고 개인용이라 구독 사용 정책은 문제 삼지 않음). 대화 루프는 CLI가 돌리고 우리 도구는 같은 프로세스 MCP로 줍니다. 인증은 Claude Code 로그인(구독). CLI 기본 도구·사용자 설정은 모두 끄고 우리 도구만 허용합니다(설정표: [specs/agent.md](specs/agent.md) 5장). Claude API·Gemini API는 하지 않습니다.
+- **모델 기본값은 `claude-haiku-5-5`, effort `high`**(사용자 결정, 2026-12-11. 이미지 분석이 많고 토큰을 아껴야 함). Haiku 5.5의 effort 기본값은 `medium`이므로 명시합니다. 설정에서 모델과 effort를 바꿀 수 있습니다.
+- 층 구분: `Runner`(대화 진행: `ClaudeCliRunner`) → `ToolExecutor`(도구 실행층). **승인 토큰·검증·비상정지·로그는 루프가 아니라 실행층과 워커에 있습니다.** AI 회사 SDK는 `agent/backends/` 안에서만 import합니다.
 
 ### 토큰 절약 설계 (Haiku 5.5 기준)
 | 규칙 | 이유 / 방법 |
@@ -90,12 +89,6 @@
 >
 > Haiku 5.5는 새 토크나이저를 써서 같은 글이 이전 모델보다 약 30% 더 많은 토큰으로 계산됩니다. 비용을 추정할 때 반영합니다.
 
-### API 키 보관 설계
-- Claude 키는 Claude Console(platform.claude.com), Gemini 키는 Google AI Studio에서 발급합니다. claude.ai 구독과 Claude API는 별도 계정·별도 청구입니다.
-- 키 조회 순서: ① **Windows 자격 증명 관리자(keyring)** ② 환경변수(`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`). 코드는 `common/secrets.py`.
-- 키 넣는 법: 설정 → AI 방식 → 키 저장 칸, 또는 `dev\API키_저장.bat [anthropic|gemini]`. 화면에는 '저장됨/없음'만 보입니다.
-- 키는 설정 파일·로그·저장소·대화에 남기지 않습니다. 개발 PC용과 사내 PC용 키를 분리하고, 콘솔에서 지출 한도를 걸어 둡니다.
-
 ---
 
 ## 4. 기술 선택 (결정 기록)
@@ -108,15 +101,13 @@
 | Win32 조작 | **pywinauto** (win32 백엔드) + ctypes/pywin32 | BSD-3 / PSF | VB6 `ThunderRT6*`는 표준 컨트롤을 감싼 것이라 메시지 방식이 가장 정확함 |
 | UIA | **comtypes** (UIAutomationCore), pywinauto uia 백엔드 | MIT | 검사기 코드 재사용 |
 | Claude (지금) | **claude-agent-sdk** (Claude CLI 포함), 기본 모델 **`claude-haiku-5-5` / effort `high`** | Anthropic 상용 약관 | API 키 없이 구독 로그인으로 동작(2026-12-11 결정 변경). 패키지에 CLI(`claude.exe`)가 들어 있어 따로 설치 불필요. 단 약 295MB |
-| Claude API / Gemini API | 표준 라이브러리 HTTP(`backends/claude_api.py`, `gemini.py`) + 직접 만든 `AgentLoop` | - | 2026-12-13 구현. 새 패키지 설치 없이(공식 SDK는 의존성 승인 필요). 모델은 설정에서 교체 |
-| AI 연결 구조 | **직접 만든 얇은 어댑터**(`agent/backends/`): Claude CLI(Agent SDK) / Claude API / Gemini API, `agent/providers.py`가 선택 | - | 교체 가능성 대비(2026-12-11, 구현 2026-12-13). LiteLLM 같은 범용 변환 라이브러리는 쓰지 않음: 백엔드가 2~3개뿐이고, 캐싱·effort 같은 회사별 기능을 살리기 어려움 |
+| AI 연결 구조 | **얇은 어댑터**(`agent/backends/claude_cli.py`) + 공통 형식(`agent/types.py`) | - | 안전장치를 루프 밖(실행층·워커)에 둬서 방식이 바뀌어도 유지. LiteLLM 같은 범용 변환 라이브러리는 쓰지 않음 |
 | 스키마/설정 | pydantic, PyYAML | MIT | 도구 입력 검증, 화면 지도/설정 파일 |
 | 워커 IPC | 표준 라이브러리 `multiprocessing.connection`(Named Pipe, authkey 상호 인증) 위에 JSON-RPC(JSON 바이트, pickle 안 씀) | PSF | 추가 의존 없음. authkey는 임시 파일로 넘기고 워커가 읽은 뒤 삭제 (2026-12-11 P2) |
 | 검사기 GUI | 임베디드 Python 3.12.8 + **PySide6 축소본**(QtCore/Gui/Widgets, 약 44MB, 배포 zip 약 29MB) | LGPL-3 | 본 앱과 같은 GUI 기술이라 창 고르기 부품(`src/easywinwork/winpick`)을 그대로 재사용. tkinter는 임베디드 Python에 없고, ctypes 순수 Win32 GUI는 재사용이 안 됨 (2026-12-11) |
 | 워커 비트수 | **기본 64bit 워커**, 필요하면 32bit 워커(`.venv32`) | - | P2에서 확인: 64bit 워커가 32bit 대상의 모든 칸 종류(검색 팝업·그리드 복사 포함)를 조작함. 32bit 워커도 같은 테스트 통과 |
 | 첨부 파싱 | openpyxl(xlsx), pypdf(pdf), Pillow(이미지) | MIT/BSD/HPND | **(2026-12-13 변경)** 내용을 요청에 넣지 않고 목록만 알림. AI가 제한 실행기 `run_python`으로 직접 읽음(실험 12/12 정답). 상세 `specs/attachments.md` |
 | 마크다운 | markdown-it-py | MIT | 채팅 응답 렌더링 |
-| 비밀 저장 | keyring (Windows 자격 증명 관리자) | MIT | API 키를 평문 파일에 두지 않음 |
 | 저장소 | SQLite(표준 라이브러리) | - | 대화, 실행 로그, 규칙 사전 |
 | 테스트 | pytest | MIT | MockApp 대상 통합 테스트 |
 | 배포 | 임베디드 Python zip (검사기와 같은 방식) | - | 설치 불필요. 사내에서 검증된 방식 |
@@ -139,7 +130,7 @@
 | P1 | 모의 프로그램 MockApp(Fiti 접근 난이도 재현) + 입력 방식 매트릭스 | 완료. 실제 Fiti와 다른 점은 검사기 결과로 보정 |
 | P2 | 워커(도구 계층): 화면 지도·안전장치·일반 모드·웹·사용자 방해 방지 | 완료. 관리자 권한(UAC) 조합은 사람 확인 대기 |
 | P2.5 | 사내 PC 검사기 v4 | 준비 완료, **사내 실행 대기**(C1) |
-| P3 | 에이전트 코어: 도구 실행층, Claude CLI·Claude API·Gemini 방식, 시나리오 10개 시험 | 완료(Gemini 실제 호출은 키 확인 대기) |
+| P3 | 에이전트 코어: 도구 실행층, Claude CLI 방식, 시나리오 10개 시험 | 완료 |
 | P4 | GUI(PySide6/QML): 채팅·카드·창 선택·기록·설정·통계 | 완료. 실제 화면 확인 대기 |
 | P5 | 화면 학습: 화면 지도 편집기, 규칙 사전, 칸 이름 학습 | 완료 |
 | 부가 | 첨부(제한 실행기 `run_python`), 일괄 승인, 웹 열기(CDP), 여러 창 동시 사용, 편의 기능, 긴 대화 안내 | 완료 |
@@ -151,7 +142,6 @@
 - [ ] 읽기 전용 → 안전한 화면에서 쓰기 → 실제 접수 1건(사용자 승인) 순서로 단계 적용
 - [ ] 입력 방식 매트릭스에 "실제 Fiti" 열 추가(`scripts/import_writetest.py --write`, 절차 TESTING.md 3장)
 - [ ] 32bit 워커 패키지(실제 Fiti에서 64bit 워커로 막힌 동작이 있을 때만)
-- [ ] Gemini·Claude API 방식 실제 호출 확인(키 필요), 필요하면 Gemini 모델 이름·스키마 보정
 - [ ] (선택) Office COM 어댑터(A4): 화면 조작으로 엑셀이 부족할 때만
 - [ ] (선택·사용자 검토 후) AI 자동 제안: 캡처 이미지에서 라벨을 읽고 가장 가까운 입력칸에 연결한 초안
 - [ ] (보류) 스캔 PDF 전체 렌더러 pypdfium2(설치 승인 필요), 서명·Nuitka(승인 필요)
@@ -172,13 +162,13 @@
 | R2 | VB6 내부 이벤트 미발생 → 값 누락 등록 | MockApp에서 재현하고 대응 확인(입력 방식 매트릭스, DB 100% 일치). 실제 Fiti는 검사기 v4 실행 대기(연쇄 콤보 이벤트 여부로 간접 확인 가능) | 칸 종류별 기본 방식 + 입력 후 재조회 검증 + 검색 칸은 숨은 코드까지 확인. P2.5 실측 |
 | R3 | Spread 그리드 읽기 불가 | MockApp에서는 해결(입력 상태 공유 + Ctrl 상태 설정 후 C 키 메시지로 전경 없이 복사). 실제 Spread는 검사기 v4 실행 대기(post/attach/SendInput 세 방식 시험) | Ctrl+C(메시지 → SendInput) → 엑셀 내보내기 → 영역 캡처+비전. P2.5 실측 |
 | R4 | MockApp이 실제와 달라 "개발 PC에서만 성공" | 상시(읽기 특성은 검사기 통계로 일치 확인, 쓰기 특성은 v4 결과 대기) | 검사기 비교, v4 결과를 `import_writetest.py`로 매트릭스에 넣고 MockApp 보정 |
-| R5 | 외부 AI API 사용 승인/고객정보 전송 | 미확인. 설정에서 Claude CLI(구독) / Claude API / Gemini API 선택 가능(2026-12-13) | 사내 승인. 승인 결과에 따라 방식 선택(`doc/specs/agent.md`). 회사가 바뀌면 그 회사로의 데이터 전송 승인도 따로 받음. Gemini 무료 등급은 입력이 제품 개선에 쓰일 수 있음 |
+| R5 | 외부 AI(Anthropic) 사용 승인/고객정보 전송 | 미확인. 지금은 Claude CLI(구독) 방식 하나 | 사내 승인. 승인이 안 나면 방식을 바꿔야 하며 그때는 Runner·ToolExecutor 경계를 쓴다(`doc/specs/agent.md` 6장) |
 | R6 | 관리자 권한 워커 실행(UAC) 정책 | 코드 구현(ShellExecuteEx runas, 권한 부족 오류 구분). 이 PC·사내 PC 모두 미확인 | 이 PC에서 사용자 확인(TESTING.md 2장) → 사내 PC에서 runas 가능 여부 확인 |
 | R7 | WebView/외부 런타임 의존 | 회피 | PySide6 자체 포함 |
 | R8 | 작업 중 사용자 화면 방해(맨 앞 창 빼앗기, 최소화 창 조작 불가, 실제 키 입력이 다른 창으로 감) | MockApp에서 해결(2026-12-11, 가려짐·비활성·최소화 전부). 실제 Fiti 미검증 | 메시지 방식만 기본 사용, 최소화 창은 투명하게 잠깐 펼침, 대상이 앞으로 나오면 되돌림, SendInput은 허용제 + 사용자 입력 중이면 대기 + 맨 앞 창이 바뀌면 중단. 사내 PC에서 같은 시험 필요 |
 | R11 | **AI가 만든 코드 실행(첨부 읽기 `run_python`)**: 코드가 승인 토큰·키를 우회하거나 다른 파일을 읽어 AI 대화로 내보낼 수 있음 | 1단계 구현(2026-12-13). Job Object로 자식 프로세스·다른 창 메시지·클립보드·메모리·시간 제한을 자동 시험으로 확인. 위험 모듈 차단은 속도 방해일 뿐 경계가 아님. **남은 위험: 코드가 이 PC의 다른 파일을 읽어 출력할 수 있음 — 사용자가 받아들이기로 결정(2026-12-13, 단독 사용 PC)** | 추가 강화(전용 Python·읽기 범위 제한)는 하지 않음. 백신 충돌은 실사용에서 확인. 업무 창 조작은 워커 도구·승인 토큰으로만 가능. 설정에서 끌 수 있음 |
 | R10 | 프로그램 안의 여러 창: 엉뚱한 화면에 입력(사용자가 화면을 바꾸거나 같은 화면 2개), 지도에 없는 팝업의 위험 버튼을 승인 없이 누름, 이름표가 그림인 VB6 팝업의 칸 이름을 모름 | MockApp에서 대응(2026-12-11). 실제 Fiti 팝업 종류는 모름 | 작업 화면 고정 + `screen_changed`, 대화상자 위험 단어 버튼 승인, 칸은 번호 + 팝업 캡처로 확인. 자주 쓰는 팝업은 화면 지도에 추가. 사내 PC에서 실제로 뜨는 팝업 확인 필요(열린 질문 6) |
-| R13 | Claude CLI 방식의 한계: 구독 사용량 한도(Pro는 더 낮음), 토큰 조절을 CLI가 정함, 패키지 약 295MB(사내 배포 zip 커짐), CLI 업데이트로 동작이 바뀔 수 있음 | 개발 중 확인(2026-12-11). 대화 기록 디스크 저장은 끔 | 사용량 한도 경고 표시, Haiku 기본, `claude-agent-sdk` 버전 고정. 문제가 되면 설정에서 API 방식으로 전환(구현됨) |
+| R13 | Claude CLI 방식의 한계: 구독 사용량 한도(Pro는 더 낮음), 토큰 조절을 CLI가 정함, 패키지 약 295MB(사내 배포 zip 커짐), CLI 업데이트로 동작이 바뀔 수 있음 | 개발 중 확인(2026-12-11). 대화 기록 디스크 저장은 끔 | 사용량 한도 경고 표시, Haiku 기본, `claude-agent-sdk` 버전 고정. 문제가 되면 Runner를 다른 방식으로 교체(경계 유지) |
 | R12 | GUI(P4) 실사용 환경 차이: 화면 배율 125%/150%, 여러 모니터, 한글 입력기(IME), 관리자 권한 워커를 GUI로 연결, '실제 화면 클릭' 덮개가 보안 프로그램에 막힘 | 이 PC(배율 100%, 모니터 1대)에서만 확인(2026-12-12). 나머지는 미검증 | 덮개는 좌표를 물리 픽셀로 맞추도록 구현(배율 다른 PC에서 사용자 확인 필요). 덮개가 안 되면 '후보 목록'·'캡처 속 클릭'으로 지정 가능(덮개는 선택 기능) |
 | R9 | 표 읽기가 클립보드를 잠깐 씀(사용자 클립보드 덮어쓰기·충돌, 클립보드 기록·보안 프로그램 기록) | 미해결(나중 개선으로 결정, 2026-12-11) | 모든 형식 저장·복원 + 충돌 감지 재시도로 줄이기. 완전히 없애려면 Fiti 표가 UIA/MSAA로 셀 값을 주는지(검사기 v4 결과) 또는 엑셀 내보내기 사용 |
 
@@ -187,7 +177,7 @@
 ## 8. 열린 질문 (사용자 확인 필요)
 
 1. ~~EasyWinProbe 원본 확보~~ → 해결(2026-12-11, `doc/EasyWinProbe/`)
-2. 사내 PC에서 **외부 AI(Anthropic, Gemini 사용 시 Google) 사용·화면 데이터 전송 승인** 여부 (HANDOFF 10장 1번)
+2. 사내 PC에서 **외부 AI(Anthropic) 사용·화면 데이터 전송 승인** 여부 (HANDOFF 10장 1번)
 3. 대표 업무 시나리오 2~3개와 실제 접수 시 필수 입력 항목 목록 (MockApp 등록 검증 규칙에 반영)
 4. Fiti의 상단 툴바/메뉴 **단축키** 존재 여부 (예: 등록=F?, 조회=F?)
 5. 검색(돋보기) 팝업 화면 캡처 1~2장 (MockApp 재현용)

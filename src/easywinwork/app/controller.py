@@ -22,14 +22,12 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
 from ..agent import attach_store as S
 from ..agent import attachments as A
 from ..agent import events as E
-from ..agent import providers
 from ..agent.gui_io import GuiIO
 from ..agent.history import HistoryRecorder, HistoryStore
 from ..agent.session import AgentSession, find_app_for_window, known_apps
 from ..agent.settings import Settings
 from ..agent.usage import DEFAULT_PATH as USAGE_PATH, UsageStore
 from ..agent.types import Event
-from ..common import secrets
 from ..knowledge.rules import RuleStore
 from .learn import LearnController
 from .models import BlockModel, CHAT_ROLES, DictModel, ImageStore
@@ -130,7 +128,6 @@ class ChatController(QObject):
     panelChanged = Signal()
     readOnlyChanged = Signal()
     settingsChanged = Signal()
-    providerChanged = Signal()  # AI 방식을 바꿨다(설정 창의 모델 칸을 새 값으로 맞춘다)
     titleChanged = Signal()
     scrollToEnd = Signal()
     toast = Signal(str)
@@ -308,15 +305,10 @@ class ChatController(QObject):
     @Slot()
     def refreshAuth(self) -> None:
         """로그인 상태를 백그라운드에서 확인한다."""
-        pid = self.settings.provider
-
         def work():
-            from ..agent import providers
+            from ..agent.backends.claude_cli import auth_status
 
-            try:
-                self._authDone.emit(providers.auth_status(pid))
-            except Exception as e:  # noqa: BLE001
-                self._authDone.emit({"logged_in": False, "method": "", "plan": "", "error": type(e).__name__})
+            self._authDone.emit(auth_status())
 
         threading.Thread(target=work, daemon=True, name="eww-auth").start()
 
@@ -324,16 +316,10 @@ class ChatController(QObject):
     def _on_auth_done(self, st) -> None:
         self._auth_ok = bool(st.get("logged_in"))
         plan = ("(%s)" % st["plan"]) if st.get("plan") else ""
-        api = providers.get(self.settings.provider).kind == "api"
         if self._startup_auth and not self._auth_ok:
-            self._add(kind="notice", level="warn", text=(
-                "AI의 API 키가 없습니다. 왼쪽 아래 **설정 → AI 연결**에서 키를 저장하세요." if api else
-                "AI에 로그인되어 있지 않습니다. 왼쪽 아래 **설정 → AI 연결 → 로그인**을 눌러 Claude 계정으로 로그인하세요(브라우저가 열립니다)."))
+            self._add(kind="notice", level="warn", text="AI에 로그인되어 있지 않습니다. 왼쪽 아래 **설정 → AI 연결 → 로그인**을 눌러 Claude 계정으로 로그인하세요(브라우저가 열립니다).")
         self._startup_auth = False
-        if api:
-            self._auth_text = "API 키 저장됨" if self._auth_ok else "API 키가 없습니다"
-        else:
-            self._auth_text = ("로그인됨 %s" % plan).strip() if self._auth_ok else "로그인이 필요합니다" + (": " + st["error"] if st.get("error") else "")
+        self._auth_text = ("로그인됨 %s" % plan).strip() if self._auth_ok else "로그인이 필요합니다" + (": " + st["error"] if st.get("error") else "")
         self.authChanged.emit()
 
     @Slot()
@@ -354,50 +340,6 @@ class ChatController(QObject):
                 self.toast.emit("로그인을 시작하지 못했습니다: %s" % e)
 
         threading.Thread(target=work, daemon=True, name="eww-login").start()
-
-    # ---- AI 회사 선택·API 키(설정 창). 키 값은 화면·로그·설정 파일에 남기지 않는다
-    @Property("QVariantList", constant=True)
-    def providerList(self):
-        return [{"id": p.id, "label": p.label, "kind": p.kind, "models": list(p.models), "note": p.note,
-                 "uses_effort": p.uses_effort, "key_help": p.key_help} for p in providers.PROVIDERS.values()]
-
-    @Slot(str)
-    def setProvider(self, pid: str) -> None:
-        """AI 방식을 바꾼다. 지금 모델 이름이 새 방식의 목록에 없고 다른 회사 것이면 새 방식의 기본 모델로 바꾼다."""
-        if pid not in providers.PROVIDERS:
-            return
-        pv = providers.get(pid)
-        if self.settings.model not in pv.models and not any(self.settings.model.split("-")[0] == m.split("-")[0] for m in pv.models):
-            self.settings.model = pv.models[0]
-        self.settings.provider = pid
-        self.settingsChanged.emit()
-        self.providerChanged.emit()
-        self._auth_ok, self._auth_text = False, "확인 중…"
-        self.authChanged.emit()
-        self.refreshAuth()
-
-    @Slot(str)
-    def saveApiKey(self, key: str) -> None:
-        pv = providers.get(self.settings.provider)
-        key = (key or "").strip()
-        if pv.kind != "api" or not key:
-            self.toast.emit("저장할 키를 입력하세요.")
-            return
-        try:
-            secrets.set_key(pv.key_company, key)
-        except Exception as e:  # noqa: BLE001
-            self.toast.emit("키를 저장하지 못했습니다: %s" % type(e).__name__)
-            return
-        self.toast.emit("API 키를 저장했습니다.")
-        self.refreshAuth()
-
-    @Slot()
-    def deleteApiKey(self) -> None:
-        pv = providers.get(self.settings.provider)
-        if pv.kind == "api":
-            secrets.delete_key(pv.key_company)
-            self.toast.emit("저장된 API 키를 지웠습니다.")
-            self.refreshAuth()
 
     # ---- 사용 통계(설정 창). 금액은 API 요금표로 환산한 추정값이다
     @staticmethod
@@ -441,7 +383,7 @@ class ChatController(QObject):
     @Property("QVariantMap", notify=settingsChanged)
     def settingsMap(self):
         s = self.settings
-        return {"provider": s.provider, "model": s.model, "effort": s.effort, "history_enabled": s.history_enabled,
+        return {"model": s.model, "effort": s.effort, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
                 "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "theme": s.theme, "font_scale": s.font_scale,

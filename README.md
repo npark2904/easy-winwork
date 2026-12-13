@@ -5,7 +5,7 @@
 ## 실행
 - 개발 PC: `dev\EasyWinWork_실행.bat` (또는 `uv run python -m easywinwork gui`). 모의 프로그램은 `dev\MockApp_실행.bat`.
 - 배포판: `release\EasyWinWork\EasyWinWork.exe` (만들기: `dev\릴리스_만들기.bat`, [doc/DEPLOY.md](doc/DEPLOY.md)).
-- AI 연결: 설정 → AI 방식에서 Claude 구독 로그인 / Claude API 키 / Gemini API 키 중 선택.
+- AI 연결: 설정 → AI 연결 → 로그인(Claude 구독 계정, 브라우저가 열립니다).
 - 시험: `uv run pytest -m "not mockapp"` (MockApp 포함 전체는 `uv run pytest`, 시험 중 PC를 만지지 마세요).
 
 ## 문서

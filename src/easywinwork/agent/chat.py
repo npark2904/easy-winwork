@@ -119,7 +119,6 @@ def main(argv=None) -> int:
     p.add_argument("--target", action="append", default=None,
                    help="이름:화면지도:창제목일부 (여러 번 쓰면 여러 프로그램). 기본 mockapp")
     p.add_argument("--mode", choices=["normal", "admin", "x86"], default="normal")
-    p.add_argument("--provider", default="claude_cli", help="claude_cli(구독) | claude_api | gemini_api")
     p.add_argument("--model", default=None)
     p.add_argument("--effort", default=None)
     a = p.parse_args(argv)
@@ -143,13 +142,11 @@ def main(argv=None) -> int:
                 print("⚠ " + r["warning"])
             targets.append(Target(name, c, "창 '%s' (화면 지도: %s)" % (r["title"], app)))
 
-        from . import providers
+        from .backends.claude_cli import DEFAULT_EFFORT, DEFAULT_MODEL, ClaudeCliRunner
 
         execu = ToolExecutor(targets, io)
-        model = a.model or providers.default_model(a.provider)
-        effort = a.effort or "high"
-        runner = providers.make_runner(a.provider, execu, model, effort)
-        print("AI: %s, 모델 %s%s" % (providers.get(a.provider).label, model, ", effort " + effort if providers.get(a.provider).uses_effort else ""))
+        runner = ClaudeCliRunner(execu, a.model or DEFAULT_MODEL, a.effort or DEFAULT_EFFORT)
+        print("AI: Claude CLI 방식(구독 로그인), 모델 %s, effort %s" % (runner.options.model, runner.options.effort))
 
         async def go():
             try:

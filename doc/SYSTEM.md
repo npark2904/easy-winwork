@@ -5,7 +5,7 @@
 ## 1. 무엇을 하는 프로그램인가
 창을 고르고 채팅으로 요청하면 AI가 그 창(구형 VB6/MFC 업무 프로그램, 일반 Windows 프로그램, 웹)을 **읽고 입력·클릭**합니다. 1호 대상은 Fiti 시험관리시스템이고, 이 PC에서는 같은 접근 난이도를 재현한 모의 프로그램(`mockapp/`)으로 시험합니다. 등록·저장·삭제 같은 위험 동작은 항상 사용자 승인 뒤에만 실행합니다.
 
-실행: 개발 PC `dev\EasyWinWork_실행.bat`(또는 `python -m easywinwork gui`), 배포판 `EasyWinWork.exe`. 다른 진입점: `chat`(AI 채팅 콘솔), `console`(AI 없이 도구 호출), `demo`, `worker`, `set-key [anthropic|gemini]`.
+실행: 개발 PC `dev\EasyWinWork_실행.bat`(또는 `python -m easywinwork gui`), 배포판 `EasyWinWork.exe`. 다른 진입점: `chat`(AI 채팅 콘솔), `console`(AI 없이 도구 호출), `demo`, `worker`.
 
 ## 2. 구조
 
@@ -21,29 +21,21 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 | 폴더 | 역할 |
 |---|---|
 | `src/easywinwork/app` | 채팅 화면(QML 컴포넌트 `app/qml/`), `controller.py`(화면↔코어), 창 선택기, 강조 덮개, 화면 지도 편집기 |
-| `src/easywinwork/agent` | `session.py` 대상·창 관리, `toolexec.py` **도구 실행층**(승인·참조 전용·계획 대조·첨부·규칙), `loop.py` 도구 루프, `providers.py` AI 방식 목록, `backends/` 방식별 구현, `prompt.py`, `pyrun.py` 제한 실행기, `attach_store.py` 첨부, `history.py` 대화 기록, `usage.py` 사용 통계, `settings.py` |
+| `src/easywinwork/agent` | `session.py` 대상·창 관리, `toolexec.py` **도구 실행층**(승인·참조 전용·계획 대조·첨부·규칙), `backends/claude_cli.py` AI 연결, `prompt.py`, `pyrun.py` 제한 실행기, `attach_store.py` 첨부, `history.py` 대화 기록, `usage.py` 사용 통계, `settings.py` |
 | `src/easywinwork/automation` | 워커(`worker.py`), 도구 정의(`tools.py`), 화면 지도 적용(`screenmap.py`), 일반 모드(`generic.py`, UI Automation `uia.py`), 입력(`inputs.py`), 안전(`safety.py`: 승인 토큰·비상정지·로그) |
 | `src/easywinwork/web` | "웹 열기" 전용 브라우저(CDP) 연결과 `web_*` 도구 |
 | `src/easywinwork/knowledge` | 규칙 사전(`rules.py`), 학습한 칸 이름(`learned.py`) |
 | `src/easywinwork/winpick` | 열린 창 목록·미리보기·직접 찍기 선택기 |
-| `src/easywinwork/common/secrets.py` | API 키 보관(keyring) |
 | `mockapp/`, `screenmaps/` | 모의 대상 프로그램과 화면 지도 |
 | `scripts/`, `dev/` | 배포 빌드·검사·시나리오 시험 스크립트, 개발용 bat |
 | `tests/` | 자동 시험(가짜 워커·가짜 서버·화면 시나리오·MockApp 통합) |
 
-## 3. AI 연결 (바꿀 수 있는 구조)
-설정의 **AI 방식**(`settings.provider`)으로 고릅니다(`agent/providers.py`). 구조와 규칙은 [specs/agent.md](specs/agent.md).
-
-| 방식 | 루프 | 인증 | 비고 |
-|---|---|---|---|
-| `claude_cli` (기본) | Claude CLI(Agent SDK)가 돌림 | Claude 구독 로그인(브라우저) | 기본 모델 `claude-haiku-5-5`, effort `high`. 도구는 같은 프로세스 MCP로 제공, CLI 기본 도구·사용자 설정은 끔, 대화 기록을 디스크에 남기지 않음, 터미널 창 숨김 |
-| `claude_api` | 우리 `AgentLoop` + `backends/claude_api.py` | API 키(keyring `anthropic`) | 표준 라이브러리 HTTP. 자동 캐시, 생각 블록 돌려보내기, effort |
-| `gemini_api` | 우리 `AgentLoop` + `backends/gemini.py` | API 키(keyring `gemini`) | 도구 스키마를 Gemini 부분집합으로 변환, 서명(thoughtSignature) 돌려보내기. **실제 호출은 아직 시험하지 못함(가짜 서버로만)** |
-
-- 어떤 방식이든 도구 정의는 하나(워커 `TOOL_SPECS` + 실행층 도구), 안전장치는 모두 **도구 실행층·워커**에 있어서 방식을 바꿔도 같습니다. AI 회사 SDK/주소는 `backends/` 밖에 쓰지 않습니다.
-- `AgentLoop`: 대화 기록을 직접 들고, 요청 입력이 추정 9만 토큰을 넘지 않게 오래된 도구 결과·그림·앞 요청을 줄이며(상한 10만 초과 시 Haiku 단가 5배), 왕복 60회 상한, 중지 즉시 반영.
-- 키는 Windows 자격 증명 관리자에만 저장(설정 화면 `저장/지우기`, 또는 `dev\API키_저장.bat gemini`). 화면에는 '저장됨/없음'만 보이고 파일·로그·대화에 남지 않습니다.
-- 연결이 끊기면 다음 요청에서 자동으로 다시 연결하고 지금까지의 대화 글을 참고용 데이터로 다시 전달합니다(AI 기억은 방식과 무관하게 프로그램 안에만 있음).
+## 3. AI 연결
+**Claude CLI(Claude Agent SDK) 방식 하나**입니다(구독 로그인, 설정 → AI 연결 → 로그인). 구조와 규칙은 [specs/agent.md](specs/agent.md).
+- 기본 모델 `claude-haiku-5-5`, effort `high`(설정에서 변경). 도구는 같은 프로세스 MCP로 제공하고, CLI 기본 도구·사용자 설정은 끄며, 대화 기록을 디스크에 남기지 않고, 배포판에서 터미널 창을 숨깁니다.
+- 안전장치는 모두 **도구 실행층·워커**에 있어 AI 방식과 무관합니다. AI 회사 SDK는 `agent/backends/` 밖에서 import하지 않습니다.
+- 연결이 끊기면 다음 요청에서 자동으로 다시 연결하고 지금까지의 대화 글을 참고용 데이터로 다시 전달합니다(AI 기억은 프로그램 안에만 있음).
+- Claude API·Gemini API 방식은 하지 않기로 했습니다(2026-12-13, [WORKLOG.md](WORKLOG.md) 7장).
 
 ## 4. AI가 쓰는 도구
 - **워커 도구**(화면 지도 방식): `get_state`, `open_screen`, `read_field`, `set_field`, `set_fields`, `select_option`, `list_options`, `toggle`, `set_date`, `switch_tab`, `lookup`, `click`, `read_grid`, `read_dialog`, `set_dialog_field`, `answer_dialog`, `wait_for`, `screenshot`. 일반 모드(화면 지도 없는 프로그램)는 `win_*` 도구, 웹은 `web_*` 12개([specs/tools.md](specs/tools.md), [WEB_BROWSER.md](WEB_BROWSER.md)).
@@ -64,7 +56,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - **대화**: 스트리밍·마크다운·표·코드 블록, 질문·승인·지정·일괄 카드, 진행 막대와 조작 중인 칸 강조(대상 창 위), 중지, 다시 실행, 인용, 표 복사·엑셀 저장, 답변을 규칙으로 저장.
 - **입력창**: 첨부(파일·폴더·여러 개·붙여넣기·드래그, 긴 글 접기), ↑ 입력 기록, `/` 자주 쓰는 요청, 계획 먼저 보기 옵션.
 - **기록**: 대화 목록·검색·고정, 지난 대화를 열면 **이어서 요청 가능**(이전 대화 글을 참고용으로 다시 전달), 긴 대화(요청 입력 8만 토큰 이상)에서 "정리해서 이어가기" 안내.
-- **설정**: AI 방식·키·모델·effort, 화면 캡처 전송, 계획 승인 후 버튼, 첨부 코드 실행, 실제 입력 허용, 강조 표시, 트레이, 테마(밝음/어두움/시스템), 글자 크기(Ctrl+휠), 항상 위, 알림, 사용 통계(오늘·이번 달·누적·월 예상, 환율), 허용 앱.
+- **설정**: 로그인·모델·effort, 화면 캡처 전송, 계획 승인 후 버튼, 첨부 코드 실행, 실제 입력 허용, 강조 표시, 트레이, 테마(밝음/어두움/시스템), 글자 크기(Ctrl+휠), 항상 위, 알림, 사용 통계(오늘·이번 달·누적·월 예상, 환율), 허용 앱.
 - **화면 지도 편집기·규칙 사전**: 캡처 위에서 칸 지정·이름·종류·위험 표시, 동의어·값 변환 규칙. 평소에는 AI가 대화 중 물어 사용자 승인으로 저장하는 것이 기본. 화면 명세 [specs/chat-ui.md](specs/chat-ui.md), 디자인 [design/DESIGN.md](design/DESIGN.md).
 
 ## 7. 첨부

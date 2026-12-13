@@ -16,8 +16,7 @@ from .types import Usage
 
 DEFAULT_PATH = Path(__file__).resolve().parents[3] / "data" / "usage.db"
 # 100만 토큰당 달러(입력, 출력). 요청 입력 10만 토큰 이하 기준. CLI가 비용을 안 주는 경우의 대비용 추정이다.
-PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.0, 10.0), "claude-opus-5-5": (4.0, 20.0),
-          "gemini-3-flash-preview": (0.50, 3.00)}  # Gemini는 공개 요금표 기준 추정(모델 이름이 다르면 비용은 '추정 불가')
+PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.0, 10.0), "claude-opus-5-5": (4.0, 20.0)}
 CACHE_READ_RATE, CACHE_WRITE_RATE = 0.1, 1.25  # 입력 단가 대비 배율
 
 

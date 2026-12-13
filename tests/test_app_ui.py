@@ -71,10 +71,6 @@ def test_auth_status_notice_and_settings_dialog():
     run("auth")
 
 
-def test_provider_selection_and_api_key_dialog():
-    run("provider")
-
-
 def test_web_open_dialog_and_attach_notice():
     run("web_open")
 
