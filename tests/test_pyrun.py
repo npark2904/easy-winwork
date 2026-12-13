@@ -11,6 +11,8 @@ from ctypes import wintypes
 
 import pytest
 
+import sys as _s, pathlib as _p
+_s.path.insert(0, str(_p.Path(__file__).parent))
 from easywinwork.agent import pyrun
 from easywinwork.agent.pyrun import PythonRunner
 
@@ -198,3 +200,19 @@ def test_job_blocks_messages_to_other_windows():
         assert w.count == base, (r.stdout, r.stderr, w.count)
     finally:
         w.close()
+
+
+def test_pypdf_works_inside_runner_but_user_code_still_cannot_spawn(runner):
+    """pypdf는 내부에서 subprocess를 가져간다: 껍데기로 대신해 읽기는 되고, 사용자 코드에서 쓰려 하면 거부된다."""
+    from test_attachments import _pdf
+
+    runner.workdir.mkdir(parents=True, exist_ok=True)
+    (runner.workdir / "att1.pdf").write_bytes(_pdf("HELLO PDF"))
+    r = runner.run("import pypdf\nprint(pypdf.PdfReader('att1.pdf').pages[0].extract_text().strip())")
+    assert r.ok and "HELLO PDF" in r.stdout, r.stderr
+    r = runner.run("import pypdf\npypdf.PdfReader('att1.pdf')\nimport subprocess\ntry:\n    subprocess.run(['cmd'])\nexcept PermissionError as e:\n    print('거부', e)")
+    assert r.ok and "거부" in r.stdout
+    r = runner.run("import subprocess")  # pypdf를 먼저 부르지 않으면 가져오기부터 막힌다
+    assert not r.ok and "쓸 수 없습니다" in r.stderr
+    r = runner.run("import pypdf, msvcrt")  # 껍데기는 허용 패키지가 직접 가져갈 때만: 사용자 코드의 다른 위험 모듈은 그대로 막힘
+    assert not r.ok and "msvcrt" in r.stderr

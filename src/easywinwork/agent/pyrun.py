@@ -39,10 +39,29 @@ BLOCK = {"ctypes", "_ctypes", "socket", "_socket", "ssl", "_ssl", "http", "ftpli
 import importlib.abc, importlib.machinery
 low = [d.lower() for d in site_dirs]
 SUB = ("urllib.request", "urllib.response", "urllib.error", "urllib.robotparser")  # urllib.parse는 mimetypes 등이 쓴다
+class _Stub(importlib.abc.Loader):
+    def create_module(self, spec):
+        import types
+        m = types.ModuleType(spec.name)
+        def _g(attr, _n=spec.name):
+            if attr.startswith("__"):
+                raise AttributeError(attr)
+            def _f(*a, **k):
+                raise PermissionError("이 실행기에서는 '%s'을(를) 쓸 수 없습니다" % _n)
+            return _f
+        m.__getattr__ = _g
+        return m
+    def exec_module(self, module):
+        pass
 class _Block(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path=None, target=None):
         top = name.partition(".")[0]
         if top in BLOCK or any(name == s or name.startswith(s + ".") for s in SUB):
+            f = sys._getframe(1)  # 허용 패키지(pypdf 등)가 내부에서 가져가는 것은 통과시킨다(프로세스 실행은 Job Object가 막는다)
+            while f is not None and f.f_globals.get("__name__", "").startswith(("importlib", "_frozen_importlib")):
+                f = f.f_back
+            if f is not None and f.f_globals.get("__name__", "").partition(".")[0] in allow:
+                return importlib.machinery.ModuleSpec(name, _Stub(), is_package=False)  # 진짜 모듈 대신 쓸 수 없는 껍데기
             raise ImportError("이 실행기에서는 '%s' 모듈을 쓸 수 없습니다(네트워크·창 조작·프로세스 실행 차단)" % name)
         if low and top not in allow and top not in sys.stdlib_module_names:
             spec = importlib.machinery.PathFinder.find_spec(name, path)

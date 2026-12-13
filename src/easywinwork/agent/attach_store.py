@@ -359,6 +359,14 @@ def _describe_pptx(p: Path) -> str:
         slides = [n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]
         notes = [n for n in names if re.fullmatch(r"ppt/notesSlides/notesSlide\d+\.xml", n)]
         s = "슬라이드 %d개" % len(slides)
+        hidden = []
+        for n in sorted(slides, key=lambda x: int(re.search(r"(\d+)\.xml$", x).group(1))):
+            head = z.open(n).read(4096).decode("utf-8", "ignore")
+            m = re.search(r"<p:sld\b[^>]*>", head)
+            if m and re.search(r'\bshow="(0|false)"', m.group(0)):
+                hidden.append(int(re.search(r"(\d+)\.xml$", n).group(1)))
+        if hidden:
+            s += ", 숨김 슬라이드 %s번(발표 때 안 보이는 쪽)" % ",".join(map(str, hidden))
         if notes:
             s += ", 발표자 노트 %d개(슬라이드 본문과 별개)" % len(notes)
         return s

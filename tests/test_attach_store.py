@@ -164,3 +164,17 @@ def test_unsupported_old_formats_get_guidance(tmp_path):
     p.write_bytes(b"x")
     with pytest.raises(A.AttachmentError, match="PDF로 인쇄"):
         A.check(p)
+
+
+def test_office_builders_listing(store, tmp_path):
+    """독립 견본(tests/office_builder.py)의 목록 정보: 변경 추적·메모·각주·머리글, 숨김 슬라이드·노트."""
+    import office_builder
+
+    d = tmp_path / "계약.docx"
+    office_builder.build_docx(d)
+    meta = store.add(A.check(d)).meta
+    assert "변경 추적 있음(삽입 1, 삭제 1)" in meta and "comments.xml" in meta
+    p = tmp_path / "발표.pptx"
+    office_builder.build_pptx(p)
+    meta = store.add(A.check(p)).meta
+    assert "슬라이드 3개" in meta and "숨김 슬라이드 3번" in meta and "발표자 노트 1개" in meta
