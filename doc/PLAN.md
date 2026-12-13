@@ -3,7 +3,7 @@
 > 이 문서는 **살아있는 계획서**입니다. 작업할 때마다 "현재 단계"·남은 일·위험을 갱신합니다. 완성된 기능은 [SYSTEM.md](SYSTEM.md), 반드시 남겨야 할 결정·함정은 [WORKLOG.md](WORKLOG.md)에 있습니다.
 > 배경 조사와 대상 프로그램 분석은 [HANDOFF.md](HANDOFF.md)에 있습니다.
 
-- 최종 갱신: 2026-12-13
+- 최종 갱신: 2026-12-14
 - 현재 단계: 1차 범위는 완료(자동 시험 통과). **지금 할 일은 P8(N0~N7, N0 설정 마법사·N1 내 브라우저에 연결·N2 엑셀 COM·N3 모델 계층화·N4 웹 편집기 글쓰기·N5 고정 평가 묶음·N6 Antigravity CLI 방식은 완료): AI 연결 설치기(N7)의 사내망 확인** — 설계는 [specs/planned.md](specs/planned.md), 목록은 6장. 사내 PC 검사기 v4 결과가 오면 **실제 Fiti 화면 지도 → 읽기 전용 → 안전한 쓰기 → 실제 접수 1건(승인)**(P6)을 진행한다. 지금 만들어져 있는 것은 [SYSTEM.md](SYSTEM.md), 사람이 할 일은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
 - AI 연결은 **Claude CLI(구독 로그인, 기본)** 와 **Antigravity CLI(Google 구독 로그인)** 둘이다. 계획에서 뺀 것은 **API 방식**(Claude API·Gemini API)뿐이다(2026-12-13, 검증 불가, WORKLOG 7장).
 
@@ -151,6 +151,12 @@
 - [x] **N5 고정 평가 묶음**: `scripts/run_scenarios.py`가 과제 27개(접수 화면 14·첨부 4·엑셀 5·웹 4)를 모델별·반복 실행해 표로 낸다. 작은 묶음(5개×2회, Haiku)은 10/10 통과·잘못된 변경 0건으로 확인함. 전체 묶음의 모델별 비교(N3 기준 다듬기)는 사람이 돌린다: USER_CHECKLIST A11 ([SCENARIOS.md](SCENARIOS.md))
 - [ ] **N7 AI 연결 설치기**: CLI를 zip에 넣지 않고 앱이 공식 주소에서 직접 내려받아 체크섬 검증 후 설치(PowerShell·배치 없이 Python으로). 기본 zip은 CLI 없는 경량판. 제공사별 부품 하나씩. 설계 [specs/planned.md](specs/planned.md) N7. **설치 부품·마법사 설치 상자·찾는 순서는 구현(가짜 서버 자동 시험 통과)**. 실제 내려받기 실험(Claude·Antigravity 각 1회)도 개발 PC에서 통과. 남은 것: 사내망 내려받기 확인(USER_CHECKLIST D10), 그 뒤 기본 zip을 경량판으로 전환할지 결정
 - [x] **N6 Antigravity CLI 방식** (2026-12-13): Google 구독 로그인으로 쓰는 두 번째 AI 연결. CLI를 자식 프로세스로 띄우고 우리 도구를 로컬 HTTP MCP로 제공. 명세 [specs/agent.md](specs/agent.md) 5-2, 평가 결과 [SCENARIOS.md](SCENARIOS.md). 남은 확인: 화면 로그인 단추·사내망 접속(USER_CHECKLIST D9·D11)
+
+### 찾아 둔 작은 일 (2026-12-13, 아직 안 함. 할지 사용자 결정)
+- [ ] 검색 전후 화면 값을 비교해 `lookup.fills`를 적지 않아도 검색이 채운 칸을 자동으로 막기(지금은 지도에 적은 프로그램만. 다시 계산되는 칸까지 막지 않게 주의)
+- [ ] 검색에 없는 값을 넣으면 글자가 칸에 남는 것: 지우거나 알리기(등록은 MockApp이 막음)
+- [ ] 없는 값 때문에 검색이 3번 실패해도 '어려워 보입니다(정밀 모델)' 카드가 뜨는 것: 실패 신호에서 `no_result`를 뺄지
+- [ ] 보기·재질문 지시문과 쓰기 차단 뒤 **Gemini로는 다시 확인하지 않음**(Claude 접수 14과제만 확인)
 
 ### 사내 PC·사용자 확인이 전제인 개발 일
 - [ ] 실제 Fiti 화면 지도 작성(MockApp 지도에서 시작해 보정) ← 검사기 v4 결과 필요
