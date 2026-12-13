@@ -36,6 +36,10 @@ def test_scanned_pdf_attachment_sends_page_images():
     run("attach_pdf")
 
 
+def test_export_file_card_and_save_dialog():
+    run("export")
+
+
 @pytest.mark.mockapp
 def test_pick_flow_with_real_worker():
     run("pick", 240)

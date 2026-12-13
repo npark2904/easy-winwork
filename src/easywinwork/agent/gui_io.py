@@ -79,6 +79,7 @@ class GuiIO:
         self.sink = sink
         self.approve_ttl = approve_ttl
         self.broker = CardBroker(sink)
+        self.save_chooser: Callable[[str], str | None] | None = None  # 저장 창을 띄워 경로를 돌려준다(GUI가 지정)
 
     # ---------------------------------------------------------------- UserIO
     def event(self, ev: Event) -> None:
@@ -100,6 +101,24 @@ class GuiIO:
         if state == "answered":
             return res
         return PickResponse(status="cancelled")
+
+    def save_file(self, src, suggested_name: str) -> str | None:
+        """확인 카드 → (승인하면) 저장 창에서 위치 선택 → 복사. 취소·거절이면 None."""
+        import shutil
+        from pathlib import Path
+
+        size = Path(src).stat().st_size
+        kb = "%.1fMB" % (size / 1048576) if size >= 1048576 else "%dKB" % max(1, round(size / 1024))
+        state, res = self.broker.open(E.APPROVE, {"title": "AI가 만든 파일 '%s'을(를) 저장할까요?" % suggested_name,
+                                                  "lines": ["크기: %s" % kb, "승인하면 저장 위치를 고르는 창이 열립니다."],
+                                                  "danger": False}, ttl=self.approve_ttl)
+        if state != "answered" or not res[0] or self.save_chooser is None:
+            return None
+        dest = self.save_chooser(suggested_name)
+        if not dest:
+            return None
+        shutil.copyfile(src, dest)
+        return str(dest)
 
     # ------------------------------------------------- UI가 부르는 명령
     def answer(self, card_id: str, text: str) -> bool:

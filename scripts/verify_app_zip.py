@@ -70,6 +70,22 @@ sys.stdout.flush()
 os._exit(0 if (img.width() > 800 and not bad) else 1)
 """
 
+CHECK_RUNPY = r"""
+import os, sys, tempfile
+from pathlib import Path
+from openpyxl import Workbook
+from easywinwork.agent.pyrun import PythonRunner
+tmp = Path(tempfile.mkdtemp(prefix="eww-runpy-"))
+wb = Workbook(); wb.active.append(["a", "b"]); wb.active.append([1, 2]); wb.save(tmp / "att1.xlsx")
+r = PythonRunner(tmp)
+res = r.run("import openpyxl\nws = openpyxl.load_workbook('att1.xlsx').active\nprint(ws['B2'].value)\nopen('out/x.txt','w').write('ok')", 60)
+print("RUN", res.ok, repr(res.stdout.strip()), res.new_files, res.error)
+bad = r.run("import ctypes", 30)
+print("BLOCKED", (not bad.ok) and "ctypes" in bad.stderr)
+sys.stdout.flush()
+os._exit(0 if (res.ok and res.stdout.strip() == "2" and res.new_files and not bad.ok) else 1)
+"""
+
 CHECK_WORKER = r"""
 import os, sys
 from easywinwork.automation.client import launch_worker
@@ -182,6 +198,11 @@ def verify(zip_path: Path, keep: bool = False, log=print) -> list[str]:
         log("[2] GUI:", (r.stdout.strip().splitlines() or ["?"])[-1])
         if r.returncode != 0 or "GUI " not in r.stdout:
             fails.append("GUI 실패:\n" + r.stdout[-1500:] + r.stderr[-1500:])
+
+        r = run(py, CHECK_RUNPY, root, 120)
+        log("[2b] 첨부 코드 실행기(run_python):", " ".join(r.stdout.strip().splitlines()[-2:]) or "?")
+        if r.returncode != 0:
+            fails.append("첨부 코드 실행기(run_python) 실패:\n" + r.stdout[-1500:] + r.stderr[-1500:])
 
         r = run(py, CHECK_WORKER, root, 90)
         log("[3] 워커:", (r.stdout.strip().splitlines() or ["?"])[-1])

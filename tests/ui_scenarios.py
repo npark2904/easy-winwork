@@ -278,6 +278,43 @@ def s_attach(tmp):
     ctl.shutdown()
 
 
+def s_export(tmp):
+    """AI의 export_file → 확인 카드 → 저장 창(UI 스레드) → 사용자가 고른 위치에 복사."""
+    import threading
+
+    from PySide6.QtWidgets import QFileDialog
+
+    from easywinwork.agent.attach_store import AttachmentStore
+    from easywinwork.agent.pyrun import PythonRunner
+    from easywinwork.agent.toolexec import ToolExecutor
+
+    gui, ctl = make_gui(tmp)
+    store = AttachmentStore(tmp / "work")
+    (store.root / "out" / "결과.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    ex = ToolExecutor([], ctl.io, catalogs=ctl.session.catalogs())
+    ex.store, ex.runner = store, PythonRunner(store.root)
+    dest = tmp / "고른곳.csv"
+    asked = []
+
+    def fake_dialog(parent, caption, path, *a, **k):
+        asked.append(Path(path).name)
+        return str(dest), ""
+
+    QFileDialog.getSaveFileName = staticmethod(fake_dialog)
+    box = {}
+    t = threading.Thread(target=lambda: box.update(out=ex.run("export_file", {"file": "out/결과.csv"})))
+    t.start()
+    pump(lambda: any(it["kind"] == "approve" for it in ctl.chat.items), what="저장 확인 카드")
+    card = next(it for it in ctl.chat.items if it["kind"] == "approve")
+    assert "결과.csv" in str(card["payload"])
+    ctl.decide(card["cardId"], True, "")
+    pump(lambda: not t.is_alive(), what="저장 끝")
+    assert asked == ["결과.csv"] and dest.read_text(encoding="utf-8") == "a,b\n1,2\n"
+    assert '"saved": true' in box["out"].text
+    check_qml(gui)
+    ctl.shutdown()
+
+
 def s_attach_pdf(tmp):
     """스캔 PDF를 첨부하면 쪽 그림이 AI 요청에 실리고 미리보기에 첫 쪽 그림이 나온다."""
     from PySide6.QtCore import QBuffer, QIODevice

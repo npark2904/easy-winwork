@@ -97,6 +97,10 @@ class UserIO(Protocol):
         """지정 카드. 사용자가 후보·화면에서 칸을 골라 준다."""
         ...
 
+    def save_file(self, src: "Path", suggested_name: str) -> str | None:
+        """(선택) AI가 만든 파일을 사용자가 확인하고 저장 위치를 골라 저장한다. 저장한 경로, 취소면 None. 구현하지 않아도 된다."""
+        ...
+
 
 class Runner(Protocol):
     """대화 진행자. 바꿀 수 있는 단위 ① (기본: Claude CLI/Agent SDK)."""

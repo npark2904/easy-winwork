@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from .refs import RefError, resolve_ref
 from .types import Event, PickRequest, ToolOutput, ToolSpec, UserIO
 
 MAX_TEXT = 30_000  # 도구 결과 글자 상한(토큰 절약). 넘으면 잘라서 알린다.
@@ -138,8 +139,22 @@ ATTACH_SPECS = [
              {"type": "object", "properties": {
                  "att": {"type": "integer"}, "pages": {"type": "array", "items": {"type": "integer"}}},
               "required": ["att"]}),
+    ToolSpec("export_file",
+             "run_python이 out/ 아래에 만든 결과 파일을 사용자가 저장하게 한다. 사용자에게 확인 카드가 뜨고 저장 위치는 사용자가 저장 창에서 고른다. "
+             "사용자가 표·변환 결과를 파일로 달라고 했을 때 쓴다(작업 폴더는 대화가 끝나면 지워진다).",
+             {"type": "object", "properties": {
+                 "file": {"type": "string", "description": "작업 폴더 기준 경로(예: out/결과.csv)"},
+                 "name": {"type": "string", "description": "저장 창에 미리 적어 둘 파일 이름(생략하면 파일 이름)"}},
+              "required": ["file"]}),
 ]
-ATTACH_TOOLS = {"run_python", "view_attachment"}
+ATTACH_TOOLS = {"run_python", "view_attachment", "export_file"}
+# 값을 첨부 결과 파일에서 직접 가져와 입력하는 도구(value 대신 ref). 값이 AI를 거치지 않아 옮겨 적다 틀리지 않는다.
+REF_TOOLS = {"set_field", "set_fields", "set_dialog_field", "propose_plan"}
+REF_PROP = {"type": "object", "description": "value 대신 쓴다. run_python이 out/에 만든 JSON·txt 파일의 값을 도구가 직접 가져온다. "
+            "path의 숫자는 0부터 시작하는 순번(예: 4번째 행의 '수량' → [3, \"수량\"]). 값이 하나로 정해지게 끝까지 내려간다.",
+            "properties": {"file": {"type": "string", "description": "예: out/rows.json"},
+                           "path": {"type": "array", "items": {"type": ["integer", "string"]}}},
+            "required": ["file"]}
 
 
 class ToolExecutor:
@@ -164,6 +179,7 @@ class ToolExecutor:
         self.store = None  # AttachmentStore(대화 단위 첨부 작업 폴더). run_python·view_attachment가 쓴다
         self.runner = None  # PythonRunner(제한 실행기)
         self.allow_code = True  # 설정: 첨부 코드 실행 허용
+        self._src: dict[str, dict[str, tuple[Any, str]]] = {}  # 대상별 {칸: (첨부 원문 값, 출처)}: ref로 넣은 값, 승인 카드 원문 대조용
         self._announced = 0  # 이미 AI에게 목록으로 알린 첨부 개수(새 AI 연결이면 0으로 되돌려 다시 알린다)
         self.conversation = ""  # 규칙 출처에 남길 대화 이름
         # 대상마다 워커가 주는 도구가 다르다(화면 지도 방식은 get_state 등, 일반 모드는 win_*). 합쳐서 AI에게 보여 준다.
@@ -234,7 +250,11 @@ class ToolExecutor:
                                   "description": "조작할 프로그램(생략하면 %s)" % self.default}
             elif not multi:
                 props.pop(PROGRAM, None)
-            out.append(ToolSpec(t.name, t.description, schema))
+            desc = t.description
+            if t.name in REF_TOOLS:
+                desc += " 값이 첨부에서 온 것이면 value 대신 ref를 쓴다(값을 직접 옮겨 적지 않는다)."
+                _add_ref(schema)
+            out.append(ToolSpec(t.name, desc, schema))
         return out
 
     def augment_request(self, text: str) -> str:
@@ -296,8 +316,14 @@ class ToolExecutor:
         if name in ("propose_plan", "pick_target") and target.generic:
             return _err_out("wrong_program", "'%s'은(는) 화면 지도가 없는 창이라 %s를 쓸 수 없습니다. 이 창의 도구(win_*/web_*)를 쓰세요."
                             % (target.name, name))
+        labels: dict[str, str] = {}
+        if name in REF_TOOLS:
+            try:
+                args, labels = self._resolve_refs(name, args)
+            except RefError as e:
+                return _err_out("ref_failed", str(e))
         if name == "propose_plan":
-            return self._propose_plan(target, args)
+            return self._propose_plan(target, args, labels)
         if name == "pick_target":
             return self._pick_target(target, args)
         if name in SCREENSHOT_TOOLS and not self.allow_screenshots:
@@ -320,7 +346,78 @@ class ToolExecutor:
             pre = None
             if res.get("error", {}).get("code") == "user_declined":
                 break
+        if name in ("set_field", "set_fields"):
+            self._record_sources(target, name, args, res, labels)
         return _to_output(res)
+
+    # ------------------------------------------------------------ ref(첨부 결과 파일에서 값 가져오기)
+    def _resolve_refs(self, name: str, args: dict) -> tuple[dict, dict[str, str]]:
+        """ref를 파일에서 읽은 value로 바꾼 새 인자와 {칸: 출처}를 돌려준다. 실패하면 RefError."""
+        labels: dict[str, str] = {}
+
+        def one(it: Any) -> Any:
+            if not isinstance(it, dict):
+                return it
+            field = str(it.get("field"))
+            if it.get("ref") is not None:
+                if it.get("value") is not None:
+                    raise RefError("'%s': value와 ref를 함께 쓸 수 없습니다. 하나만 쓰세요." % field)
+                if self.store is None:
+                    raise RefError("이 대화에는 첨부 작업 폴더가 없어 ref를 쓸 수 없습니다. value에 값을 직접 적으세요.")
+                try:
+                    val, label = resolve_ref(self.store.root, it["ref"])
+                except RefError as e:
+                    raise RefError("'%s': %s" % (field, e)) from e
+                labels[field] = label
+                new = {k: v for k, v in it.items() if k != "ref"}
+                new["value"] = val
+                return new
+            it = {k: v for k, v in it.items() if k != "ref"}
+            if "value" not in it:
+                raise RefError("'%s': value 또는 ref 중 하나가 필요합니다." % field)
+            return it
+
+        new_args = dict(args)
+        if name in ("set_field", "set_dialog_field"):
+            new_args = one(args)
+        else:
+            new_args["items"] = [one(it) for it in args.get("items") or []]
+        return new_args, labels
+
+    def _record_sources(self, target: Target, name: str, args: dict, res: dict, labels: dict[str, str]) -> None:
+        """입력에 성공한 칸의 첨부 원문을 기록한다(ref가 아닌 값으로 덮어쓰면 기록을 지운다)."""
+        if res.get("ok") is False and name == "set_field":
+            return
+        items = [args] if name == "set_field" else list(args.get("items") or [])
+        failed = {str(f.get("field")) for f in (res.get("failed") or []) if isinstance(f, dict)}
+        book = self._src.setdefault(target.name, {})
+        for it in items:
+            f = str(it.get("field"))
+            if f in failed:
+                continue
+            if f in labels:
+                book[f] = (it.get("value"), labels[f])
+            else:
+                book.pop(f, None)
+
+    def _source_lines(self, target: Target) -> list[str]:
+        """위험 동작 승인 카드에 넣을 '화면 값 ↔ 첨부 원문' 대조(ref로 넣은 칸만)."""
+        book = self._src.get(target.name) or {}
+        if not book:
+            return []
+        rows, bad = [], 0
+        for f, (val, label) in list(book.items())[:40]:
+            try:
+                r = target.client.call_tool("read_field", field=f)
+                shown = r.get("value") if r.get("ok", True) and "value" in r else None
+            except Exception:  # noqa: BLE001 - 대조 실패는 카드에 표시한다
+                shown = None
+            ok = shown is not None and _same(str(shown), str(val))
+            bad += 0 if ok else 1
+            rows.append("%s: 원문 %s  /  화면 %s  %s  〔%s〕" % (f, val, "읽기 실패" if shown is None else shown, "✓" if ok else "← 다름", label))
+        head = "첨부 원문 대조(%d칸): %s" % (len(book), "모두 일치" if not bad else "%d칸이 다릅니다" % bad)
+        more = ["…외 %d칸은 생략" % (len(book) - 40)] if len(book) > 40 else []
+        return [head] + rows + more
 
     def cancel_code(self) -> None:
         """진행 중인 run_python을 멈춘다(사용자 중지)."""
@@ -342,6 +439,8 @@ class ToolExecutor:
                 return _err_out("view_failed", "그림을 만들지 못했습니다: %s" % type(e).__name__)
             return ToolOutput(json.dumps({"ok": bool(imgs), "message": msg, "images": len(imgs)}, ensure_ascii=False), imgs,
                               is_error=not imgs)
+        if name == "export_file":
+            return self._export_file(args)
         if not self.allow_code:
             return _err_out("blocked", "설정에서 첨부 코드 실행이 꺼져 있습니다. 사용자에게 설정에서 켜 달라고 안내하거나, 사용자가 필요한 부분을 "
                             "입력창에 붙여 넣게 하세요.")
@@ -367,6 +466,31 @@ class ToolExecutor:
         if res.cancelled:
             d["error"] = "사용자가 중지했습니다. 계속하지 마세요."
         return ToolOutput(json.dumps(d, ensure_ascii=False), is_error=not res.ok)
+
+    def _export_file(self, args: dict) -> ToolOutput:
+        from pathlib import Path
+
+        root = self.store.root.resolve()
+        out_dir = root / "out"
+        rel = str(args.get("file") or "").replace("\\", "/").lstrip("/")
+        f = (root / rel).resolve()
+        if out_dir not in f.parents or not f.is_file():
+            return _err_out("bad_args", "out/ 아래에 있는 파일 이름을 적으세요(예: out/결과.csv). run_python으로 먼저 만들어야 합니다.")
+        save = getattr(self.io, "save_file", None)
+        if save is None:
+            return _err_out("unsupported", "이 화면에서는 저장 창을 쓸 수 없습니다.")
+        from .attach_store import clean_name
+
+        name = clean_name(str(args.get("name") or f.name), 60) or f.name
+        if Path(name).suffix.lower() != f.suffix.lower():
+            name += f.suffix
+        try:
+            saved = save(f, name)
+        except OSError as e:
+            return _err_out("save_failed", "저장하지 못했습니다: %s" % e)
+        if not saved:
+            return _ok_out({"saved": False, "message": "사용자가 저장하지 않았습니다. 다시 묻지 마세요."})
+        return _ok_out({"saved": True, "path": str(saved)})
 
     def _request_window(self, args: dict) -> ToolOutput:
         svc = self.windows
@@ -406,7 +530,7 @@ class ToolExecutor:
             self.io.event(Event("notice", {"text": "승인된 계획에 따라 '%s'을(를) 실행합니다." % label}))
             ok, feedback = True, ""
         else:
-            lines = ["대상: %s" % target.name, "동작: %s" % action]
+            lines = ["대상: %s" % target.name, "동작: %s" % action] + self._source_lines(target)
             ok, feedback = self.io.approve("위험 동작 '%s'을(를) 실행할까요?" % label, lines)
         if not ok:
             return {"ok": False, "error": {"code": "user_declined",
@@ -415,6 +539,8 @@ class ToolExecutor:
         tok = target.client.request("issue_approval", action=action)["token"]
         res = target.client.call_tool(name, **args, approval=tok)
         res["user_approved"] = True
+        if res.get("ok", True):
+            self._src.pop(target.name, None)  # 등록·저장이 끝나면 화면이 바뀌므로 대조 기록을 비운다
         return res
 
     def _rules_tool(self, name: str, args: dict) -> ToolOutput:
@@ -447,18 +573,19 @@ class ToolExecutor:
         self.io.event(Event("notice", {"text": "규칙을 저장했습니다: %s" % r.summary()}))
         return _ok_out({"saved": True, "id": r.id})
 
-    def _propose_plan(self, target: Target, args: dict) -> ToolOutput:
+    def _propose_plan(self, target: Target, args: dict, labels: dict[str, str] | None = None) -> ToolOutput:
         items = args.get("items") or []
         lines = []
         for it in items:
             field, value = str(it.get("field", "")), str(it.get("value", ""))
+            src = "   〔원문: %s〕" % labels[field] if labels and field in labels else ""
             r = target.client.call_tool("read_field", field=field)
             if r.get("ok", True) and "value" in r:
                 shown = r.get("value")
                 mark = "" if _same(str(shown), value) else "  ← 화면 값이 다름"
-                lines.append("%s: %s   (화면: %s)%s" % (field, value, shown, mark))
+                lines.append("%s: %s   (화면: %s)%s%s" % (field, value, shown, mark, src))
             else:
-                lines.append("%s: %s   (화면: 읽기 실패)" % (field, value))
+                lines.append("%s: %s   (화면: 읽기 실패)%s" % (field, value, src))
         fa = (args.get("final_action") or "").strip()
         if fa:
             lines.append("승인하면 이어서 누를 버튼: %s" % fa)
@@ -565,6 +692,18 @@ def focus_hint(name: str, args: dict) -> dict | None:
     if a.get("x") is not None and a.get("y") is not None and name == "win_click":
         return {"point": [a["x"], a["y"]], "label": label, "program": a.get(PROGRAM)}
     return None
+
+
+def _add_ref(schema: dict) -> None:
+    """입력 도구의 스키마에 ref를 더하고 value를 필수에서 뺀다(둘 중 하나)."""
+    props = schema.setdefault("properties", {})
+    if "items" in props and isinstance(props["items"].get("items"), dict):
+        it = props["items"]["items"]
+        it.setdefault("properties", {})["ref"] = json.loads(json.dumps(REF_PROP))
+        it["required"] = [r for r in it.get("required", []) if r != "value"]
+    else:
+        props["ref"] = json.loads(json.dumps(REF_PROP))
+        schema["required"] = [r for r in schema.get("required", []) if r != "value"]
 
 
 def _short(args: dict) -> dict:

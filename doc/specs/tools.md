@@ -93,7 +93,10 @@
 | `run_python` | `code, timeout_s?`(기본 60초, 최대 180) | `ok, exit_code, seconds, stdout, stderr, new_files[], error?` | 제한 실행기(`agent/pyrun.py`)에서 파이썬 실행. 작업 폴더에 첨부 사본(att1.xlsx 등)과 `out/`. 허용 라이브러리 openpyxl·pypdf. 네트워크·자식 프로세스·창 조작 불가. 설정 `allow_attachment_code`가 꺼져 있으면 `blocked` |
 | `view_attachment` | `att, pages?` | 그림 | 이미지·스캔 PDF 쪽을 그림으로 본다(PDF는 한 번에 최대 5쪽, 긴 변 1568px) |
 
-- 오류 코드: `no_attachment`(첨부 없음), `blocked`(설정으로 꺼짐), `bad_args`.
+| `export_file` | `file`(out/ 아래), `name?` | `saved, path?` | out/ 결과 파일을 사용자가 저장하게 한다: 확인 카드 → 저장 창(사용자가 위치 선택) → 복사. 사용자가 취소하면 `saved: false` |
+
+- 오류 코드: `no_attachment`(첨부 없음), `blocked`(설정으로 꺼짐), `bad_args`, `unsupported`(저장 창 없는 화면), `save_failed`.
+- **값 참조 `ref`(2단계)**: `set_field`·`set_fields`·`set_dialog_field`·`propose_plan`의 값은 `value` 대신 `ref: {file: "out/rows.json", path: [3, "수량"]}`로 줄 수 있다(둘 중 하나). 실행층(`agent/refs.py`)이 작업 폴더의 .json/.txt 파일에서 값을 읽어 `value`로 바꿔 워커에 넘긴다(순번은 0부터, 작업 폴더 밖·절대경로·빈 값·객체·목록은 거부, `ref_failed`). 값이 AI를 거치지 않는다. 입력에 성공한 ref 칸은 출처와 함께 기록되어, 계획 승인 카드에 `〔원문: 파일[순번].키〕`가 붙고 위험 버튼 승인 카드에는 "첨부 원문 대조(N칸): 모두 일치 / M칸이 다릅니다"와 칸별 원문·화면 값이 나온다. 등록·저장이 끝나면 기록을 비운다.
 - 읽기 도구처럼 취급되어 계획 승인(`_pre`)을 무효로 만들지 않는다. 출력은 stdout 8,000자·stderr 2,500자로 자른다.
 
 ### 승인(안전)

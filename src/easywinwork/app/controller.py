@@ -117,6 +117,7 @@ class ChatController(QObject):
     _turnFinished = Signal()
     _focusReady = Signal(int, object)  # 토큰, focus_rects 결과(S4)
     _winsListed = Signal(object)  # 열린 창 목록(백그라운드 조회 결과)
+    _saveAsk = Signal(str, object, object)  # 저장 창 요청(제안 파일 이름, 결과 상자, 완료 이벤트): 도구 스레드 → UI 스레드
     _useRefresh = Signal()  # 사용 중인 창이 바뀜(AI가 request_window로 더한 경우 포함, 어느 스레드에서든)
 
     busyChanged = Signal()
@@ -187,6 +188,8 @@ class ChatController(QObject):
         self._targetDone.connect(self._on_target_done)
         self._winsListed.connect(self._on_wins_listed)
         self._useRefresh.connect(self._on_use_refresh)
+        self._saveAsk.connect(self._on_save_ask)
+        self.io.save_chooser = self._choose_save
         self._focusReady.connect(self._on_focus_ready)
         self._authDone.connect(self._on_auth_done)
         self._auth_text, self._auth_ok, self._startup_auth = "확인 중…", False, False
@@ -736,6 +739,28 @@ class ChatController(QObject):
                              "note": t.description})
         names = [t.name for t in self.session.targets]
         self._set("_target_title", ", ".join(names), self.targetChanged)
+
+    def _choose_save(self, name: str) -> str | None:
+        """(도구 스레드) UI 스레드에서 저장 창을 띄우고 사용자가 고른 경로를 기다린다. 시험은 이 함수를 바꿔 끼운다."""
+        box: dict = {"path": None}
+        done = threading.Event()
+        self._saveAsk.emit(name, box, done)
+        done.wait(600)
+        return box["path"]
+
+    @Slot(str, object, object)
+    def _on_save_ask(self, name: str, box: dict, done) -> None:
+        try:
+            from PySide6.QtCore import QStandardPaths
+            from PySide6.QtWidgets import QFileDialog
+
+            base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or str(Path.home())
+            path, _ = QFileDialog.getSaveFileName(None, "AI가 만든 파일 저장", str(Path(base) / name))
+            box["path"] = path or None
+        except Exception:  # noqa: BLE001 - 저장 창을 못 띄우면 취소로 본다
+            box["path"] = None
+        finally:
+            done.set()
 
     @Slot()
     def _on_use_refresh(self) -> None:

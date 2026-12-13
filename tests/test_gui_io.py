@@ -190,3 +190,34 @@ def test_purge_and_delete(store):
     store.append(store.new_conversation(), "user", {"text": "c"})
     store.delete_all()
     assert store.conversations() == []
+
+
+def test_save_file_card_then_chooser_copies(tmp_path):
+    src = tmp_path / "결과.csv"
+    src.write_text("a,b\n1,2\n", encoding="utf-8")
+    dest = tmp_path / "내가고른.csv"
+    sink = Sink()
+    io = GuiIO(sink)
+    io.save_chooser = lambda name: str(dest) if name == "결과.csv" else None
+    t, box = _in_thread(io.save_file, src, "결과.csv")
+    cid = sink.wait_card(E.APPROVE)
+    card = [e for e in sink.events if e.kind == E.APPROVE][0].data
+    assert "결과.csv" in card["title"] and card["danger"] is False
+    assert io.decide(cid, True)
+    t.join(3)
+    assert box["r"] == str(dest) and dest.read_text(encoding="utf-8") == "a,b\n1,2\n"
+
+
+def test_save_file_declined_or_dialog_cancelled_saves_nothing(tmp_path):
+    src = tmp_path / "x.csv"
+    src.write_text("1", encoding="utf-8")
+    for approve, chooser in ((False, lambda n: str(tmp_path / "no.csv")), (True, lambda n: None), (True, None)):
+        sink = Sink()
+        io = GuiIO(sink)
+        io.save_chooser = chooser
+        t, box = _in_thread(io.save_file, src, "x.csv")
+        cid = sink.wait_card(E.APPROVE)
+        io.decide(cid, approve, "")
+        t.join(3)
+        assert box["r"] is None
+    assert not (tmp_path / "no.csv").exists()
