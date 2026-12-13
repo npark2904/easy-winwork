@@ -142,6 +142,7 @@ class ChatController(QObject):
     quoteRequested = Signal(str)  # 답변 인용: 입력창에 > 로 붙여 넣는다
     templatesChanged = Signal()
     usageChanged = Signal()
+    contextChanged = Signal()
     webOpenRequested = Signal()  # 창 추가 대화상자에서 '웹 브라우저 열기'를 골랐다 → 화면이 주소 입력창을 연다
 
     def __init__(self, settings: Settings | None = None, store: HistoryStore | None = None,
@@ -191,6 +192,8 @@ class ChatController(QObject):
         self._panel_open = False
         self._picking = False
         self._runner = None
+        self._ctx_long = False  # 대화가 길어졌다는 안내 띠를 보일지
+        self._ctx_dismissed = False  # 이 대화에서 사용자가 안내를 닫았는지
         self._need_seed = False  # 다음 요청에 이전 대화 글을 참고용으로 붙인다(옛 대화 이어가기·AI 재연결 뒤)
         self._started_pump = False
         # 말풍선 상태
@@ -225,6 +228,36 @@ class ChatController(QObject):
 
     # ----------------------------------------------------------------- 속성
     def _get_busy(self): return self._busy
+
+    # ---- 대화가 길어졌을 때 안내(너무 일찍 뜨지 않게: 요청 한 번의 입력이 10만 토큰을 넘으면 Haiku 단가가 약 5배라 그 직전에 알린다)
+    CONTEXT_WARN_TOKENS = 80_000
+
+    def _get_ctx_long(self): return self._ctx_long
+    contextLong = Property(bool, _get_ctx_long, notify=contextChanged)
+
+    def _set_ctx(self, on: bool) -> None:
+        if on != self._ctx_long:
+            self._ctx_long = on
+            self.contextChanged.emit()
+
+    @Slot()
+    def dismissContextHint(self) -> None:
+        self._ctx_dismissed = True
+        self._set_ctx(False)
+
+    @Slot()
+    def compactChat(self) -> None:
+        """대화 정리: 화면의 대화는 그대로 두고 AI의 기억만 비운 뒤, 다음 요청에 이전 대화 글(내 말·AI 답, 최근 6,000자)을 요약처럼 붙여 이어간다.
+        도구 결과·화면 읽기 내용이 빠져서 다음 요청부터 입력이 크게 줄어든다."""
+        if self._busy:
+            self.toast.emit("요청을 처리하는 중입니다. 끝난 뒤에 정리하세요.")
+            return
+        self.core.put(("reset",))
+        self._need_seed = True
+        self._ctx_dismissed = False
+        self._set_ctx(False)
+        self._add(kind="notice", level="info",
+                  text="대화를 정리했습니다. AI의 기억을 비우고, 다음 요청에 지금까지의 대화 글만 요약처럼 붙여 이어갑니다(화면 읽기·도구 결과는 빠져 비용이 줄어듭니다).")
     busy = Property(bool, _get_busy, notify=busyChanged)
 
     def _get_target(self): return self._target_title
@@ -503,6 +536,9 @@ class ChatController(QObject):
                 txt = "입력 %d · 출력 %d · 왕복 %d회" % (inp, t.output_tokens, d.get("num_turns", 0))
                 self._set("_status", "이번 요청: " + txt, self.statusChanged)
                 self._add(kind="footer", text=txt)
+                per_round = inp / max(1, int(d.get("num_turns", 1) or 1))  # 요청 안의 왕복 평균(마지막 왕복보다 작게 나오므로 안내는 보수적으로 늦게 뜬다)
+                if per_round >= self.CONTEXT_WARN_TOKENS and not self._ctx_dismissed:
+                    self._set_ctx(True)
                 if self.usage is not None:
                     try:
                         self.usage.record(self.settings.model, t)
@@ -1065,6 +1101,8 @@ class ChatController(QObject):
         self._recorder = HistoryRecorder(None, None, enabled=False)
         self.core.put(("reset",))  # AI 기억을 비운다
         self._need_seed = False
+        self._ctx_dismissed = False
+        self._set_ctx(False)
         self._refresh_convs()
 
     def _reset_view(self) -> None:
@@ -1089,6 +1127,8 @@ class ChatController(QObject):
         self._conv_id = cid
         self._recorder = HistoryRecorder(None, None, enabled=False)
         self.core.put(("reset",))  # 이전에 하던 AI 연결의 기억은 비운다(아래에서 대화 글로 이어간다)
+        self._ctx_dismissed = False
+        self._set_ctx(False)
         info = next((c for c in self._store.conversations() if c["id"] == cid), None)
         self._title = (info["title"] if info else "") or "이전 대화"
         self.titleChanged.emit()

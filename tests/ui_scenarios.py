@@ -204,6 +204,18 @@ def s_stream_history(tmp):
     assert "요청 1회" in rows[0]["text"] and "입력 150" in rows[0]["text"] and "출력 20" in rows[0]["text"] and "원)" in rows[0]["text"]
     ctl.setSetting("usd_krw", 1500)
     assert ctl.settingsMap["usd_krw"] == 1500
+    # 대화가 길어졌다는 안내: 요청 한 번의 왕복 평균 입력이 8만 토큰 이상일 때만 뜬다(작으면 안 뜸), 닫으면 다시 안 뜬다
+    assert not ctl.contextLong  # 위 요청은 입력 150이라 안 뜸
+    ctl._apply(Event("usage", {"turn": Usage(60000, 90000, 0, 100), "total": Usage(), "num_turns": 3}))  # 평균 5만/왕복
+    assert not ctl.contextLong
+    ctl._apply(Event("usage", {"turn": Usage(100000, 200000, 0, 100), "total": Usage(), "num_turns": 3}))  # 평균 10만/왕복
+    assert ctl.contextLong
+    ctl.dismissContextHint()
+    ctl._apply(Event("usage", {"turn": Usage(100000, 200000, 0, 100), "total": Usage(), "num_turns": 3}))
+    assert not ctl.contextLong  # 닫은 뒤에는 이 대화에서 다시 안 뜬다
+    ctl.compactChat()  # 정리: 화면 대화는 그대로, AI 기억은 비우고 다음 요청에 대화 글을 붙인다
+    assert ctl._need_seed and not ctl._ctx_dismissed and any("대화를 정리했습니다" in (it.get("text") or "") for it in ctl.chat.items)
+    assert "처음 요청입니다" in ctl._recap() and "대화를 정리했습니다" not in ctl._recap()
     # 진행 줄 하나, 실행 기록 하나
     assert kinds(ctl).count("progress") == 1 and ctl.runlog.rowCount() == 1 and ctl.runlog.items[0]["done"]
     # 대화 기록(암호화 저장소)에 남았고 제목이 붙었다

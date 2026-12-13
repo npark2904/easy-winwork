@@ -125,6 +125,20 @@ ApplicationWindow {
 
             ChatView { id: chat; Layout.fillWidth: true; Layout.fillHeight: true }
 
+            Rectangle {   // 대화가 길어졌을 때 안내(80,000토큰 이상일 때만, 닫으면 그 대화에서는 다시 안 뜸)
+                objectName: "ctxBanner"
+                Layout.fillWidth: true; visible: controller.contextLong && !controller.busy
+                implicitHeight: ctxRow.implicitHeight + 14; color: Theme.warnBg
+                Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.border }
+                RowLayout {
+                    id: ctxRow; x: 20; y: 7; width: parent.width - 40; spacing: 10
+                    Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.warn; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily
+                           text: "대화가 길어져 요청마다 드는 비용이 커졌습니다. 정리하면 AI 기억을 비우고 지금까지의 대화 글만 요약처럼 붙여 이어갑니다(화면의 대화는 그대로)." }
+                    AppButton { objectName: "btnCompact"; text: "정리해서 이어가기"; primary: true; onClicked: controller.compactChat() }
+                    AppButton { objectName: "btnCtxDismiss"; text: "닫기"; plain: true; onClicked: controller.dismissContextHint() }
+                }
+            }
+
             WindowBar { id: winBar; objectName: "winBar"; Layout.fillWidth: true; onAddRequested: controller.addWindowDialog(); onLeaveRequested: inputBar.focusInput() }
 
             InputBar { id: inputBar; Layout.fillWidth: true }
