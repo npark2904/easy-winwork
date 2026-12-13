@@ -71,4 +71,4 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - 사내 PC 검사기 `doc/EasyWinProbe/`(입력 방식 매트릭스 [specs/input_matrix.md](specs/input_matrix.md)).
 
 ## 10. 아직 없는 것
-실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, Office COM 어댑터(필수 아님), 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
+**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: 내 브라우저에 연결(로그인 그대로), 엑셀 COM 어댑터, 모델 계층화(정밀 단추·실패 신호 승격), 웹 서식 편집기 글쓰기, 고정 평가 묶음. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
