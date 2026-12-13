@@ -122,7 +122,10 @@ fields:
   locate: {id: 25, class: ThunderRT6TextBox}
   tab: {outer: 기본내역<최초 접수자}
   test_key: bill_company_code
-  lookup: {button: 계산업체 검색, code: 계산업체 숨은코드}
+  lookup:
+    button: 계산업체 검색
+    code: 계산업체 숨은코드
+    fills: [계산업체명, 계산업체 업종, 계산업체 지역, 계산업체 대표자, 계산업체 주소]
   description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
 - name: 계산업체 검색
   kind: button
@@ -144,7 +147,10 @@ fields:
   locate: {id: 29, class: ThunderRT6TextBox}
   tab: {outer: 기본내역<최초 접수자}
   test_key: bill_buyer_name
-  lookup: {button: 계산바이어 검색, code: 계산바이어 숨은코드}
+  lookup:
+    button: 계산바이어 검색
+    code: 계산바이어 숨은코드
+    fills: [계산바이어코드(표시)]
   description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
 - name: 계산바이어 검색
   kind: button
@@ -253,7 +259,10 @@ fields:
   aliases: [신청업체, 업체코드]
   test_key: applicant_code
   required: true
-  lookup: {button: 신청업체 검색, code: 신청업체 숨은코드}
+  lookup:
+    button: 신청업체 검색
+    code: 신청업체 숨은코드
+    fills: [신청업체명, 신청업체 업종, 신청업체 지역, 신청업체 대표자, 신청업체 주소]
   description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
 - name: 신청업체 업종
   kind: combo
@@ -337,7 +346,10 @@ fields:
   locate: {id: 62, class: ThunderRT6TextBox}
   tab: {outer: 기본내역<최초 접수자}
   test_key: delivery_code
-  lookup: {button: 납품업체 검색, code: 납품업체 숨은코드}
+  lookup:
+    button: 납품업체 검색
+    code: 납품업체 숨은코드
+    fills: [납품업체명, 납품업체 업종, 납품업체 지역, 납품업체 대표자, 납품업체 주소]
   description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
 - name: 납품업체 검색
   kind: button
@@ -354,7 +366,10 @@ fields:
   aliases: [바이어, buyer]
   test_key: buyer_name
   required: true
-  lookup: {button: 접수바이어 검색, code: 접수바이어 숨은코드}
+  lookup:
+    button: 접수바이어 검색
+    code: 접수바이어 숨은코드
+    fills: [바이어코드(표시)]
   description: '검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택'
 - name: 접수바이어 숨은코드
   kind: code

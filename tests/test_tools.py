@@ -367,3 +367,23 @@ def test_32bit_worker_ipc(mock: MockApp):
         assert g["code"] == "B0004", g
     finally:
         c.close()
+
+
+def test_search_filled_fields_cannot_be_typed_over(mock: MockApp):
+    """업체명처럼 검색이 채워 주는 칸은 직접 못 쓴다(덮어쓰면 코드와 이름이 어긋난 채 저장된다)."""
+    tb = toolbox(mock)
+    picked = tb.call("lookup", {"field": "신청업체 코드", "keyword": "가나섬유"})
+    assert picked["ok"], picked
+    for tool, args in [("set_field", {"field": "신청업체명", "value": "별나라섬유"}),
+                       ("set_field", {"field": "신청업체 지역", "value": "부산"}),
+                       ("select_option", {"field": "신청업체 업종", "option": "무역"}),
+                       ("set_field", {"field": "신청업체명", "value": ""})]:
+        r = tb.call(tool, args)
+        assert not r["ok"] and r["error"]["code"] == "auto_filled" and "신청업체 코드" in r["error"]["message"], r
+    same = tb.call("set_field", {"field": "신청업체명", "value": "(주)가나섬유"})  # 이미 그 값이면 성공
+    assert same["ok"] and same["method"] == "unchanged"
+    batch = tb.call("set_fields", {"items": [{"field": "신청업체명", "value": "별나라섬유"}, {"field": "Mill", "value": "가상밀"}]})
+    assert [f["field"] for f in batch["failed"]] == ["신청업체명"] and batch["done"] == 1
+    state = tb.call("get_state", {})
+    assert state["fields"]["신청업체명"] == "(주)가나섬유" and state["fields"]["신청업체 지역"] == "서울"
+    assert "신청업체명(자동)=" in state["text"]

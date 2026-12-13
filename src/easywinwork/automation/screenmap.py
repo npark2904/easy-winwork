@@ -42,6 +42,7 @@ class LookupRef(BaseModel):
     button: str | None = None
     code: str | None = None
     source_title: str | None = None
+    fills: list[str] = []  # 검색이 고르면서 함께 채우는 칸 이름(예: 업체명). 직접 쓰기를 막는다
 
 
 class Field(BaseModel):
@@ -93,6 +94,14 @@ class Screen(BaseModel):
 
     def model_post_init(self, _ctx):
         self._reindex()
+        for f in self.fields:
+            for n in (f.lookup.fills if f.lookup else []):
+                if n not in self._by_name:
+                    raise ValueError("'%s'의 lookup.fills에 없는 칸 이름: %s" % (f.name, n))
+
+    def filled_by(self, name: str) -> str | None:
+        """name이 어떤 검색 칸이 채워 주는 칸이면 그 검색 칸 이름."""
+        return next((f.name for f in self.fields if f.lookup and name in f.lookup.fills), None)
 
     def add_temp(self, f: Field) -> None:
         """임시 칸 등록(메모리만). 같은 이름의 임시 칸이 있으면 바꾼다. 지도에 있는 칸 이름과는 겹칠 수 없다."""

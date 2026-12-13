@@ -131,6 +131,9 @@ def build_screen(d: dict) -> dict:
             lk["button"] = btn
         if c.get("code_key") and c["code_key"] in names:
             lk["code"] = names[c["code_key"]]
+        fills = [names[k] for k in c.get("fill_keys", []) if k in names]
+        if fills:
+            lk["fills"] = fills
         f["lookup"] = lk
         f["description"] = "검색 연동 칸: 이름을 정확히 넣으면 코드가 채워지고, 아니면 검색 팝업으로 선택"
     return {"screen": d["screen"], "title": d["title"],

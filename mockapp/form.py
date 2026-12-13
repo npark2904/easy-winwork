@@ -594,6 +594,8 @@ class Form(FormBase):
                         "search": bool(getattr(c, "search", False)), "danger": bool(getattr(c, "danger", False)),
                         "lookup": (c.lookup or {}).get("source") if getattr(c, "lookup", None) else None,
                         "code_key": (c.lookup or {}).get("code_key") if getattr(c, "lookup", None) else None,
+                        "fill_keys": list((getattr(c, "lookup", None) or {}).get("also", {}))
+                                     + list(getattr((getattr(c, "lookup", None) or {}).get("fill"), "keys", [])),
                         "options": list(getattr(c, "options", []) or []),
                         "tab_names": list(c.tabs) if isinstance(c, SSTab) else None,
                         "columns": [col[0] for col in c.columns] if hasattr(c, "columns") else None,

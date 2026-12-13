@@ -57,6 +57,7 @@
 | `access_denied` | 권한 차이(대상이 관리자 권한, 워커는 일반 권한) → 관리자 워커 필요 |
 | `no_screen`, `unknown_screen` | 열린 업무 화면이 없음 / 화면 지도에 없는 화면 |
 | `no_result` | 검색 팝업 결과 없음 |
+| `auto_filled` | 검색이 채워 주는 칸(화면 지도 `lookup.fills`)에 직접 쓰려 함. 메시지에 써야 할 검색 칸 이름이 있음 |
 | `tab_failed`, `lookup_failed`, `open_failed`, `menu_failed` | 탭 전환·검색 팝업·화면 열기·메뉴 조작 실패 |
 | `needs_foreground` | 메시지 방식이 안 통해 실제 키 입력이 필요한데 사용자가 '화면 사용'을 허용하지 않음 |
 | `foreground_lost` | 실제 키 입력 도중 사용자가 다른 창을 골라 멈춤(일부만 입력됐을 수 있으니 다시 읽어 확인) |

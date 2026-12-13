@@ -259,6 +259,7 @@ class ILGeneralForm(Form):
             self.set_value(prefix + "_ceo", c[4])
             self.set_value(prefix + "_addr", c[5])
 
+        fill.keys = [prefix + "_" + k for k in ("name", "biz", "region", "ceo", "addr")]  # 화면 지도의 lookup.fills
         return fill
 
     def copy_applicant_to_bill(self):

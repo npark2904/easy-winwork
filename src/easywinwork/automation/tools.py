@@ -329,7 +329,7 @@ class Toolbox:
             f = sc.field(n)
             mark = ("*" if f.required else "") + ("(검색)" if f.kind == "lookup" else "") + \
                    ("(목록)" if f.kind == "combo" else "") + ("(날짜)" if f.kind == "date" else "")+ \
-                   ("(임시)" if f.temp else "")
+                   ("(임시)" if f.temp else "") + ("(자동)" if sc.filled_by(n) else "")
             if isinstance(v, bool):
                 v = "☑" if v else "☐"
             else:
@@ -380,8 +380,23 @@ class Toolbox:
             return self.t_read_grid(field)
         return {"field": f.name, "value": self.read(f)}
 
+    def _auto_filled(self, f: Field, value) -> dict | None:
+        """검색이 채워 주는 칸(업체명 등)은 직접 쓰지 않는다. 덮어쓰면 코드와 이름이 어긋난 채 저장될 수 있다.
+        쓸 값이 이미 들어 있으면 그대로 성공으로 돌려주고(None이면 써도 되는 칸), 아니면 거절한다."""
+        _, sc = self.s.current()
+        owner = sc.filled_by(f.name)
+        if owner is None:
+            return None
+        cur = self.read(f, self._prepare(f))
+        if f.kind != "check" and value is not None and str(value) != "" and same_value(f.kind, str(value), cur):
+            return {"field": f.name, "value": cur, "verified": True, "method": "unchanged"}
+        raise DriverError("'%s'은(는) '%s' 검색이 채워 주는 칸이라 직접 쓸 수 없습니다. '%s'를 lookup으로 검색해 고르세요. "
+                          "원하는 값이 검색에 없으면 사용자에게 알리고 묻습니다." % (f.name, owner, owner), "auto_filled")
+
     def t_set_field(self, field: str, value) -> dict:
         f = self.field(field)
+        if (same := self._auto_filled(f, value)) is not None:
+            return same
         if f.kind == "combo":
             return self.t_select_option(field, str(value))
         if f.kind == "check":
@@ -430,6 +445,8 @@ class Toolbox:
         f = self.field(field)
         if f.kind != "combo":
             raise DriverError("'%s'은 목록(콤보) 칸이 아닙니다." % f.name, "unsupported")
+        if (same := self._auto_filled(f, option)) is not None:
+            return same
         h = self._prepare(f)
         idx = inputs.combo_find(h, option)
         want = w.combo_items(h)[idx]
@@ -451,6 +468,7 @@ class Toolbox:
         f = self.field(field)
         if f.kind != "check":
             raise DriverError("'%s'은 체크 칸이 아닙니다." % f.name, "unsupported")
+        self._auto_filled(f, on)
         h = self._prepare(f)
         ctx = self.s.ctx(self.s.active_form())
         m, notes, need_fg = self._try_methods(f, "check", h, bool(on), ctx,
@@ -465,6 +483,8 @@ class Toolbox:
         if f.kind != "date":
             raise DriverError("'%s'은 날짜 칸이 아닙니다." % f.name, "unsupported")
         d = inputs.parse_date(date)
+        if (same := self._auto_filled(f, d.isoformat())) is not None:
+            return same
         h = self._prepare(f)
         ctx = self.s.ctx(self.s.active_form())
         m, notes, need_fg = self._try_methods(f, "date", h, d, ctx,
