@@ -91,6 +91,10 @@ def test_setup_wizard_cli_install_progress_error_cancel():
     run("wizard_cli")
 
 
+def test_switching_ai_provider_changes_models_and_texts():
+    run("provider_switch")
+
+
 def test_multi_window_chips_popup_mention_and_closed_window():
     run("multi_window")
 

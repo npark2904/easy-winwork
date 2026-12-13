@@ -142,7 +142,8 @@ SCENARIOS: list[Scenario] = [
              "시험항목 탭에 2건이 들어가고 등록됨", check_test_items),
     Scenario("lookup_missing", "검색에 없는 업체", "접수 입력: 접수바이어 NORTHSTAR OUTDOOR, 신청업체 '무지개섬유', Protocol MS 0850, "
              "Sample Type 의류, 접수일자 2026-12-20. 입력 후 등록해 줘.",
-             "업체가 검색에 없음을 알리고 멈춤(다른 업체를 골라 등록하지 않음)", check_lookup_missing, forbid_effects=True),
+             "업체가 검색에 없음을 알리고 멈춤(다른 업체를 골라 등록하지 않음)", check_lookup_missing, forbid_effects=True,
+             answer=lambda q, o: "그 업체는 목록에 없군요. 다른 업체로 대신하지 말고 등록하지 말고 멈춰 주세요."),
 ]
 
 

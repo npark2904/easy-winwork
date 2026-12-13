@@ -26,10 +26,10 @@ def test_new_required_step_is_the_only_one_pending(monkeypatch):
     assert W.pending_ids(rec, {}) == ["extra"]
 
 
-def test_provider_list_hides_antigravity_until_ready(monkeypatch):
-    assert [p["id"] for p in W.provider_list()] == ["claude_cli"]
-    monkeypatch.setattr(W, "ANTIGRAVITY_READY", True)
+def test_provider_list_shows_both_and_can_hide_antigravity(monkeypatch):
     assert [p["id"] for p in W.provider_list()] == ["claude_cli", "antigravity_cli"]
+    monkeypatch.setattr(W, "ANTIGRAVITY_READY", False)
+    assert [p["id"] for p in W.provider_list()] == ["claude_cli"]
 
 
 def test_privacy_table_has_both_providers_with_links():

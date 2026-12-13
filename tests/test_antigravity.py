@@ -1,0 +1,303 @@
+"""Antigravity CLI 연결(N6): 가짜 CLI(fake_agy.py)와 진짜 로컬 HTTP MCP 서버로 Runner를 시험한다. 실제 agy·구글 계정은 쓰지 않는다."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from easywinwork.agent.backends import antigravity_cli as A
+from easywinwork.agent.backends.mcp_http import McpHttpServer, split_pages
+from easywinwork.agent.types import ToolOutput, ToolSpec
+
+FAKE = str(Path(__file__).with_name("fake_agy.py"))
+SPEC = ToolSpec("get_thing", "가짜 조회", {"type": "object", "properties": {"zq_code": {"type": "string"}}, "required": ["zq_code"]})
+
+
+class IO:
+    def __init__(self):
+        self.events = []
+
+    def event(self, ev):
+        self.events.append(ev)
+
+    def of(self, kind):
+        return [e.data for e in self.events if e.kind == kind]
+
+
+class FakeExec:
+    """ToolExecutor 대신: Runner가 쓰는 부분만."""
+
+    def __init__(self):
+        self.io = IO()
+        self.calls, self.begun = [], []
+        self.escalate_cb = "이전 Runner가 남긴 것"
+        self.result = ToolOutput(json.dumps({"ok": True, "value": "X-1"}))
+        self.dynamic, self.targets, self.plan_first = True, {}, False
+
+    def specs(self):
+        return [SPEC]
+
+    def describe_targets(self):
+        return "(시험)"
+
+    def augment_request(self, text):
+        return text
+
+    def begin_request(self, precise=False):
+        self.begun.append(precise)
+
+    def run(self, name, args):
+        self.calls.append((name, args))
+        return self.result
+
+
+def make(tmp_path, stream=False, ex=None):
+    ex = ex or FakeExec()
+    r = A.AntigravityCliRunner(ex, "m-base", stream=stream, precise_model="m-precise",
+                               command=[sys.executable, FAKE], home=tmp_path / "home")
+    return ex, r
+
+
+def run(coro):
+    return asyncio.run(asyncio.wait_for(coro, 90))
+
+
+def texts(ex):
+    return [d["text"] for d in ex.io.of("text")]
+
+
+def test_tool_call_goes_through_executor_with_usage(tmp_path):
+    ex, r = make(tmp_path)
+
+    async def go():
+        await r.start()
+        used = await r.send('CALL get_thing {"zq_code": "AB"}')
+        await r.close()
+        return used
+
+    used = run(go())
+    assert ex.calls == [("get_thing", {"zq_code": "AB"})] and "X-1" in texts(ex)[0]
+    assert (used.input_tokens, used.output_tokens, used.cache_read_tokens) == (300, 12, 50)
+    u = ex.io.of("usage")[0]
+    assert u["num_turns"] == 1 and u["models"] == ["m-base"]
+    assert ex.io.of("done") == [{"subtype": "success"}]
+    assert ex.escalate_cb is None and ex.begun == [False]  # 대화 도중 모델을 못 바꾸므로 승격 신호는 끈다
+
+
+def test_home_config_restricts_tools_and_history_is_removed(tmp_path):
+    ex, r = make(tmp_path)
+    home = tmp_path / "home"
+
+    async def go():
+        await r.start()
+        cli, cfg = home / ".gemini" / "antigravity-cli", home / ".gemini" / "config"
+        settings = json.loads((cli / "settings.json").read_text(encoding="utf-8"))
+        assert settings["agentMode"] == "" and "command(*)" in settings["permissions"]["deny"]
+        agent = (cfg / "agents" / "eww" / "agent.md").read_text(encoding="utf-8")
+        assert "tools: []" in agent and "enable_mcp_tools: true" in agent
+        assert "get_thing" in agent and "zq_code" in agent  # 입력 형식을 지시문에 넣는다
+        server = json.loads((cfg / "mcp_config.json").read_text(encoding="utf-8"))["mcpServers"]["eww"]
+        assert server["serverUrl"].startswith("http://127.0.0.1:") and server["headers"]["Authorization"].startswith("Bearer ")
+        await r.send("ECHO hi")
+        assert list((cli / "brain").iterdir())
+        await r.close()
+        assert not (cli / "brain").exists() and not (cfg / "mcp_config.json").exists()
+
+    run(go())
+
+
+def test_second_instance_uses_another_home(tmp_path):
+    (_, a), (_, b) = make(tmp_path), make(tmp_path)
+
+    async def go():
+        await a.start()
+        await b.start()
+        assert a.home == tmp_path / "home" and b.home == tmp_path / "home-2"
+        await a.send("ECHO one")
+        await b.close()
+        assert list((a.home / ".gemini" / "antigravity-cli" / "brain").iterdir())  # 남의 기록을 지우지 않는다
+        await a.close()
+
+    run(go())
+    _, c = make(tmp_path)
+
+    async def again():
+        await c.start()
+        assert c.home == tmp_path / "home"  # 닫으면 잠금이 풀린다
+        await c.close()
+
+    run(again())
+
+
+def test_stream_deltas_and_images_tool(tmp_path):
+    ex, r = make(tmp_path, stream=True)
+
+    async def go():
+        await r.start()
+        await r.send("CALL get_request_images {}", images=[("image/png", "QUJD")])
+        await r.send("CALL get_request_images {}")  # 다음 요청에는 이전 그림이 남지 않는다
+        await r.close()
+
+    run(go())
+    deltas = ex.io.of("text_delta")
+    first = "".join(d["delta"] for d in deltas if d["msg_id"] == deltas[0]["msg_id"])
+    assert "images=1" in first and len(ex.io.of("text_end")) == 2 and not ex.io.of("text")
+    assert "붙인 그림이 없습니다" in "".join(d["delta"] for d in deltas)
+
+
+def test_precise_restarts_with_same_conversation(tmp_path):
+    ex, r = make(tmp_path)
+
+    async def go():
+        await r.start()
+        await r.send("ECHO a")
+        await r.send("ECHO b", precise=True)
+        await r.send("ECHO c")
+        await r.close()
+
+    run(go())
+    got = [t.split("|") for t in texts(ex)]
+    assert [g[1] for g in got] == ["model=m-base", "model=m-precise", "model=m-base"]
+    assert len({g[2] for g in got}) == 1  # 같은 대화
+    assert ex.begun == [False, True, False]
+
+
+def test_interrupt_is_quick_and_next_request_resumes(tmp_path):
+    ex, r = make(tmp_path, stream=True)
+
+    async def go():
+        await r.start()
+        await r.send("ECHO first")
+        conv = r.conversation_id
+        task = asyncio.create_task(r.send("HANG"))
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if any(d["delta"] == "생각 중" for d in ex.io.of("text_delta")):
+                break
+        t0 = time.monotonic()
+        await r.interrupt()
+        await task
+        assert time.monotonic() - t0 < 1.0
+        assert ex.io.of("done")[-1] == {"subtype": "interrupted"} and not ex.io.of("error")
+        await r.send("ECHO again")
+        assert r.conversation_id == conv
+        await r.close()
+
+    run(go())
+
+
+def test_crash_raises_with_stderr(tmp_path):
+    ex, r = make(tmp_path)
+
+    async def go():
+        await r.start()
+        with pytest.raises(RuntimeError, match="fake crash"):
+            await r.send("DIE")
+        await r.close()
+
+    run(go())
+
+
+def test_unexpected_tool_cuts_the_connection(tmp_path):
+    ex, r = make(tmp_path)
+
+    async def go():
+        await r.start()
+        with pytest.raises(RuntimeError, match="run_command"):
+            await r.send("BADTOOL")
+        assert r.proc is None
+        await r.close()
+
+    run(go())
+
+
+@pytest.mark.parametrize("mode,match", [("noagent", "도구를 제한"), ("autoapprove", "자동 승인")])
+def test_refuses_to_run_without_restrictions(tmp_path, monkeypatch, mode, match):
+    monkeypatch.setenv("FAKE_AGY", mode)
+    ex, r = make(tmp_path)
+
+    async def go():
+        try:
+            with pytest.raises(RuntimeError, match=match):
+                await r.start()
+                await r.send("ECHO x")
+        finally:
+            await r.close()
+
+    run(go())
+
+
+def test_auth_status_uses_exit_code_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(A.I, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(A, "agy_exe", lambda: "agy.exe")
+    seen = []
+
+    class R:
+        returncode = 0
+
+    monkeypatch.setattr(A.subprocess, "run", lambda args, **kw: (seen.append((args, kw["env"])), R)[1])
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    st = A.auth_status()
+    assert st == {"logged_in": True, "method": "google", "plan": "", "error": ""}
+    args, env = seen[0]
+    assert args[1:] == ["login", "--status"] and env["USERPROFILE"] == str(tmp_path / "agy" / "home")
+    assert "GEMINI_API_KEY" not in env and env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+    R.returncode = 1
+    assert A.auth_status()["logged_in"] is False
+
+
+# ---------------------------------------------------------------- 로컬 MCP 서버
+def _post(url, body, token):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + token,
+                                                                             "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.status, (json.loads(r.read() or b"null"))
+
+
+def test_mcp_requires_token_and_pages_long_results():
+    long = "".join("%05d 가나다라마바사아자차\n" % i for i in range(1500))  # 약 56KB
+    srv = McpHttpServer([SPEC], lambda n, a: ToolOutput(long, [("image/png", "QUJD")]))
+    srv.start()
+    try:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            _post(srv.url, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, "wrong")
+        assert e.value.code == 401
+        _, r = _post(srv.url, {"jsonrpc": "2.0", "id": 1, "method": "server/discover"}, srv.token)
+        assert r["error"]["code"] == -32601
+        _, r = _post(srv.url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, srv.token)
+        assert [t["name"] for t in r["result"]["tools"]] == ["get_thing", "read_more"]
+        call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_thing", "arguments": {}}}
+        _, r = _post(srv.url, call, srv.token)
+        content = r["result"]["content"]
+        assert content[1]["type"] == "image"
+        got, page = [], content[0]["text"]
+        while True:
+            assert len(page.encode("utf-8")) <= 8000
+            body, _, note = page.rpartition("\n[긴 결과를 나눠 보냄: ")
+            got.append(body)
+            if "read_more" not in note:
+                break
+            rid = note.split('result_id="')[1].split('"')[0]
+            part = int(note.split("part=")[1].split(")")[0])
+            _, r = _post(srv.url, {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                                   "params": {"name": "read_more", "arguments": {"result_id": rid, "part": part}}}, srv.token)
+            page = r["result"]["content"][0]["text"]
+        assert "".join(got) == long and len(got) > 5
+        _, r = _post(srv.url, {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                               "params": {"name": "nope", "arguments": {}}}, srv.token)
+        assert r["result"]["isError"]
+    finally:
+        srv.stop()
+
+
+def test_split_pages_keeps_every_character():
+    s = "가" * 10 + "abc\n" + "나" * 10
+    parts = split_pages(s, 12)
+    assert "".join(parts) == s and all(len(p.encode("utf-8")) <= 12 for p in parts)

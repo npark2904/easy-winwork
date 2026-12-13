@@ -35,7 +35,9 @@ class Settings:
     notify: bool = True  # 창이 비활성일 때 작업 완료·승인 필요를 알림(작업 표시줄 깜빡임·트레이 알림)
     usd_krw: int = 1400  # 사용 통계에서 달러를 원으로 환산할 때 쓰는 환율(원/달러). 추정용
     plan_first: bool = False  # 입력·등록 등 바꾸는 작업은 먼저 계획을 보여 주고 승인받은 뒤 실행
-    ai_provider: str = "claude_cli"  # 쓸 AI 연결: claude_cli(지금) | antigravity_cli(N6 실험 통과 후). 설정 마법사 1단계에서 고른다
+    ai_provider: str = "claude_cli"  # 쓸 AI 연결: claude_cli | antigravity_cli. 설정 마법사 1단계에서 고른다
+    agy_model: str = "gemini-4-hydrogen-high"  # antigravity_cli의 기본 모델(생각 깊이는 이름에 포함)
+    agy_model_precise: str = "gemini-4-neon-high"  # antigravity_cli의 정밀 단추 모델
     wizard_steps: dict = field(default_factory=dict)  # 설정 마법사 단계별 기록: {단계 id: "done" | "skipped"}. 기록이 없는 필수 단계만 다시 띄운다
     training_ack: list[str] = field(default_factory=list)  # '대화 학습 사용 끄기'를 확인했다고 누른 AI 제공사
 

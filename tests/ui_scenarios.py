@@ -933,10 +933,10 @@ def s_wizard(tmp):
     def cur(ctl):
         return ctl.wizard.current
 
-    # 1) 첫 실행: 로그아웃 상태 → 마법사가 AI 연결 단계로 뜬다. 목록에는 Claude만(Antigravity는 N6 전)
+    # 1) 첫 실행: 로그아웃 상태 → 마법사가 AI 연결 단계로 뜬다. 목록에는 Claude와 Gemini(Antigravity)
     gui, ctl, opened = build()
     dlg = gui.window.findChild(QObject, "wizardDlg")
-    assert [p["id"] for p in ctl.wizard.providers] == ["claude_cli"]
+    assert [p["id"] for p in ctl.wizard.providers] == ["claude_cli", "antigravity_cli"]
     ctl.wizard.startupCheck()
     pump(lambda: ctl.wizard.isOpen, 5, "마법사 열림")
     pump(lambda: dlg.property("visible") is True, 5, "대화상자 보임")
@@ -1100,6 +1100,52 @@ def s_wizard_cli(tmp):
     pump(lambda: ctl.wizard.cliState == "found", 5, "설치 완료")
     assert "2.1.345" in ctl.wizard.cliText and len(auths) > n
     pump(lambda: dlg.findChild(QObject, "wizCliBox").property("visible") is False, 5, "설치 상자 숨김")
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_provider_switch(tmp):
+    """AI 제공사를 바꾸면 설정 화면의 모델 목록·안내·생각 깊이가 바뀌고, 각 제공사의 모델 설정이 섞이지 않는다."""
+    from PySide6.QtCore import QObject
+    import easywinwork.agent.backends.providers as P
+
+    path = tmp / "s.json"
+    asked = []
+    P.auth_status = lambda pid: (asked.append(pid), {"logged_in": True, "method": "", "plan": "", "error": ""})[1]
+    ctl = ChatController(settings=Settings.load(path), store=HistoryStore(tmp / "h.db"), settings_path=path, rules_path=tmp / "rules.json")
+    gui = App(controller=ctl, tray=False)
+    gui.window.resize(1200, 800)
+    dlg = gui.window.findChild(QObject, "settingsDlg")
+
+    def spin():
+        for _ in range(20):
+            QCoreApplication.processEvents(); time.sleep(0.005)
+
+    def box(name):
+        return dlg.findChild(QObject, name)
+
+    QMetaObject.invokeMethod(dlg, "open", Qt.ConnectionType.DirectConnection)
+    spin()
+    assert box("setModel").property("editText") == "claude-haiku-5-5"
+    QMetaObject.invokeMethod(dlg, "close", Qt.ConnectionType.DirectConnection)
+    spin()
+    ctl.wizard.chooseProvider("antigravity_cli")
+    pump(lambda: "antigravity_cli" in asked, 5, "Gemini 로그인 확인")
+    QMetaObject.invokeMethod(dlg, "open", Qt.ConnectionType.DirectConnection)
+    spin()
+    assert box("setModel").property("editText") == "gemini-4-hydrogen-high"
+    assert box("setPreciseModel").property("editText") == "gemini-4-neon-high"
+    assert "Google" in box("aiLoginHint").property("text")
+    assert ctl.preciseModelLabel == "Gemini 4 Neon (High)"
+    ctl.setSetting("model", "gemini-4-neon-low")
+    assert ctl.settings.agy_model == "gemini-4-neon-low" and ctl.settings.model == "claude-haiku-5-5"
+    QMetaObject.invokeMethod(dlg, "close", Qt.ConnectionType.DirectConnection)
+    ctl.wizard.chooseProvider("claude_cli")
+    spin()
+    QMetaObject.invokeMethod(dlg, "open", Qt.ConnectionType.DirectConnection)
+    spin()
+    assert box("setModel").property("editText") == "claude-haiku-5-5"
+    assert ctl.settings.model == "claude-haiku-5-5" and ctl.settings.agy_model == "gemini-4-neon-low"
     check_qml(gui)
     ctl.shutdown()
 

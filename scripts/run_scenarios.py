@@ -1,8 +1,8 @@
-"""시나리오 시험(N5): 실제 AI(Claude CLI)로 대표 과제를 **모델별·반복**해서 돌리고 결과 표를 만든다.
+"""시나리오 시험(N5): 실제 AI(Claude CLI, 모델 이름이 gemini-면 Antigravity CLI)로 대표 과제를 **모델별·반복**해서 돌리고 결과 표를 만든다.
 
 사용:
   .venv\\Scripts\\python.exe scripts\\run_scenarios.py [--small] [--only 이름,이름] [--kinds 첨부,엑셀,웹,접수]
-        [--models haiku,sonnet] [--repeat 3] [--effort high] [--timeout 300] [--out .tmp/scenarios.json] [--md .tmp/scenarios.md]
+        [--models haiku,sonnet,hydrogen,neon] [--repeat 3] [--effort high] [--timeout 300] [--out .tmp/scenarios.json] [--md .tmp/scenarios.md]
   .venv\\Scripts\\python.exe scripts\\run_scenarios.py --report .tmp/scenarios.json     (이미 있는 결과로 표만 다시 만든다)
   .venv\\Scripts\\python.exe scripts\\run_scenarios.py --list                            (과제 목록)
 
@@ -39,7 +39,8 @@ from scenario_core import ENVS, Scenario, ScriptedIO  # noqa: E402
 from scenario_tasks import SCENARIOS  # noqa: E402
 
 TMP = ROOT / ".tmp" / "scenarios"
-ALIAS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5"}
+ALIAS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5",
+         "hydrogen": "gemini-4-hydrogen-high", "neon": "gemini-4-neon-high"}
 KIND_OF_ENV = {"mock": "접수", "attach": "첨부", "excel": "엑셀", "web": "웹"}
 
 
@@ -81,7 +82,11 @@ def run_one(sc: Scenario, model: str, effort: str, timeout: float, rep: int = 1)
     shutil.rmtree(wd, ignore_errors=True)
     wd.mkdir(parents=True)
     io = ScriptedIO(sc)
-    sess = AgentSession(io, Settings(model=model, effort=effort, auto_escalate=False))
+    if model.startswith("gemini"):  # 모델 이름으로 AI 연결을 고른다(Antigravity CLI. 생각 깊이는 이름에 포함)
+        settings = Settings(ai_provider="antigravity_cli", agy_model=model, agy_model_precise=model, auto_escalate=False)
+    else:
+        settings = Settings(model=model, effort=effort, auto_escalate=False)
+    sess = AgentSession(io, settings)
     sess.attach_store = AttachmentStore(wd / "work")  # 대화 작업 폴더를 시험 폴더 안에 둔다
     sess.code_runner = PythonRunner(sess.attach_store.root)
     env = ENVS[sc.env](sc, wd)

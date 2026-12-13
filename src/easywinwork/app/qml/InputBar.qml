@@ -332,7 +332,7 @@ Item {
                                 Accessible.name: "정밀 모드"
                                 ToolTip.visible: hovered; ToolTip.delay: 400
                                 ToolTip.text: controller.precise ? "켜짐: 다음 요청 하나를 " + controller.preciseModelLabel + " 모델로 처리합니다. 보내면 자동으로 꺼집니다."
-                                                                 : "켜고 보내면 그 요청 하나만 더 정확한 " + controller.preciseModelLabel + " 모델로 처리합니다. 사용량이 훨씬 많이 듭니다(단가 약 20배)." }
+                                                                 : "켜고 보내면 그 요청 하나만 더 정확한 " + controller.preciseModelLabel + " 모델로 처리합니다. " + controller.aiInfo.precise_cost }
                     Text { Layout.fillWidth: true; elide: Text.ElideRight; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
                            text: "Enter 전송 · Shift+Enter 줄바꿈 · @창 지정(←→ 조작/참조/해제) · /자주 쓰는 요청 · ↑이전 요청 · Ctrl+Shift+W 창 관리" }
                     AppButton {

@@ -1,6 +1,6 @@
 # 에이전트 코어 구조 (P3) — AI 회사·방식을 바꿀 수 있게
 
-> **AI 연결은 Claude CLI(Claude Agent SDK) 방식 하나다**(사용자 결정 2026-12-11: API 키를 받을 수 없어 구독 로그인으로 시작, 개인용이라 구독 사용 정책은 문제 삼지 않음). 2026-12-13에 Claude API·Gemini API 방식을 만들어 봤으나 실제 API로 검증할 수 없고 CLI와 같은 수준(스트리밍·긴 대화 처리 등)을 보장할 수 없어 **계획에서 제외하고 코드도 지웠다**(이유는 WORKLOG 7장).
+> **AI 연결은 구독 로그인 CLI 방식 둘이다**: Claude CLI(Claude Agent SDK, 기본)와 Antigravity CLI(Google, `agy`). 설정 마법사 1단계에서 고른다. 2026-12-13에 Claude API·Gemini API 방식을 만들어 봤으나 실제 API로 검증할 수 없고 CLI와 같은 수준(스트리밍·긴 대화 처리 등)을 보장할 수 없어 **계획에서 제외하고 코드도 지웠다**(이유는 WORKLOG 7장).
 > 이 문서는 "어디까지가 AI 방식에 따라 달라지는 부분이고, 어디부터가 우리 코드인가"의 경계를 정한다. 경계 구조는 그대로 두었다.
 
 ## 1. 한눈에 보기
@@ -11,6 +11,8 @@ GUI / 콘솔 채팅 (agent/chat.py, dev\AI_채팅.bat)
    ▼
 Runner (대화 진행자) ── 바꿀 수 있는 단위 ①
    │   ClaudeCliRunner (agent/backends/claude_cli.py) — 루프는 CLI가 돌리고, 도구는 같은 프로세스 MCP로 제공
+   │   AntigravityCliRunner (agent/backends/antigravity_cli.py) — 루프는 agy가 돌리고, 도구는 앱 안의 로컬 HTTP MCP(mcp_http.py)
+   │   설정의 ai_provider에 맞는 것을 backends/providers.py가 만든다(화면에 보일 모델 목록·안내 문구도 여기)
    ▼
 ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 공통
    │   워커 도구 + 대화형 도구(ask_user, propose_plan)
@@ -23,7 +25,7 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 
 ## 2. 지켜야 할 규칙
 
-1. **AI 회사의 SDK는 `agent/backends/` 안에서만 import한다.** 지금 `claude_agent_sdk`는 `backends/claude_cli.py`에만 있다. 다른 코드는 `agent/types.py`의 공통 형식만 쓴다.
+1. **AI 회사의 SDK는 `agent/backends/` 안에서만 import한다.** 지금 `claude_agent_sdk`는 `backends/claude_cli.py`에만 있다(Antigravity는 SDK 없이 CLI를 띄운다). 다른 코드는 `agent/types.py`의 공통 형식만 쓴다.
 2. **안전장치는 루프가 아니라 도구 실행층과 워커에 둔다.** 위험 동작 승인(실행층이 묻고 워커가 토큰 검사), 입력 후 다시 읽어 검증(워커), 비상정지(워커), 동작 로그(워커)가 여기에 해당한다. CLI 방식처럼 루프가 우리 손 밖에 있어도 그대로 동작한다.
 3. **승인 토큰은 AI에게 보이지 않는다.** 워커가 `needs_approval`을 돌려주면 실행층이 사용자에게 묻고, 승인되면 워커 특권 메서드 `issue_approval`로 1회용 토큰을 받아 다시 실행한다. AI에게 주는 도구 정의에서는 `approval` 인자를 빼고, AI가 토큰을 지어내 넘겨도 버린다. 도구 콘솔과 같은 방식이다.
 4. **도구 정의는 한 곳**(워커의 `list_tools` = `automation/tools.py`의 `TOOL_SPECS`, 대화형 도구는 `toolexec.INTERACTIVE_SPECS`)에 두고, MCP 도구 형식으로는 백엔드가 바꾼다.
@@ -104,12 +106,37 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 - **표시·통계**: 답변 끝 줄에 처리한 모델을 작게 보인다("모델 Haiku 5.5 → Sonnet 5.5"). 사용 통계는 요청마다 `modelUsage`의 **직전 값과의 차이**로 모델별 사용량·비용을 기록하고(CLI가 주는 값은 연결 전체의 누적), 요청 수는 모델이 둘이어도 1로 센다. 설정 창에 "모델별(이번 달)" 줄이 뜬다.
 - Haiku가 스스로 상위 모델에 묻는 도구는 없다.
 
+## 5-2. Antigravity CLI 방식 (`backends/antigravity_cli.py`, N6, 2026-12-13)
+
+개인 Google AI Pro·Ultra 로그인은 Antigravity CLI에서만 되고 그 SDK는 구독 로그인을 지원하지 않아, **CLI를 자식 프로세스로 띄우고 우리 도구를 MCP로 준다**. 아래는 agy 1.5.30에서 실험으로 확인한 것이며 **CLI 버전이 바뀌면 도구 제한부터 다시 시험한다**(문서에 없는 동작에 기댄다).
+
+| 항목 | 방식 |
+|---|---|
+| 실행 | `agy --input-format stream-json --output-format stream-json --agent eww --model <모델>`, 창 없이(`CREATE_NO_WINDOW`), 작업 폴더는 빈 임시 폴더 |
+| 설정 분리 | `USERPROFILE`·`HOME`을 `data/agy/home`으로 바꾼다. 로그인은 유지되고 사용자의 `~/.gemini`는 건드리지 않는다. 앱이 두 개 떠 있으면 `home-2`처럼 따로 쓴다(잠금 파일) |
+| 도구 제한 | 맞춤 에이전트 `eww`(`tools: []`, `enable_mcp_tools: true`) → 파일·셸·브라우저·하위 에이전트 도구가 선언되지 않는다. 남는 것은 `call_mcp_tool`·`list_resources`·`read_resource`·`manage_task`. 둘째 방어선으로 `permissions.deny`(read/write_file, command, read/execute/download_url) |
+| 시작 검사 | `agy agents`에 `eww`가 없으면 연결하지 않는다. `init.permission_mode`가 `request-review`가 아니면 끊는다. 허용 밖 도구가 성공하면 즉시 끊는다 |
+| 도구 통로 | 앱 안의 로컬 HTTP MCP(127.0.0.1 임의 포트, 연결마다 새 `Authorization: Bearer`). 닫을 때 인증값 파일을 지운다. 승인을 기다리는 동안 끊기지 않게 `timeoutSeconds: 3600`(200초 응답까지 실제 확인) |
+| 입력 형식 | CLI는 MCP 도구의 입력 형식을 AI에게 알려 주지 않으므로(지연 로딩) **도구 목록과 입력 형식 전체를 에이전트 지시문에 넣는다** |
+| 큰 결과 | 약 1만 바이트를 넘는 결과는 CLI가 파일로 떼어 AI가 못 읽는다 → 8,000바이트 이하로 나눠 주고 `read_more`로 다음 쪽 |
+| 붙인 그림 | 사용자 메시지는 글자만 받으므로 `get_request_images` 도구 결과(이미지)로 준다 |
+| 중지 | 프로세스를 끈다(0.06초). 다음 요청은 `--conversation <id>`로 같은 대화에 이어 붙인다 |
+| 모델 | 기본 `gemini-4-hydrogen-high`, 정밀 `gemini-4-neon-high`(생각 깊이가 이름에 붙음, 설정에서 교체). 정밀은 입력창 '정밀' 단추만: 프로세스를 새 모델로 다시 띄워 같은 대화를 잇는다. 실패 신호에 따른 자동 전환(5-1)은 요청 도중 모델을 못 바꿔 없다 |
+| 대화 기록 | CLI의 저장을 끌 수 없어 연결을 열고 닫을 때 전용 홈의 `brain/`·`conversations/`·로그를 지운다(앱이 비정상 종료하면 다음 시작 때 지워진다) |
+| 사용량 | 단계별 토큰을 합산. 요금표가 없어 금액은 계산하지 않는다 |
+| 기타 | `AGY_CLI_DISABLE_AUTO_UPDATE=true`("1"은 안 됨), API 키 환경변수는 넘기지 않는다. 로그인 확인은 `agy login --status` 종료 코드만 본다(출력에 이메일이 있음) |
+
+약관([FAQ](https://antigravity.google/docs/faq/)·[추가 약관](https://antigravity.google/terms) 6항): 수정하지 않은 CLI를 헤드리스로 띄우고 MCP·맞춤 에이전트를 붙이는 것은 허용. OAuth 토큰 직접 사용, 모델 중계, **여러 사용자의 한 계정 공유는 금지**. 개인 계정의 대화는 끄지 않으면 학습에 쓰일 수 있다.
+
+시험: `tests/test_antigravity.py`(가짜 CLI `tests/fake_agy.py` + 진짜 로컬 MCP 서버). 실제 AI 확인은 [SCENARIOS.md](../SCENARIOS.md).
+
 ## 6. API 방식은 하지 않는다 (2026-12-13 결정)
 
 Claude API·Gemini API 방식(우리 도구 루프)은 계획에서 뺐다. 필요하면 git 기록 `74c5fc4`에 만들어 본 코드(`agent/loop.py`, `backends/claude_api.py`·`gemini.py`)가 있다. 사외 AI 승인이 안 나는 등 방식을 바꿔야 할 때는 이 구조의 경계(Runner·ToolExecutor)를 쓰면 된다.
 
-## 7. 구현 상태 (2026-12-11)
+## 7. 구현 상태
 
+- [x] (2026-12-13) Antigravity CLI 방식(5-2): 가짜 CLI 자동 시험 통과, 실제 agy + MockApp 평가 확인. **화면의 로그인 단추(`agy login`)는 실제로 눌러 보지 않았다**(개발 PC가 이미 로그인됨)
 - [x] `agent/types.py`, `agent/toolexec.py`, `agent/prompt.py`, `agent/backends/claude_cli.py`, `agent/chat.py`
 - [x] `tests/test_agent.py`: 가짜 워커·가짜 사용자로 승인·거절·계획 승인·계획 후 입력 시 재승인·캡처 이미지·여러 대상·CLI 설정 잠금
 - [x] 실제 CLI + MockApp 확인(콘솔, Haiku 5.5): 화면·칸 값 조회 / 입력 후 필수값 누락을 스스로 지적하고 멈춤 / "바로 등록" 요청 시 계획 승인 카드 → 거절하면 등록하지 않음 / 대화 기록 파일이 남지 않음. 첫 요청 입력 약 1.2만 토큰, 이후 대부분 캐시 읽기, 응답 3~7초

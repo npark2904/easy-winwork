@@ -1,0 +1,69 @@
+"""AI 제공사(설정 ai_provider)별 차이를 한곳에: 화면에 보일 이름·모델 목록, 로그인 확인, Runner 만들기.
+
+새 제공사는 Runner 파일을 만들고 여기에 더한다. AI 회사 SDK를 쓰는 Runner는 필요할 때만 import한다.
+"""
+from __future__ import annotations
+
+INFO = {
+    "claude_cli": {
+        "name": "Claude",
+        "login_hint": "Claude 구독 계정으로 로그인합니다(브라우저가 열립니다). API 키 방식은 나중에 필요할 때 설정합니다.",
+        "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
+        "precise_models": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
+        "model_key": "model", "precise_key": "model_precise",
+        "has_effort": True, "auto_escalate": True,
+        "precise_cost": "사용량이 훨씬 많이 듭니다(단가 약 20배).",
+        "usage_note": "금액은 AI 회사 API 요금표로 환산한 추정값입니다. Claude 구독(Pro/Max)으로 로그인해 쓰는 중이라면 실제 청구 금액이 아니라 "
+                      "'API로 썼다면 이만큼'이라는 참고용 숫자이고, 실제로는 구독 한도 안에서 사용됩니다. 숫자만 저장하며 대화 내용은 담지 않습니다.",
+    },
+    "antigravity_cli": {
+        "name": "Gemini",
+        "login_hint": "Google 구독 계정으로 로그인합니다(Antigravity CLI, 브라우저가 열립니다). 한 계정을 여러 사람이 함께 쓸 수 없습니다.",
+        "models": ["gemini-4-hydrogen-%s" % e for e in ("low", "medium", "high", "xhigh")]
+                  + ["gemini-4-neon-%s" % e for e in ("low", "medium", "high", "xhigh")],
+        "precise_models": ["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-4-hydrogen-xhigh"],
+        "model_key": "agy_model", "precise_key": "agy_model_precise",
+        "has_effort": False,  # 생각 깊이는 모델 이름에 들어 있다
+        "auto_escalate": False,  # 요청 도중에는 모델을 바꿀 수 없어 '정밀' 단추만 지원한다
+        "precise_cost": "사용량이 더 많이 듭니다.",
+        "usage_note": "Gemini는 요금표가 없어 금액을 계산하지 않고 토큰 수만 셉니다. 남은 구독 한도는 Antigravity에서 확인하세요. "
+                      "숫자만 저장하며 대화 내용은 담지 않습니다.",
+    },
+}
+
+
+def info(provider: str) -> dict:
+    return INFO.get(provider) or INFO["claude_cli"]
+
+
+def current_models(settings) -> tuple[str, str]:
+    """(기본 모델, 정밀 모델): 고른 제공사의 설정 값."""
+    i = info(settings.ai_provider)
+    return getattr(settings, i["model_key"]), getattr(settings, i["precise_key"])
+
+
+def auth_status(provider: str) -> dict:
+    if provider == "antigravity_cli":
+        from . import antigravity_cli as m
+    else:
+        from . import claude_cli as m
+    return m.auth_status()
+
+
+def start_login(provider: str):
+    if provider == "antigravity_cli":
+        from . import antigravity_cli as m
+    else:
+        from . import claude_cli as m
+    return m.start_login()
+
+
+def make_runner(execu, settings, stream: bool):
+    model, precise = current_models(settings)
+    if settings.ai_provider == "antigravity_cli":
+        from .antigravity_cli import AntigravityCliRunner
+
+        return AntigravityCliRunner(execu, model, stream=stream, precise_model=precise)
+    from .claude_cli import ClaudeCliRunner
+
+    return ClaudeCliRunner(execu, model, settings.effort, stream=stream, precise_model=precise)

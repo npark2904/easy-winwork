@@ -9,8 +9,17 @@ Dialog {
     anchors.centerIn: parent
     width: Math.min(560, parent.width - 40)
     standardButtons: Dialog.NoButton
-    onAboutToShow: { controller.refreshAuth(); controller.refreshUsage(); controller.refreshBrowserStatus() }
+    onAboutToShow: { syncModels(); controller.refreshAuth(); controller.refreshUsage(); controller.refreshBrowserStatus() }
     readonly property var s: controller.settingsMap
+    readonly property var ai: controller.aiInfo
+    property bool syncing: false  // 목록을 바꾸는 동안 상자의 글자 변화가 설정에 저장되지 않게
+    function syncModels() {
+        syncing = true
+        modelBox.model = controller.aiInfo.models; modelBox.editText = controller.settingsMap.model
+        preciseBox.model = controller.aiInfo.precise_models; preciseBox.editText = controller.settingsMap.model_precise
+        syncing = false
+    }
+    Component.onCompleted: syncModels()
     background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     header: Text { text: "설정"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
 
@@ -28,21 +37,20 @@ Dialog {
                    color: controller.authOk ? Theme.ok : Theme.warn }
             AppButton { text: controller.authOk ? "다시 로그인" : "로그인"; primary: !controller.authOk; onClicked: controller.login() }
         }
-        Text { text: "Claude 구독 계정으로 로그인합니다(브라우저가 열립니다). API 키 방식은 나중에 필요할 때 설정합니다."
+        Text { objectName: "aiLoginHint"; text: dlg.ai.login_hint
                wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
         GridLayout {
             columns: 2; columnSpacing: 12; rowSpacing: 8; Layout.fillWidth: true
             Text { text: "모델"; color: Theme.text; font.family: Theme.fontFamily }
             AppComboBox {
+                id: modelBox; objectName: "setModel"
                 Layout.fillWidth: true; editable: true
-                model: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
-                onEditTextChanged: controller.setSetting("model", editText)
-                Component.onCompleted: editText = dlg.s.model
+                onEditTextChanged: if (!dlg.syncing) controller.setSetting("model", editText)
                 font.family: Theme.fontFamily
             }
-            Text { text: "생각 깊이(effort)"; color: Theme.text; font.family: Theme.fontFamily }
+            Text { text: "생각 깊이(effort)"; visible: dlg.ai.has_effort; color: Theme.text; font.family: Theme.fontFamily }
             AppComboBox {
-                Layout.fillWidth: true
+                Layout.fillWidth: true; visible: dlg.ai.has_effort
                 model: ["low", "medium", "high", "xhigh", "max"]
                 currentIndex: Math.max(0, model.indexOf(dlg.s.effort))
                 onActivated: controller.setSetting("effort", currentText)
@@ -50,15 +58,14 @@ Dialog {
             }
             Text { text: "정밀 모델"; color: Theme.text; font.family: Theme.fontFamily }
             AppComboBox {
+                id: preciseBox; objectName: "setPreciseModel"
                 Layout.fillWidth: true; editable: true
-                model: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]
-                onEditTextChanged: controller.setSetting("model_precise", editText)
-                Component.onCompleted: editText = dlg.s.model_precise
+                onEditTextChanged: if (!dlg.syncing) controller.setSetting("model_precise", editText)
                 font.family: Theme.fontFamily
                 ToolTip.visible: hovered; ToolTip.text: "입력창의 '정밀' 단추나 실패 신호 때 요청 하나 동안 쓰는 모델(기본 모델보다 사용량이 훨씬 많음). 생각 깊이는 기본과 같습니다."
             }
-            Text { text: "어려우면 자동으로 정밀"; color: Theme.text; font.family: Theme.fontFamily }
-            AppSwitch { checked: dlg.s.auto_escalate; onToggled: controller.setSetting("auto_escalate", checked)
+            Text { text: "어려우면 자동으로 정밀"; visible: dlg.ai.auto_escalate; color: Theme.text; font.family: Theme.fontFamily }
+            AppSwitch { visible: dlg.ai.auto_escalate; checked: dlg.s.auto_escalate; onToggled: controller.setSetting("auto_escalate", checked)
                      text: checked ? "묻지 않고 전환" : "카드로 묻기"; font.family: Theme.fontFamily }
             Text { text: "대화 기록 저장"; color: Theme.text; font.family: Theme.fontFamily }
             AppSwitch { checked: dlg.s.history_enabled; onToggled: controller.setSetting("history_enabled", checked)
@@ -162,7 +169,7 @@ Dialog {
             }
         }
         Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
-               text: "금액은 AI 회사 API 요금표로 환산한 추정값입니다. Claude 구독(Pro/Max)으로 로그인해 쓰는 중이라면 실제 청구 금액이 아니라 'API로 썼다면 이만큼'이라는 참고용 숫자이고, 실제로는 구독 한도 안에서 사용됩니다. 숫자만 저장하며 대화 내용은 담지 않습니다." }
+               text: dlg.ai.usage_note }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
         RowLayout {
             Layout.fillWidth: true

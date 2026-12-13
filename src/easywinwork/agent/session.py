@@ -413,7 +413,7 @@ class AgentSession:
 
         dynamic=True(GUI)면 창을 대화 중에 더하고 빼도 Runner를 다시 만들지 않는다(AI 대화 기억 유지).
         """
-        from .backends.claude_cli import ClaudeCliRunner
+        from .backends import providers
 
         for c in self.clients:  # 설정이 바뀌었을 수 있다
             try:
@@ -447,7 +447,7 @@ class AgentSession:
         execu._announced = 0  # 새 AI 연결은 앞선 첨부를 모르므로 목록을 다시 알린다
         execu.rules = self.rules
         execu.conversation = self.conversation_name
-        return ClaudeCliRunner(execu, self.settings.model, self.settings.effort, stream=stream, precise_model=self.settings.model_precise)
+        return providers.make_runner(execu, self.settings, stream)
 
     # ------------------------------------------------------------ 중지
     def stop_workers(self, reason: str = "사용자 중지") -> None:

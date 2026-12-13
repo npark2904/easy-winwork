@@ -24,8 +24,10 @@ class Thresholds:
 
 
 def model_label(model: str) -> str:
-    """claude-haiku-5-5 → Haiku 5.5 (화면 표시용). 모르는 이름은 그대로."""
+    """claude-haiku-5-5 → Haiku 5.5, gemini-4-neon-high → Gemini 4 Neon (High) (화면 표시용). 모르는 이름은 그대로."""
     parts = (model or "").split("-")
+    if len(parts) == 4 and parts[0] == "gemini":
+        return "Gemini %s %s (%s)" % (parts[1], parts[2].capitalize(), "XHigh" if parts[3] == "xhigh" else parts[3].capitalize())
     if len(parts) >= 3 and parts[0] == "claude":
         return "%s %s" % (parts[1].capitalize(), ".".join(p for p in parts[2:] if p.isdigit())) if any(p.isdigit() for p in parts[2:]) else parts[1].capitalize()
     return model or "?"

@@ -28,6 +28,7 @@ from ..agent.history import HistoryRecorder, HistoryStore
 from ..agent.session import AgentSession, browser_kind, find_app_for_window, known_apps
 from ..agent.settings import Settings
 from ..agent.usage import DEFAULT_PATH as USAGE_PATH, UsageStore
+from ..agent.backends import providers
 from ..agent.types import Event
 from ..knowledge.rules import RuleStore
 from .learn import LearnController
@@ -282,7 +283,12 @@ class ChatController(QObject):
 
     @Property(str, notify=settingsChanged)
     def preciseModelLabel(self) -> str:
-        return model_label(self.settings.model_precise)
+        return model_label(providers.current_models(self.settings)[1])
+
+    @Property("QVariantMap", notify=settingsChanged)
+    def aiInfo(self):
+        """고른 AI에 따라 달라지는 화면 값(이름·모델 목록·안내 문구)."""
+        return dict(providers.info(self.settings.ai_provider))
 
     def _get_target(self): return self._target_title
     targetTitle = Property(str, _get_target, notify=targetChanged)
@@ -329,10 +335,12 @@ class ChatController(QObject):
     @Slot()
     def refreshAuth(self) -> None:
         """로그인 상태를 백그라운드에서 확인한다."""
-        def work():
-            from ..agent.backends.claude_cli import auth_status
+        pid = self.settings.ai_provider
 
-            self._authDone.emit(auth_status())
+        def work():
+            st = providers.auth_status(pid)
+            if pid == self.settings.ai_provider:  # 확인하는 사이에 제공사를 바꿨으면 버린다
+                self._authDone.emit(st)
 
         threading.Thread(target=work, daemon=True, name="eww-auth").start()
 
@@ -341,25 +349,26 @@ class ChatController(QObject):
         self._auth_ok = bool(st.get("logged_in"))
         plan = ("(%s)" % st["plan"]) if st.get("plan") else ""
         if self._startup_auth and not self._auth_ok:
-            self._add(kind="notice", level="warn", text="AI에 로그인되어 있지 않습니다. 왼쪽 아래 **설정 → AI 연결 → 로그인**을 눌러 Claude 계정으로 로그인하세요(브라우저가 열립니다).")
+            self._add(kind="notice", level="warn", text="AI에 로그인되어 있지 않습니다. 왼쪽 아래 **설정 → AI 연결 → 로그인**을 눌러 %s 계정으로 로그인하세요(브라우저가 열립니다)."
+                      % providers.info(self.settings.ai_provider)["name"])
         self._startup_auth = False
         self._auth_text = ("로그인됨 %s" % plan).strip() if self._auth_ok else "로그인이 필요합니다" + (": " + st["error"] if st.get("error") else "")
         self.authChanged.emit()
 
     @Slot()
     def login(self) -> None:
-        """브라우저를 열어 Claude 로그인을 시작하고, 끝날 때까지 기다렸다가 상태를 다시 확인한다."""
+        """브라우저를 열어 고른 AI의 로그인을 시작하고, 끝날 때까지 기다렸다가 상태를 다시 확인한다."""
+        pid = self.settings.ai_provider
+
         def work():
             try:
-                from ..agent.backends.claude_cli import auth_status, start_login
-
-                p = start_login()
-                self.toast.emit("브라우저에서 Claude 로그인을 마쳐 주세요.")
+                p = providers.start_login(pid)
+                self.toast.emit("브라우저에서 %s 로그인을 마쳐 주세요." % providers.info(pid)["name"])
                 try:
                     p.wait(timeout=300)
                 except Exception:  # noqa: BLE001
                     p.kill()
-                self._authDone.emit(auth_status())
+                self._authDone.emit(providers.auth_status(pid))
             except Exception as e:  # noqa: BLE001
                 self.toast.emit("로그인을 시작하지 못했습니다: %s" % e)
 
@@ -392,7 +401,7 @@ class ChatController(QObject):
                 {"label": "전체", "text": self._fmt_usage(r["total"], krw)
                  + (" (%s부터)" % time.strftime("%Y-%m-%d", time.localtime(r["since"])) if r["since"] else "")}]
         mm = self.usage.by_model(time.mktime(time.strptime(time.strftime("%Y-%m-01"), "%Y-%m-%d")))
-        if len(mm) > 1 or any(x["model"] != self.settings.model for x in mm):
+        if len(mm) > 1 or any(x["model"] != providers.current_models(self.settings)[0] for x in mm):
             rows.append({"label": "모델별(이번 달)", "text": " / ".join(
                 "%s %s회 · $%.4f" % (model_label(x["model"]), format(x["requests"], ","), x["cost"]) for x in mm)})
         if r["month"]["requests"]:
@@ -411,7 +420,8 @@ class ChatController(QObject):
     @Property("QVariantMap", notify=settingsChanged)
     def settingsMap(self):
         s = self.settings
-        return {"model": s.model, "effort": s.effort, "model_precise": s.model_precise, "auto_escalate": s.auto_escalate, "history_enabled": s.history_enabled,
+        model, precise = providers.current_models(s)
+        return {"model": model, "effort": s.effort, "model_precise": precise, "auto_escalate": s.auto_escalate, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
                 "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "theme": s.theme, "font_scale": s.font_scale,
@@ -572,7 +582,7 @@ class ChatController(QObject):
                     self._set_ctx(True)
                 if self.usage is not None:
                     try:
-                        by_model = d.get("by_model") or {self.settings.model: t}
+                        by_model = d.get("by_model") or {providers.current_models(self.settings)[0]: t}
                         self.usage.record_request(by_model)
                     except Exception:  # noqa: BLE001 - 통계 기록 문제로 대화가 막히면 안 된다
                         pass
@@ -1184,6 +1194,16 @@ class ChatController(QObject):
 
         threading.Thread(target=work, daemon=True, name="eww-web-open").start()
 
+    def providerChanged(self) -> None:
+        """AI 제공사를 바꿨을 때: 로그인 상태를 다시 확인하고, 다음 요청부터 새 연결을 쓴다(지금까지의 글은 새 AI에 참고로 전달)."""
+        self._auth_ok, self._auth_text = False, "확인 중…"
+        self.authChanged.emit()
+        self.settingsChanged.emit()
+        if not self._busy:
+            self.core.put(("reset",))
+            self._need_seed = bool(self.chat.items)
+        self.refreshAuth()
+
     def applySettings_quiet(self) -> None:
         try:
             self.settings.save(self._settings_path) if self._settings_path else self.settings.save()
@@ -1633,6 +1653,8 @@ class ChatController(QObject):
     @Slot(str, "QVariant")
     def setSetting(self, key: str, value) -> None:
         s = self.settings
+        if key in ("model", "model_precise"):  # 고른 AI의 설정 칸에 넣는다
+            key = providers.info(s.ai_provider)["model_key" if key == "model" else "precise_key"]
         if key == "allowed_apps":
             s.allowed_apps = [x.strip() for x in str(value).split(",") if x.strip()]
         elif hasattr(s, key):

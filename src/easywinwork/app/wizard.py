@@ -12,8 +12,8 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
-# Antigravity CLI(Google)는 doc/specs/planned.md N6의 실험을 통과해 구현되면 True로 바꾼다. 그 전에는 마법사 목록에 보이지 않는다.
-ANTIGRAVITY_READY = False
+# Antigravity CLI(Google) 연결을 마법사 목록에 보일지. 실험·구현이 끝나 켰다(N6). 문제가 생기면 False로 끈다.
+ANTIGRAVITY_READY = True
 
 
 @dataclass(frozen=True)
@@ -373,6 +373,7 @@ class SetupWizard(QObject):
             self.c.settings.ai_provider = pid
             self._save()
             self.refreshCli()
+            self.c.providerChanged()
             self.stepsChanged.emit()
 
     @Slot()

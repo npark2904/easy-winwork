@@ -142,11 +142,17 @@ def main(argv=None) -> int:
                 print("⚠ " + r["warning"])
             targets.append(Target(name, c, "창 '%s' (화면 지도: %s)" % (r["title"], app)))
 
-        from .backends.claude_cli import DEFAULT_EFFORT, DEFAULT_MODEL, ClaudeCliRunner
-
         execu = ToolExecutor(targets, io)
-        runner = ClaudeCliRunner(execu, a.model or DEFAULT_MODEL, a.effort or DEFAULT_EFFORT)
-        print("AI: Claude CLI 방식(구독 로그인), 모델 %s, effort %s" % (runner.options.model, runner.options.effort))
+        if a.model and a.model.startswith("gemini"):  # Antigravity CLI(Google 구독). 생각 깊이는 모델 이름에 포함
+            from .backends.antigravity_cli import AntigravityCliRunner
+
+            runner = AntigravityCliRunner(execu, a.model)
+            print("AI: Antigravity CLI 방식(구독 로그인), 모델 %s" % a.model)
+        else:
+            from .backends.claude_cli import DEFAULT_EFFORT, DEFAULT_MODEL, ClaudeCliRunner
+
+            runner = ClaudeCliRunner(execu, a.model or DEFAULT_MODEL, a.effort or DEFAULT_EFFORT)
+            print("AI: Claude CLI 방식(구독 로그인), 모델 %s, effort %s" % (runner.options.model, runner.options.effort))
 
         async def go():
             try:

@@ -21,7 +21,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 | 폴더 | 역할 |
 |---|---|
 | `src/easywinwork/app` | 채팅 화면(QML 컴포넌트 `app/qml/`), `controller.py`(화면↔코어), 창 선택기, 강조 덮개, 화면 지도 편집기 |
-| `src/easywinwork/agent` | `session.py` 대상·창 관리, `toolexec.py` **도구 실행층**(승인·참조 전용·계획 대조·첨부·규칙), `backends/claude_cli.py` AI 연결, `backends/install.py`·`*_install.py`·`installers.py` AI 연결 프로그램(CLI) 설치기, `prompt.py`, `pyrun.py` 제한 실행기, `attach_store.py` 첨부, `history.py` 대화 기록, `usage.py` 사용 통계, `settings.py` |
+| `src/easywinwork/agent` | `session.py` 대상·창 관리, `toolexec.py` **도구 실행층**(승인·참조 전용·계획 대조·첨부·규칙), `backends/claude_cli.py`·`antigravity_cli.py`(+`mcp_http.py`) AI 연결, `backends/providers.py` 제공사 선택, `backends/install.py`·`*_install.py`·`installers.py` AI 연결 프로그램(CLI) 설치기, `prompt.py`, `pyrun.py` 제한 실행기, `attach_store.py` 첨부, `history.py` 대화 기록, `usage.py` 사용 통계, `settings.py` |
 | `src/easywinwork/automation` | 워커(`worker.py`), 도구 정의(`tools.py`), 화면 지도 적용(`screenmap.py`), 일반 모드(`generic.py`, UI Automation `uia.py`), 입력(`inputs.py`), 안전(`safety.py`: 승인 토큰·비상정지·로그) |
 | `src/easywinwork/web` | "웹 열기" 전용 브라우저(CDP)·"내 브라우저에 연결"(`mybrowser.py`)과 `web_*` 도구 |
 | `src/easywinwork/knowledge` | 규칙 사전(`rules.py`), 학습한 칸 이름(`learned.py`) |
@@ -31,11 +31,11 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 | `tests/` | 자동 시험(가짜 워커·가짜 서버·화면 시나리오·MockApp 통합) |
 
 ## 3. AI 연결
-**Claude CLI(Claude Agent SDK) 방식 하나**입니다(구독 로그인, 설정 → AI 연결 → 로그인). 구조와 규칙은 [specs/agent.md](specs/agent.md).
+**구독 로그인 CLI 방식 둘**입니다: Claude CLI(Claude Agent SDK, 기본)와 Antigravity CLI(Google, Gemini 모델). 설정 마법사 1단계에서 고르고 설정 → AI 연결에서 로그인합니다. 구조와 규칙은 [specs/agent.md](specs/agent.md).
 - 기본 모델 `claude-haiku-5-5`, effort `high`(설정에서 변경). **모델 계층화**: 입력창 `정밀` 단추(요청 하나만 Sonnet 5.5, 보내면 꺼짐)와 실패 신호(재검증 불일치 2회·같은 오류 3회·계획 없이 도구 40회 초과)가 나면 카드로 물어 정밀 모델로 이어가고(설정 `auto_escalate`면 묻지 않음) 요청이 끝나면 기본으로 복귀, 답변마다 모델 표시, 사용 통계는 모델별([specs/agent.md](specs/agent.md) 5-1). 도구는 같은 프로세스 MCP로 제공하고, CLI 기본 도구·사용자 설정은 끄며, 대화 기록을 디스크에 남기지 않고, 배포판에서 터미널 창을 숨깁니다.
 - 안전장치는 모두 **도구 실행층·워커**에 있어 AI 방식과 무관합니다. AI 회사 SDK는 `agent/backends/` 밖에서 import하지 않습니다.
 - 연결이 끊기면 다음 요청에서 자동으로 다시 연결하고 지금까지의 대화 글을 참고용 데이터로 다시 전달합니다(AI 기억은 프로그램 안에만 있음).
-- API 방식(Claude API·Gemini API)은 하지 않기로 했습니다(2026-12-13, [WORKLOG.md](WORKLOG.md) 7장). 구독 로그인으로 쓰는 Antigravity CLI(Google) 방식은 다음에 만들 것입니다([specs/planned.md](specs/planned.md) N6).
+- API 방식(Claude API·Gemini API)은 하지 않기로 했습니다(2026-12-13, [WORKLOG.md](WORKLOG.md) 7장). Antigravity는 요청 도중 모델을 바꾸지 못해 실패 신호에 따른 자동 정밀 전환이 없고('정밀' 단추만), 금액 대신 토큰 수만 셉니다([specs/agent.md](specs/agent.md) 5-2).
 
 ## 4. AI가 쓰는 도구
 - **워커 도구**(화면 지도 방식): `get_state`, `open_screen`, `read_field`, `set_field`, `set_fields`, `select_option`, `list_options`, `toggle`, `set_date`, `switch_tab`, `lookup`, `click`, `read_grid`, `read_dialog`, `set_dialog_field`, `answer_dialog`, `wait_for`, `screenshot`. 일반 모드(화면 지도 없는 프로그램)는 `win_*` 도구, 웹은 `web_*` 13개(`web_insert_rich`: 제목·목록·표가 든 서식 글을 편집기에 넣고 구조 검증, 같은 출처 iframe 안도 조작), **열린 엑셀 통합 문서는 `xl_*` 5개**(`xl_state`·`xl_read`·`xl_write`·`xl_run`·`xl_save`: COM으로 범위를 한 번에 읽고 씀, 쓰기·코드 실행 전 사본 저장, 쓰기·코드·저장은 매번 승인)([specs/tools.md](specs/tools.md), [WEB_BROWSER.md](WEB_BROWSER.md)).
@@ -72,4 +72,4 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - 사내 PC 검사기 `doc/EasyWinProbe/`(입력 방식 매트릭스 [specs/input_matrix.md](specs/input_matrix.md)).
 
 ## 10. 아직 없는 것
-**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: Antigravity CLI 방식. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
+**아직 없는 것**: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
