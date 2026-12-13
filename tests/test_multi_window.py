@@ -160,13 +160,16 @@ def test_two_real_windows_at_once_with_real_workers(mock, mock_general):
     try:
         r1 = ses.add_target(mock.frame, "mockapp", title_hint="MockApp 1")
         r2 = ses.add_target(mock_general.frame, None, title_hint="MockApp 2", access="read")
-        assert r1["name"] == "mockapp" and r2["name"] and r2["name"] != "mockapp" and r2["access"] == "read"
+        # 이름 = 창 제목 — 프로그램(제목에 프로그램 이름이 이미 있으면 제목만). 규칙 사전용 프로그램 이름은 따로 유지
+        assert r1["name"] == "MockApp 1" and ses.find_target(r1["name"]).program == "mockapp"
+        assert r2["name"].startswith("MockApp 2") and r2["name"] != r1["name"] and r2["access"] == "read"
+        assert ses.find_target(r2["name"]).program
         # 같은 창을 또 추가해도 새 워커를 만들지 않는다
         again = ses.add_target(mock.frame, "mockapp", title_hint="MockApp 1")
         assert again.get("already") and len(ses.targets) == 2 and len(ses.clients) == 2
         ses.make_runner(stream=False, dynamic=True)  # AI 없이 실행층만 만든다
         ex = ses.execu
-        a = j(ex.run("get_state", {"program": "mockapp"}))
+        a = j(ex.run("get_state", {"program": r1["name"]}))
         assert a.get("ok") is not False and "error" not in a
         b = j(ex.run("win_state", {"program": r2["name"]}))
         assert "error" not in b

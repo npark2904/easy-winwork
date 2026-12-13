@@ -9,7 +9,7 @@ Dialog {
     anchors.centerIn: parent
     width: Math.min(560, parent.width - 40)
     standardButtons: Dialog.NoButton
-    onAboutToShow: controller.refreshAuth()
+    onAboutToShow: { controller.refreshAuth(); controller.refreshUsage() }
     readonly property var s: controller.settingsMap
     background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     header: Text { text: "설정"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
@@ -97,6 +97,27 @@ Dialog {
             AppSwitch { checked: dlg.s.plan_first; onToggled: controller.setSetting("plan_first", checked)
                      text: checked ? "바꾸는 작업은 계획 승인 후 시작" : "AI가 판단"; font.family: Theme.fontFamily }
         }
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+        RowLayout {
+            Layout.fillWidth: true; spacing: 10
+            Text { text: "사용 통계"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
+            Item { Layout.fillWidth: true }
+            Text { text: "환율(원/달러)"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+            AppSpinBox { objectName: "krwSpin"; from: 500; to: 3000; stepSize: 10; value: dlg.s.usd_krw; editable: true
+                      onValueModified: { controller.setSetting("usd_krw", value); controller.refreshUsage() } }
+            AppButton { text: "통계 지우기"; plain: true; onClicked: controller.clearUsage() }
+        }
+        Repeater {
+            model: controller.usageRows
+            RowLayout {
+                Layout.fillWidth: true; spacing: 10
+                Text { text: modelData.label; color: Theme.sub; Layout.preferredWidth: 90; font.family: Theme.fontFamily }
+                Text { text: modelData.text; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.text; font.family: Theme.fontFamily }
+            }
+        }
+        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+               text: "금액은 AI 회사 API 요금표로 환산한 추정값입니다. Claude 구독(Pro/Max)으로 로그인해 쓰는 중이라면 실제 청구 금액이 아니라 'API로 썼다면 이만큼'이라는 참고용 숫자이고, 실제로는 구독 한도 안에서 사용됩니다. 숫자만 저장하며 대화 내용은 담지 않습니다." }
+        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
         RowLayout {
             Layout.fillWidth: true
             AppButton { text: "저장된 대화 모두 삭제"; danger: true; onClicked: confirmAll.open() }

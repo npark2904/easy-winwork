@@ -122,6 +122,20 @@ class AgentSession:
         except Exception:  # noqa: BLE001
             return None
 
+    @staticmethod
+    def display_name(title: str, program: str | None) -> str:
+        """창 이름 = '창 제목 — 프로그램'. 열린 창 목록(@·창 추가)에 보이는 글과 같아서, 입력창의 @이름·칩·AI가 모두 같은 말을 쓴다.
+        제목이 길면 줄이고, 제목이 없으면 프로그램 이름만, 제목에 이미 프로그램 이름이 들어 있으면 제목만 쓴다."""
+        t = " ".join((title or "").split())
+        if len(t) > 28:
+            t = t[:27].rstrip() + "…"
+        prog = (program or "").strip()
+        if not t:
+            return prog or "프로그램"
+        if not prog or prog.casefold() in t.casefold():
+            return t
+        return "%s — %s" % (t, prog)
+
     def unique_name(self, base: str) -> str:
         base = (base or "프로그램").strip() or "프로그램"
         names = {t.name for t in self.targets}
@@ -208,8 +222,9 @@ class AgentSession:
         if old is not None:  # 이미 쓰는 창이면 새로 연결하지 않고 권한만 바꾼다
             self.set_access(old.name, access)
             return {"title": title_hint, "name": old.name, "access": old.access, "already": True}
-        if name is None:  # 창 이름은 프로그램 이름(화면 지도 앱 id 또는 exe 이름)으로 정한다
-            name = self.window_name(int(hwnd), app)
+        program = self.window_name(int(hwnd), app) or app or ""  # 프로그램 이름(화면 지도 앱 id 또는 exe 이름)
+        if name is None:  # 창 이름은 '창 제목 — 프로그램'(열린 창 목록에 보이는 글과 같게)
+            name = self.display_name(title_hint, program)
         generic = app is None
         web_client = None
         browser_win = generic and is_browser_window(hwnd)
@@ -236,9 +251,11 @@ class AgentSession:
         title = res.get("title", title_hint)
         if generic:
             desc = "창 '%s' (일반 모드, 화면 지도 없음. 조작 방식: %s)" % (title, res.get("adapter", ""))
-            t = self._register(Target(name or "프로그램", client, desc, generic=True, access=access, hwnd=int(hwnd), title=title))
+            t = self._register(Target(name or "프로그램", client, desc, generic=True, access=access, hwnd=int(hwnd), title=title,
+                                      program=program))
         else:
-            t = self._register(Target(name or app, client, "창 '%s' (화면 지도: %s)" % (title, app), access=access, hwnd=int(hwnd), title=title))
+            t = self._register(Target(name or app, client, "창 '%s' (화면 지도: %s)" % (title, app), access=access, hwnd=int(hwnd), title=title,
+                                      program=program or app))
         res["name"], res["access"] = t.name, t.access
         return res
 
@@ -256,7 +273,8 @@ class AgentSession:
         if self.settings.allow_real_input:
             client.request("set_allow_foreground", allow=True)
         desc = "브라우저 탭 (웹 모드: 확장으로 DOM을 읽고 조작, 화면 지도 없음. 브라우저: %s)" % ((r.get("extension") or {}).get("browser") or "?")
-        self._register(Target(name or "브라우저", client, desc, generic=True, web=True, hwnd=int(hwnd), title="브라우저"))
+        self._register(Target(name or "브라우저", client, desc, generic=True, web=True, hwnd=int(hwnd), title="브라우저",
+                              program="브라우저"))
         return client, r
 
     def open_web_browser(self, url: str | None = None) -> dict:
@@ -280,7 +298,7 @@ class AgentSession:
             raise
         self.clients.append(client)
         desc = "전용 웹 브라우저 (웹 모드: 페이지 요소(DOM)를 직접 읽고 조작, 화면 지도 없음. 브라우저: %s)" % info.get("browser", "")
-        t = self._register(Target("웹 브라우저", client, desc, generic=True, web=True, title="전용 웹 브라우저"))
+        t = self._register(Target("웹 브라우저", client, desc, generic=True, web=True, title="전용 웹 브라우저", program="웹 브라우저"))
         res["name"], res["access"] = t.name, t.access
         res["browser_reused"] = bool(info.get("reused"))
         return res

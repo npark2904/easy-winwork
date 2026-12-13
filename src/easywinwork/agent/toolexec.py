@@ -43,7 +43,7 @@ class WorkerLike(Protocol):
 
 @dataclass
 class Target:
-    name: str  # AI가 부르는 이름(예: fiti, mockapp, excel)
+    name: str  # AI·화면이 부르는 이름: '창 제목 — 프로그램'(예: 시험 접수 — fiti). 칩·@목록·AI가 같은 이름을 쓴다
     client: WorkerLike
     description: str = ""
     generic: bool = False  # 화면 지도 없는 일반 모드(win_* 도구)
@@ -51,6 +51,7 @@ class Target:
     access: str = "write"  # "write"(조작 가능, 위험 동작은 승인) | "read"(참조 전용: 읽기 도구만, 실행층이 막음)
     title: str = ""  # 화면에 보일 창 제목(칩 표시용)
     hwnd: int = 0  # 창 번호(여러 창 사용 시 같은 창을 두 번 추가하지 않으려고 기억)
+    program: str = ""  # 프로그램 이름(화면 지도 앱 id 또는 exe 이름). 규칙 사전이 '이 프로그램 규칙'을 고르는 열쇠라 이름이 바뀌어도 그대로
 
 
 def _strip_approval(schema: dict) -> dict:
@@ -290,7 +291,7 @@ class ToolExecutor:
         try:
             from ..knowledge.rules import render_block
 
-            return text + render_block(self.rules.relevant(text, list(self.targets)))
+            return text + render_block(self.rules.relevant(text, sorted({t.program or t.name for t in self.targets.values()})))
         except Exception:  # noqa: BLE001 - 규칙 사전 문제로 요청이 막히면 안 된다
             return text
 

@@ -89,6 +89,7 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 | `extra_args` | `--no-session-persistence` | CLI가 대화 기록(화면 데이터 포함)을 `%USERPROFILE%\.claude\projects`에 저장하지 않게. 시험에서 저장되는 것을 발견하고 끔 |
 | 환경변수 `ANTHROPIC_API_KEY` | CLI 실행 때 넘기지 않음 | 넘기면 CLI가 API 과금으로 바뀜. 구독 로그인을 씀 |
 
+- **터미널 창 숨김**: 배포판은 콘솔 없는 `pythonw`로 뜨기 때문에, 콘솔 프로그램인 CLI를 그냥 띄우면 윈도우가 새 터미널 창을 만든다(닫으면 CLI가 죽어 'AI 연결 오류'). SDK는 생성 플래그를 받지 않아 `backends/claude_cli.py`의 `hide_child_consoles()`가 `anyio.open_process`에 `CREATE_NO_WINDOW`를 붙이는 포장을 한 번 씌운다(`pythonw`에서 콘솔 창 유무로 확인). 연결이 끊기면 컨트롤러가 Runner를 버리고 다음 요청에서 다시 연결하며 이전 대화 글을 참고용으로 다시 전달한다.
 - 인증: Claude Code 로그인 정보(`%USERPROFILE%\.claude\`)를 그대로 쓴다. 이 PC는 VS Code의 Claude Code로 로그인돼 있다.
 - 구독 사용량 한도에 가까워지면 CLI가 알려 주는 `RateLimitEvent`를 경고로 보여 준다(Pro 요금제 고려).
 - 패키지 `claude-agent-sdk`에 CLI 실행 파일(`claude.exe`)이 들어 있다. 따로 설치할 필요는 없지만 **약 295MB**라서 사내 PC 배포 zip(P6)이 커진다.

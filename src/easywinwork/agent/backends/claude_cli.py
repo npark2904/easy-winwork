@@ -37,6 +37,34 @@ DEFAULT_EFFORT = "high"  # Haiku 5.5 기본값은 medium이라 명시(사용자 
 WORK_DIR = Path(__file__).resolve().parents[4] / "data" / "agent"  # CLI 작업 폴더(프로젝트 파일과 분리)
 
 
+_NO_WINDOW_DONE = False
+
+
+def hide_child_consoles() -> None:
+    """Claude CLI(콘솔 프로그램)를 띄울 때 검은 터미널 창이 생기지 않게 한다.
+
+    배포판은 콘솔이 없는 pythonw로 실행되는데, 이때 콘솔 프로그램을 자식으로 띄우면 윈도우가 새 터미널 창을 만든다.
+    그 창을 사용자가 닫으면 CLI가 죽어 'AI 연결 오류'가 난다. SDK는 프로세스 생성 플래그를 받지 않으므로
+    anyio.open_process에 CREATE_NO_WINDOW를 붙이는 얇은 포장을 한 번만 씌운다(파이프 통신에는 영향 없음)."""
+    global _NO_WINDOW_DONE
+    if _NO_WINDOW_DONE or os.name != "nt":
+        return
+    import functools
+    import subprocess
+
+    import anyio
+
+    orig = anyio.open_process
+
+    @functools.wraps(orig)
+    async def open_process(*args, **kwargs):
+        kwargs["creationflags"] = int(kwargs.get("creationflags") or 0) | subprocess.CREATE_NO_WINDOW
+        return await orig(*args, **kwargs)
+
+    anyio.open_process = open_process
+    _NO_WINDOW_DONE = True
+
+
 def cli_exe() -> str | None:
     """번들된 Claude CLI(없으면 PATH의 claude) 경로."""
     import shutil
@@ -141,6 +169,7 @@ class ClaudeCliRunner:
         self._streamed = 0  # 이번 AI 메시지에서 스트리밍으로 이미 보낸 글 블록 수
 
     async def start(self) -> None:
+        hide_child_consoles()
         self.client = ClaudeSDKClient(options=self.options)
         # API 키가 환경변수에 있으면 CLI가 API 과금으로 바뀐다 → 구독 로그인을 쓰도록 자식 프로세스에 넘기지 않음
         saved = os.environ.pop("ANTHROPIC_API_KEY", None)

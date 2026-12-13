@@ -274,9 +274,11 @@ class WindowPicker(QWidget):
     selectionChanged = Signal(object)
     activated = Signal(object)
 
-    def __init__(self, parent=None, exclude_pids: set[int] | None = None, refresh_ms: int = 2000):
+    def __init__(self, parent=None, exclude_pids: set[int] | None = None, refresh_ms: int = 2000,
+                 exclude_hwnds: set[int] | None = None):
         super().__init__(parent)
         self.exclude_pids = {os.getpid()} if exclude_pids is None else set(exclude_pids)
+        self.exclude_hwnds = set(exclude_hwnds or ())  # 이미 사용 중인 창 등 목록에서 뺄 창
         self._infos: dict[int, wi.WinInfo] = {}
         self._icons: dict[str, QIcon] = {}
         self._iconer = QFileIconProvider()
@@ -358,10 +360,10 @@ class WindowPicker(QWidget):
         return self._icons[path]
 
     def refresh(self) -> None:
-        infos = wi.list_windows(self.exclude_pids)
+        infos = [i for i in wi.list_windows(self.exclude_pids) if i.hwnd not in self.exclude_hwnds]
         listed = {i.hwnd for i in infos}
         self._extra = {h for h in self._extra if wi.IsWindow(h)}
-        infos += [wi.window_info(h) for h in sorted(self._extra - listed)]
+        infos += [wi.window_info(h) for h in sorted(self._extra - listed - self.exclude_hwnds)]
         sig = [(i.hwnd, i.title, tuple(i.badges())) for i in infos]
         if sig == self._sig:
             return

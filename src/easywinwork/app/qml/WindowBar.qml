@@ -8,6 +8,12 @@ Rectangle {
     color: Theme.bg
     implicitHeight: flow.implicitHeight + 14
     signal addRequested()
+    signal leaveRequested()   // 칩 줄에서 Esc: 입력창으로 돌아간다
+    // Ctrl+Shift+W: 첫 칩(없으면 '창 추가')으로 키보드 포커스를 옮긴다. ←→ 이동, Enter 메뉴(조작·참조·사용 끝), Delete 사용 끝, Esc 입력창
+    function focusChips() {
+        var it = chips.itemAt(0)
+        if (it) it.forceActiveFocus(); else addChip.forceActiveFocus()
+    }
 
     Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.border }
 
@@ -31,31 +37,58 @@ Rectangle {
             text: "사용 중인 창"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
         }
         Repeater {
+            id: chips
             model: useModel
             Rectangle {
                 objectName: "winChip"
+                id: chip
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: name + ", " + (access === "read" ? "참조" : "조작") + ". Enter로 메뉴, Delete로 사용 끝"
+                Keys.onPressed: (e) => {
+                    if (e.key === Qt.Key_Right) { var n = chips.itemAt(index + 1); (n ? n : addChip).forceActiveFocus(); e.accepted = true }
+                    else if (e.key === Qt.Key_Left) { var p = chips.itemAt(index - 1); if (p) p.forceActiveFocus(); e.accepted = true }
+                    else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { chip.openMenu(); e.accepted = true }
+                    else if (e.key === Qt.Key_Delete || e.key === Qt.Key_Backspace) {
+                        var nx = chips.itemAt(index + 1) || chips.itemAt(index - 1)
+                        controller.releaseWindow(name); (nx ? nx : addChip).forceActiveFocus(); e.accepted = true
+                    }
+                    else if (e.key === Qt.Key_Escape) { root.leaveRequested(); e.accepted = true }
+                }
+                function openMenu() { menu.who = name; menu.access = access; menu.popup(chip, 0, chip.height) }
                 height: 30; width: chipRow.implicitWidth + 20; radius: 15
                 color: access === "read" ? Theme.toolBg : Theme.accentWeak
                 border.color: access === "read" ? Theme.border : Theme.accent
+                border.width: activeFocus ? 3 : 1
                 RowLayout {
                     id: chipRow; anchors.centerIn: parent; spacing: 5
                     Rectangle { width: 7; height: 7; radius: 3.5; color: alive ? Theme.ok : Theme.sub }
                     Text { text: name; color: Theme.text; font.bold: true; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily
-                           elide: Text.ElideRight; Layout.maximumWidth: 180 }
+                           elide: Text.ElideRight; Layout.maximumWidth: 280 }
                     Icon { name: access === "read" ? "eye" : "pointer"; size: 14; color: access === "read" ? Theme.sub : Theme.accent }
                     Text { text: access === "read" ? "참조" : "조작"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
                     Icon { name: "down"; size: 12; color: Theme.sub }
                 }
                 MouseArea {
                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor; hoverEnabled: true
-                    onClicked: { menu.who = name; menu.access = access; menu.popup() }
+                    onClicked: chip.openMenu()
                     ToolTip.visible: containsMouse; ToolTip.delay: 500
                     ToolTip.text: title + "\n" + (access === "read" ? "참조 전용: AI가 읽기만 합니다" : "조작 가능: 입력·클릭은 하되 위험 동작은 승인을 받습니다")
                 }
             }
         }
         Rectangle {
+            id: addChip
             objectName: "winAdd"
+            activeFocusOnTab: true
+            border.width: activeFocus ? 3 : 1
+            Accessible.role: Accessible.Button
+            Accessible.name: "창 추가"
+            Keys.onPressed: (e) => {
+                if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { root.addRequested(); e.accepted = true }
+                else if (e.key === Qt.Key_Left) { var p = chips.itemAt(chips.count - 1); if (p) p.forceActiveFocus(); e.accepted = true }
+                else if (e.key === Qt.Key_Escape) { root.leaveRequested(); e.accepted = true }
+            }
             height: 30; width: addRow.implicitWidth + 20; radius: 15
             color: addMouse.containsMouse ? Theme.hover : "transparent"
             border.color: Theme.line2

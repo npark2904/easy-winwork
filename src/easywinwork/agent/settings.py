@@ -27,6 +27,7 @@ class Settings:
     font_scale: int = 100  # 글자 크기 배율(%). Ctrl+휠·Ctrl+±·Ctrl+0, 70~200
     always_on_top: bool = False  # 창을 항상 다른 창 위에 둔다(업무 화면 옆에 작게 띄워 쓸 때)
     notify: bool = True  # 창이 비활성일 때 작업 완료·승인 필요를 알림(작업 표시줄 깜빡임·트레이 알림)
+    usd_krw: int = 1400  # 사용 통계에서 달러를 원으로 환산할 때 쓰는 환율(원/달러). 추정용
     plan_first: bool = False  # 입력·등록 등 바꾸는 작업은 먼저 계획을 보여 주고 승인받은 뒤 실행
 
     def save(self, path: Path | str = DEFAULT_PATH) -> None:

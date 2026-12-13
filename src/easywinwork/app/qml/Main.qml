@@ -58,6 +58,7 @@ ApplicationWindow {
     }
 
     Shortcut { sequence: "Ctrl+N"; onActivated: controller.newChat() }
+    Shortcut { sequence: "Ctrl+Shift+W"; onActivated: winBar.focusChips() }
     Shortcut { sequence: "Ctrl+."; onActivated: if (controller.busy) controller.stop() }
     Shortcut { sequence: "Ctrl+,"; onActivated: settings.open() }
     Shortcut { sequences: ["Ctrl++", "Ctrl+="]; onActivated: controller.changeFontScale(1) }
@@ -124,7 +125,7 @@ ApplicationWindow {
 
             ChatView { id: chat; Layout.fillWidth: true; Layout.fillHeight: true }
 
-            WindowBar { id: winBar; objectName: "winBar"; Layout.fillWidth: true; onAddRequested: winPopup.open() }
+            WindowBar { id: winBar; objectName: "winBar"; Layout.fillWidth: true; onAddRequested: controller.addWindowDialog(); onLeaveRequested: inputBar.focusInput() }
 
             InputBar { id: inputBar; Layout.fillWidth: true }
 
@@ -143,7 +144,7 @@ ApplicationWindow {
         }
 
         Rectangle { visible: controller.panelOpen && !win.compact; Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border }
-        RightPanel { visible: controller.panelOpen && !win.compact; Layout.preferredWidth: 300; Layout.fillHeight: true; onAddWindow: winPopup.open() }
+        RightPanel { visible: controller.panelOpen && !win.compact; Layout.preferredWidth: 300; Layout.fillHeight: true; onAddWindow: controller.addWindowDialog() }
     }
 
     // 파일 끌어다 놓기
@@ -157,7 +158,7 @@ ApplicationWindow {
 
     SettingsDialog { id: settings; objectName: "settingsDlg" }
     WebOpenDialog { id: webDlg; objectName: "webDlg" }
-    WindowPopup { id: winPopup; objectName: "winPopup"; onOpenWeb: webDlg.open() }
+    Connections { target: controller; function onWebOpenRequested() { webDlg.open() } }
     RulesDialog { id: rulesDlg; objectName: "rulesDlg" }
     // 답변 아래 "규칙으로 저장": 규칙 사전을 열고 메모에 답변 앞부분을 미리 넣어 준다(사용자가 고쳐서 저장)
     function addRuleFromAnswer(text) {

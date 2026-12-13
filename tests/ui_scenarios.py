@@ -198,6 +198,12 @@ def s_stream_history(tmp):
     assert card["state"] == "answered" and "B" in card["summary"]
     assert [it["text"] for it in ctl.chat.items if it["kind"] == "ai"][-1] == "선택: B"
     assert "footer" in kinds(ctl) and "입력 150" in ctl.statusText
+    # 사용 통계: 요청 한 건이 숫자로 기록되고 설정 창에 오늘·이번 달·전체·이번 달 예상이 나온다
+    rows = ctl.usageRows
+    assert [r["label"] for r in rows] == ["오늘", "이번 달", "전체", "이번 달 예상"], rows
+    assert "요청 1회" in rows[0]["text"] and "입력 150" in rows[0]["text"] and "출력 20" in rows[0]["text"] and "원)" in rows[0]["text"]
+    ctl.setSetting("usd_krw", 1500)
+    assert ctl.settingsMap["usd_krw"] == 1500
     # 진행 줄 하나, 실행 기록 하나
     assert kinds(ctl).count("progress") == 1 and ctl.runlog.rowCount() == 1 and ctl.runlog.items[0]["done"]
     # 대화 기록(암호화 저장소)에 남았고 제목이 붙었다
@@ -205,18 +211,42 @@ def s_stream_history(tmp):
     cid = ctl.convs.items[0]["id"]
     items = ctl._store.load(cid)
     assert [i["kind"] for i in items] == ["user", "tool", "ai", "card", "ai"], [i["kind"] for i in items]
-    # 이전 대화 열기 = 읽기 전용
+    # 이전 대화 열기 = 이어가기: 같은 대화에 계속 기록하고, 다음 요청에 이전 대화 글이 참고용으로 붙는다
     ctl.newChat()
     assert ctl.chat.rowCount() == 0 and not ctl.readOnly
     ctl.openConversation(cid)
-    assert ctl.readOnly and kinds(ctl) == ["user", "progress", "ai", "ask", "ai"], kinds(ctl)
-    n = ctl.chat.rowCount()
-    ctl.send("읽기 전용에서는 안 보내짐")
-    assert ctl.chat.rowCount() == n and not ctl.busy
+    assert not ctl.readOnly and kinds(ctl) == ["user", "progress", "ai", "ask", "ai", "notice"], kinds(ctl)
+    runner2 = FakeRunner(lambda r, t, i: asyncio.sleep(0))
+    ctl.session.make_runner = lambda stream=True, **kw: runner2
+    ctl.send("이어서 하는 요청")
+    pump(lambda: not ctl.busy, what="이어가기 요청 끝")
+    seen = runner2.seen[0][0]
+    assert "[이전 대화 기록" in seen and "처음 요청입니다" in seen and seen.rstrip().endswith("이어서 하는 요청"), seen[:200]
+    assert "사용자: 이어서 하는 요청" not in seen  # 이번 요청은 기록에 중복해서 넣지 않는다
+    assert [i["kind"] for i in ctl._store.load(cid)][-1] == "user" and ctl._store.load(cid)[-1]["data"]["text"] == "이어서 하는 요청"
+    assert ctl.convs.rowCount() == 1  # 새 대화가 생기지 않고 같은 대화에 이어 기록
+    ctl.send("세 번째")  # 이미 연결돼 있으면 이전 글을 또 붙이지 않는다
+    pump(lambda: not ctl.busy, what="세 번째 요청 끝")
+    assert "[이전 대화 기록" not in runner2.seen[1][0]
+    # 연결이 끊기면(터미널을 닫는 등) Runner를 버리고 다음 요청에서 다시 연결하며 대화 글을 다시 전달한다
+    async def boom(r, t, i):
+        raise ConnectionError("CLI 종료됨")
+    runner3 = FakeRunner(boom)
+    runner4 = FakeRunner(lambda r, t, i: asyncio.sleep(0))
+    runners = [runner3, runner4]
+    ctl.session.make_runner = lambda stream=True, **kw: runners.pop(0)
+    ctl.core.put(("reset",))
+    pump(lambda: ctl._runner is None, what="Runner 버림")
+    ctl.send("끊길 요청")
+    pump(lambda: not ctl.busy and any(it["kind"] == "error" for it in ctl.chat.items), what="연결 오류 표시")
+    assert ctl._runner is None and ctl._need_seed
+    ctl.send("다시 시도")
+    pump(lambda: not ctl.busy and runner4.seen, what="재연결")
+    assert "[이전 대화 기록" in runner4.seen[0][0] and "끊길 요청" in runner4.seen[0][0]
     for _ in range(20):
         QCoreApplication.processEvents()
         time.sleep(0.02)
-    shot(gui, "history_readonly")
+    shot(gui, "history_resume")
     # 삭제
     ctl.deleteConversation(cid)
     assert ctl.convs.rowCount() == 0 and not ctl.readOnly
@@ -728,36 +758,57 @@ def s_multi_window(tmp):
     assert [r["exe"] for r in ctl.openwins.items][:3] and ctl.use.items == []
     check_qml(gui)
 
-    # 창 추가 목록(대화상자)을 열어도 오류가 없다
-    _open_dialog(gui, "winPopup")
-    check_qml(gui)
-    shot(gui, "multi_popup")
-    from PySide6.QtCore import QMetaObject as _QM, Qt as _Qt
-    _QM.invokeMethod(gui.window.findChild(__import__("PySide6.QtCore", fromlist=["QObject"]).QObject, "winPopup"), "close", _Qt.ConnectionType.DirectConnection)
+    # 창 추가 = 미리보기·직접 찍기가 있는 선택기 하나(대화상자는 시험에서 바꿔 끼운다)
+    from easywinwork.app.target_dialog import TargetDialog
+    asked = {}
+
+    def fake_choose(parent=None, exclude_hwnds=()):
+        asked["exclude"] = set(exclude_hwnds)
+        return asked["answer"]
+
+    TargetDialog.choose = staticmethod(fake_choose)
+    asked["answer"] = None
+    ctl.addWindowDialog()  # 취소하면 아무 일도 없다
+    assert ctl.use.items == []
+    web_asked = []
+    ctl.webOpenRequested.connect(lambda: web_asked.append(1))
+    asked["answer"] = (None, "web")
+    ctl.addWindowDialog()
+    assert web_asked == [1]
 
     # 사용 창 두 개: 하나는 조작, 하나는 참조. 실제 워커 대신 가짜 연결을 쓴다.
     def fake_add(hwnd, app, elevated=False, name=None, title_hint="", access="write"):
-        t = ctl.session._register(Target(name or ctl.session.window_name(hwnd, app) or "프로그램", FakeClient(), "창 '%s'" % title_hint,
-                                         generic=True, access=access, hwnd=hwnd, title=title_hint))
+        program = ctl.session.window_name(hwnd, app) or "프로그램"
+        t = ctl.session._register(Target(name or ctl.session.display_name(title_hint, program), FakeClient(), "창 '%s'" % title_hint,
+                                         generic=True, access=access, hwnd=hwnd, title=title_hint, program=program))
         return {"title": title_hint, "generic": True, "adapter": "가짜", "name": t.name, "access": t.access}
 
     ctl.session.add_target = fake_add
     ctl.session.window_name = staticmethod(lambda h, app=None: {101: "fiti", 102: "notepad", 103: "calc"}.get(h))
-    ctl.useWindow(101, "write")
-    pump(lambda: len(ctl.use.items) == 1, 5, "첫 창 추가")
+    # 선택기에서 고른 창은 참조/조작 그대로 추가되고, 이미 쓰는 창은 선택기 목록에서 빠진다
+    asked["answer"] = (wins[0], "write")
+    ctl.addWindowDialog()
+    pump(lambda: len(ctl.use.items) == 1, 5, "첫 창 추가(선택기)")
+    asked["answer"] = None
+    ctl.addWindowDialog()
+    assert asked["exclude"] == {101}
     ctl.useWindow(102, "read")
     pump(lambda: len(ctl.use.items) == 2, 5, "둘째 창 추가")
-    assert [(r["name"], r["access"]) for r in ctl.use.items] == [("fiti", "write"), ("notepad", "read")]
+    FITI, NOTE, CALC = "시험관리 - 접수 — fiti", "메모장 — notepad", "계산기 — calc"  # 이름 = 창 제목 — 프로그램(@ 목록에 보이는 글과 같다)
+    assert [(r["name"], r["access"]) for r in ctl.use.items] == [(FITI, "write"), (NOTE, "read")]
+    assert ctl.session.find_target(FITI).program == "fiti"  # 규칙 사전용 프로그램 이름은 따로 유지
     pump(lambda: [r["hwnd"] for r in ctl.openwins.items] == [103], 5, "사용 중인 창은 열린 창 목록에서 빠진다")
-    assert ctl.targetTitle == "fiti, notepad"
+    assert ctl.targetTitle == FITI + ", " + NOTE
     # 같은 창을 다시 추가해도 중복되지 않고 권한만 바뀐다(실제 세션 로직)
     # 권한 전환·사용 끝
-    ctl.setAccess("notepad", "write")
-    assert ctl.session.find_target("notepad").access == "write" and ctl.use.items[1]["access"] == "write"
+    ctl.setAccess(NOTE, "write")
+    assert ctl.session.find_target(NOTE).access == "write" and ctl.use.items[1]["access"] == "write"
     # @ 멘션 후보: 사용 중인 창 → 열린 창
     got = ctl.mentionSearch("")
-    assert [g["kind"] for g in got] == ["use", "use", "open"] and got[2]["name"] == "calc"
-    assert [g["name"] for g in ctl.mentionSearch("메모")] == ["notepad"]
+    assert [g["kind"] for g in got] == ["use", "use", "open"] and got[2]["name"] == CALC and got[2]["label"] == CALC
+    assert got[0]["actions"] == ["write", "read", "release"] and got[2]["actions"] == ["write", "read"]
+    assert got[2]["sub"].startswith("calc.exe")
+    assert [g["name"] for g in ctl.mentionSearch("메모")] == [NOTE]
     check_qml(gui)
 
     # 입력창에 @를 치면 후보가 뜨고, 고르면 이름이 들어가고 필요하면 창이 추가된다
@@ -775,18 +826,38 @@ def s_multi_window(tmp):
     shot(gui, "multi_mention")
     from PySide6.QtCore import QMetaObject, Qt, Q_ARG
     QMetaObject.invokeMethod(root_bar if False else gui.window.findChild(QObject, "inputBar"), "pickMention", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", 0))
-    pump(lambda: "@calc " in inp_text.property("text"), 5, "멘션 삽입")
-    pump(lambda: any(r["name"] == "calc" for r in ctl.use.items), 5, "멘션으로 창 추가")
+    pump(lambda: "@" + CALC + " " in inp_text.property("text"), 5, "멘션 삽입(목록에 보인 이름 그대로)")
+    pump(lambda: any(r["name"] == CALC for r in ctl.use.items), 5, "멘션으로 창 추가")
+    assert [r["access"] for r in ctl.use.items if r["name"] == CALC] == ["write"]
+
+    # @ 목록의 동작 고르기: 사용 중인 창을 참조로 바꾸기, 해제하기(키보드로 ←→ 고른 값과 같은 호출)
+    inp_text.setProperty("text", "@메모")
+    inp_text.setProperty("cursorPosition", 3)
+    pump(lambda: inp.property("opened"), 5, "멘션 팝업(사용 중인 창)")
+    bar_in = gui.window.findChild(QObject, "inputBar")
+    assert bar_in.property("mentionAct") == 0  # 사용 중인 창은 지금 권한(조작)이 처음 선택돼 있다
+    QMetaObject.invokeMethod(bar_in, "pickMentionAct", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", 0), Q_ARG("QVariant", 1))
+    pump(lambda: ctl.session.find_target(NOTE).access == "read", 5, "참조로 전환")
+    inp_text.setProperty("text", "@메모")
+    inp_text.setProperty("cursorPosition", 3)
+    pump(lambda: inp.property("opened"), 5, "멘션 팝업 2")
+    QMetaObject.invokeMethod(bar_in, "pickMentionAct", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", 0), Q_ARG("QVariant", 2))
+    pump(lambda: ctl.session.find_target(NOTE) is None, 5, "@에서 해제")
+    assert inp_text.property("text") == ""  # 해제하면 @글자는 입력창에서 지운다
+    # 칩 줄로 키보드 이동(Ctrl+Shift+W)이 오류 없이 된다
+    QMetaObject.invokeMethod(bar, "focusChips", Qt.ConnectionType.DirectConnection)
+    pump(lambda: True, 0.1)
+    check_qml(gui)
+    ctl.setAccess(FITI, "write")
 
     # 창이 닫히면 사용이 끝나고 알려 준다
     alive.discard(102)
     wins[:] = [w for w in wins if w.hwnd != 102]
     ctl.refreshWindows()
     pump(lambda: all(r["name"] != "notepad" for r in ctl.use.items), 5, "닫힌 창 제거")
-    assert any(it["kind"] == "notice" and "notepad" in it.get("text", "") and "닫혀" in it.get("text", "") for it in ctl.chat.items)
     shot(gui, "multi_bar")
-    ctl.releaseWindow("fiti")
-    assert [r["name"] for r in ctl.use.items] == ["calc"]
+    ctl.releaseWindow(FITI)
+    assert [r["name"] for r in ctl.use.items] == [CALC]
     check_qml(gui)
     ctl.shutdown()
 

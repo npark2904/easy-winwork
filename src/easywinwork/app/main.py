@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QUrl, Qt
 from PySide6.QtGui import QAction, QGuiApplication, QIcon, QPainter, QPixmap, QColor, QFont
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
@@ -42,6 +43,8 @@ class App(QObject):
     def __init__(self, controller: ChatController | None = None, images: ImageStore | None = None,
                  tray: bool = True):
         super().__init__()
+        # 글자를 Windows 고유 방식(ClearType)으로 그린다. Qt Quick 기본(거리장)은 작은 글자가 번져 보인다. 창을 만들기 전에 정해야 한다.
+        QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.NativeTextRendering)
         self.images = images or ImageStore()
         self.controller = controller or ChatController(images=self.images)
         self.images = self.controller.images
