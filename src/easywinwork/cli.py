@@ -5,7 +5,6 @@
 - console  : 도구 콘솔(AI 없이 도구를 직접 호출)
 - demo     : 자동입력 데모
 - worker   : 자동화 워커(IPC 서버) 실행
-- set-key  : Claude API 키를 Windows 자격 증명 관리자에 저장
 """
 from __future__ import annotations
 
@@ -41,7 +40,6 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--authkey-file", required=True)
     w.add_argument("--app", default="mockapp")
     w.add_argument("--no-hotkey", action="store_true")
-    sub.add_parser("set-key", help="API 키 저장(keyring)")
     args, rest = p.parse_known_args(argv)
 
     if args.cmd == "gui":
@@ -59,9 +57,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "worker":
         from easywinwork.automation.worker import serve
         return serve(args.pipe, args.authkey_file, args.app, hotkey=not args.no_hotkey)
-    if args.cmd == "set-key":
-        from easywinwork.common.secrets import set_key_interactive
-        return set_key_interactive()
     return 1
 
 

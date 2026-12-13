@@ -3,7 +3,7 @@
     uv run python scripts/verify_app_zip.py <zip> [--keep]
 
 확인(풀어 낸 폴더의 임베디드 Python으로 실행, 개발 .venv는 쓰지 않는다):
-  1. 필요한 라이브러리를 모두 불러올 수 있다(PySide6 Quick, pywin32, pywinauto, yaml, pydantic, keyring, SDK 등)
+  1. 필요한 라이브러리를 모두 불러올 수 있다(PySide6 Quick, pywin32, pywinauto, yaml, pydantic, SDK 등)
   2. GUI(QML 화면)가 오류 없이 뜨고 한 장 그려진다(offscreen, 창을 띄우지 않음)
   3. 워커가 따로 뜨고 ping에 답하며 종료된다
   4. (CLI를 넣은 zip만) 번들 Claude CLI가 --version에 답한다
@@ -22,7 +22,7 @@ from pathlib import Path
 CHECK_IMPORTS = r"""
 import importlib, sys
 mods = ["easywinwork", "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtQml", "PySide6.QtQuick",
-        "PySide6.QtQuickControls2", "win32api", "win32gui", "pywinauto", "comtypes", "yaml", "pydantic", "keyring",
+        "PySide6.QtQuickControls2", "win32api", "win32gui", "pywinauto", "comtypes", "yaml", "pydantic",
         "claude_agent_sdk", "openpyxl", "pypdf", "easywinwork.web.host", "easywinwork.web.install"]
 bad = []
 for m in mods:

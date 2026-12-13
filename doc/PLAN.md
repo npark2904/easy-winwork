@@ -118,7 +118,7 @@
 
 ## 5. 폴더 구조
 
-[SYSTEM.md](SYSTEM.md) 2장에 폴더별 역할이 있습니다. 문서: `doc/`(HANDOFF 배경, PLAN, WORKLOG 남길 기록, SYSTEM 현재 상태, USER_CHECKLIST, `specs/` 세부 명세, `design/`), 코드: `src/easywinwork/{app,agent,automation,web,knowledge,winpick,common}`, 모의 프로그램 `mockapp/`, 화면 지도 `screenmaps/`, 시험 `tests/`, 대상 PC 결과물 `test_result/`(개인정보 포함, git 제외).
+[SYSTEM.md](SYSTEM.md) 2장에 폴더별 역할이 있습니다. 문서: `doc/`(HANDOFF 배경, PLAN, WORKLOG 남길 기록, SYSTEM 현재 상태, USER_CHECKLIST, `specs/` 세부 명세, `design/`), 코드: `src/easywinwork/{app,agent,automation,web,knowledge,winpick}`, 모의 프로그램 `mockapp/`, 화면 지도 `screenmaps/`, 시험 `tests/`, 대상 PC 결과물 `test_result/`(개인정보 포함, git 제외).
 
 ---
 

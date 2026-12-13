@@ -10,7 +10,6 @@ dependencies = [
     "comtypes>=1.4",
     "PyYAML>=6.0",
     "pydantic>=2.9",
-    "keyring>=25",
     "pyside6-essentials>=6.8",
     "claude-agent-sdk>=0.2.192",
     "openpyxl>=3.1",

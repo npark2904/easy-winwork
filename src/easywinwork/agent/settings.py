@@ -1,4 +1,4 @@
-"""앱 설정(JSON 파일). 비밀(API 키 등)은 여기에 넣지 않는다(keyring). 명세: doc/specs/chat-ui.md 9장, PLAN P4."""
+"""앱 설정(JSON 파일). 비밀은 여기에 넣지 않는다. 명세: doc/specs/chat-ui.md 9장, PLAN P4."""
 from __future__ import annotations
 
 import json
