@@ -67,23 +67,24 @@ def hide_child_consoles() -> None:
 
 
 def cli_exe() -> str | None:
-    """쓸 Claude CLI의 경로. 번들된 것 → PATH의 claude.exe → 공식 설치 위치(~/.local/bin/claude.exe) 순서로 찾는다.
+    """쓸 Claude CLI의 경로. 번들된 것 → 앱이 설치한 것(data/cli/claude_cli/) → PATH의 claude.exe →
+    공식 설치 위치(~/.local/bin/claude.exe) 순서로 찾는다.
 
     npm이 만드는 claude.cmd는 SDK가 거부하므로 .exe만 본다. 없으면 None(설정 마법사가 설치를 안내한다).
     """
-    import os
-
     import claude_agent_sdk
+
+    from .claude_install import ClaudeInstaller
+    from .install import find_on_path, installed_exe
 
     p = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude.exe"
     if p.is_file():
         return str(p)
-    for d in os.environ.get("PATH", "").split(os.pathsep):
-        e = Path(d) / "claude.exe"
-        if d and Path(d).is_absolute() and e.is_file():
-            return str(e)
-    e = Path.home() / ".local" / "bin" / "claude.exe"
-    return str(e) if e.is_file() else None
+    inst = ClaudeInstaller()
+    e = installed_exe(inst) or find_on_path(inst.exe_name)
+    if e:
+        return str(e)
+    return next((str(o) for o in inst.official_paths() if o.is_file()), None)
 
 
 def auth_status(timeout: float = 30.0) -> dict:

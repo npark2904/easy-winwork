@@ -68,13 +68,17 @@
 
 - 사용자가 설치 단추를 누를 때만 받는다. 받는 주소를 화면에 보인다. 진행률·취소·이어받기(받다 만 파일은 지우고 처음부터라도 좋음)·디스크 공간 확인을 한다.
 - 설치 위치는 **앱 폴더 또는 앱 데이터 폴더 안**(`data/cli/<제공사>/`)이다. 사내 실행 통제가 앱 폴더만 허용했을 수 있어, 사용자 폴더(`%LOCALAPPDATA%`)나 PATH 변경에 의존하지 않는다. 공식 설치기가 하는 `claude install`(셸 통합·자동 업데이트 설정)은 하지 않는다.
-- 찾는 순서: 번들 → 앱이 설치한 것 → PATH의 `.exe` → 공식 설치 위치(`~/.local/bin/claude.exe`, `%LOCALAPPDATA%\agy\bin\agy.exe`). `cli_exe()`가 이 순서를 한곳에서 정하고 SDK에는 `cli_path`로 넘긴다(**앞의 세 곳 중 번들·PATH·`~/.local/bin`은 구현됨**, 앱 설치 위치는 이 항목에서 추가).
+- 찾는 순서: 번들 → 앱이 설치한 것 → PATH의 `.exe` → 공식 설치 위치(`~/.local/bin/claude.exe`, `%LOCALAPPDATA%\agy\bin\agy.exe`). `cli_exe()`가 이 순서를 한곳에서 정하고 SDK에는 `cli_path`로 넘긴다(구현됨).
 - 제공사마다 `ProviderInstaller`(감지·최신/고정 버전 확인·다운로드·검증·`--version` 확인)를 둔다. 제공사 주소·매니페스트 형식은 `agent/backends/<제공사>_install.py`에만 둔다. 새 CLI는 이 부품 하나를 더하면 된다.
 - 설정 마법사 1단계의 제공사 선택이 "설치됨/설치 필요"를 보이고 설치를 시작한다. 실패 때는 원인(연결 불가·체크섬 불일치·디스크 부족·실행 차단)과 수동 설치 방법(파일을 `data/cli/<제공사>/`에 넣기)을 안내한다.
 
 ### 버전 관리
 - Claude: SDK(`claude_agent_sdk`)와 CLI의 호환은 우리가 시험한 짝으로만 보증한다. 설치기는 **시험한 버전을 고정해서** 받고(번들과 같은 버전), 그 CLI가 스스로 업데이트하지 않게 끌 수 있는지 먼저 확인한다. 매니페스트의 `sdkCompat`은 번호 체계(`0.3.xxx`)가 우리 SDK(0.2.xxx)와 같은지 알 수 없어 근거로 쓰지 않는다.
 - Antigravity: SDK가 아니라 CLI·MCP로 붙으므로 버전 영향이 작지만, 고정 주소가 없으면 설치 후 `--version`을 기록해 두고 N6 시험 통과 버전을 문서에 적는다.
+
+### 구현 상태
+- **구현됨(자동 시험 통과)**: 공통 부품 `agent/backends/install.py`(받기·SHA 검증·크기 검사·디스크 공간·취소·중간 끊김·`.part` 정리·기존 설치본은 검증 뒤에만 교체·`--version` 실행 확인·받는 주소의 호스트 검사), 제공사 부품 `claude_install.py`(SDK에 번들된 CLI 버전으로 고정)·`antigravity_install.py`(`storage.googleapis.com`만 허용), 제공사 표 `installers.py`(`locate()`: 경로와 출처), 설정 마법사 1단계의 설치 상자(진행률·취소·실패 원인과 수동 설치 안내). 시험: `tests/test_cli_install.py`(가짜 로컬 HTTP 서버), `tests/ui_scenarios.py` `wizard_cli`.
+- **남은 것**: 아래 실험 1~4(실제 내려받기는 사용자 승인 후), 실험 1이 통과하면 기본 zip을 CLI 없는 경량판으로 바꾸기(`build_app_zip.py` 기본값과 DEPLOY.md). 그 전까지 기본 zip은 CLI 포함판 그대로다. 이것이 끝나면 이 장을 `agent.md`·`chat-ui.md`로 옮기고 지운다.
 
 ### 먼저 실험으로 확인할 것 (미확인)
 1. 앱 폴더에 받은 `claude.exe`가 `claude install` 없이 `cli_path`로 SDK와 정상 동작하는지(로그인 상태 유지, 자체 업데이트 시도 여부와 끄는 방법).

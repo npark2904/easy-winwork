@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
@@ -94,6 +95,8 @@ def pending_ids(recorded: dict, ctx: dict) -> list[str]:
 class SetupWizard(QObject):
     openChanged = Signal()
     stepsChanged = Signal()
+    cliChanged = Signal()
+    _cliEvent = Signal(object)  # 설치 스레드 → 화면 스레드
 
     def __init__(self, controller):
         super().__init__(controller)
@@ -106,6 +109,14 @@ class SetupWizard(QObject):
         self.advance_delay_ms = 1200  # 브라우저가 감지된 뒤 ✓를 잠깐 보여 주고 넘어간다(시험에서는 0)
         controller.authChanged.connect(self._on_state)
         controller.browserStatusChanged.connect(self._on_state)
+        # AI 연결 설치기(N7): 고른 제공사의 CLI가 있는지, 없으면 앱이 내려받아 설치한다
+        self._cli_path = ""
+        self._cli_source = ""
+        self._cli_state = "checking"  # checking | found | missing | installing | error
+        self._cli_text = ""
+        self._cli_progress = -1.0  # 0~1, 모르면 -1
+        self._cli_cancel: threading.Event | None = None
+        self._cliEvent.connect(self._on_cli_event)
 
     # ---------------------------------------------------------------- 상태
     def _recorded(self) -> dict:
@@ -176,12 +187,110 @@ class SetupWizard(QObject):
     def trainingAcked(self):
         return self.c.settings.ai_provider in self.c.settings.training_ack
 
+    @Property(str, notify=cliChanged)
+    def cliState(self):
+        return self._cli_state
+
+    @Property(str, notify=cliChanged)
+    def cliText(self):
+        return self._cli_text
+
+    @Property(float, notify=cliChanged)
+    def cliProgress(self):
+        return self._cli_progress
+
+    @Property(str, notify=cliChanged)
+    def cliSource(self):
+        return self._cli_source
+
+    # ---------------------------------------------------------------- AI 연결 설치(N7)
+    def _cli_set(self, state: str, text: str = "", progress: float = -1.0) -> None:
+        self._cli_state, self._cli_text, self._cli_progress = state, text, progress
+        self.cliChanged.emit()
+
+    @Slot()
+    def refreshCli(self) -> None:
+        """고른 제공사의 CLI가 있는지 확인한다(파일 확인뿐이라 바로 끝난다). 설치 중에는 건드리지 않는다."""
+        if self._cli_state == "installing":
+            return
+        from ..agent.backends.installers import SIZE_HINT, installer_for, locate
+
+        pid = self.c.settings.ai_provider
+        path, src = locate(pid)
+        self._cli_path, self._cli_source = path or "", src
+        if path:
+            where = {"bundled": "프로그램에 포함됨", "app": "이 프로그램이 설치함", "system": "이 PC에 설치되어 있음"}[src]
+            self._cli_set("found", "AI 연결 프로그램 준비됨(%s)" % where)
+        else:
+            hosts = ", ".join(installer_for(pid).hosts)
+            self._cli_set("missing", "AI 연결 프로그램이 없습니다. [설치]를 누르면 공식 주소(%s)에서 %s를 내려받아 "
+                                     "이 프로그램 폴더 안에 설치합니다." % (hosts, SIZE_HINT.get(pid, "")))
+
+    @Slot()
+    def installCli(self) -> None:
+        """사용자가 [설치]를 눌렀을 때만: 고른 제공사의 CLI를 내려받아 검증·설치한다(백그라운드)."""
+        if self._cli_state == "installing":
+            return
+        from ..agent.backends.install import InstallError, install
+        from ..agent.backends.installers import installer_for
+
+        inst = installer_for(self.c.settings.ai_provider)
+        cancel = threading.Event()
+        self._cli_cancel = cancel
+        self._cli_set("installing", "설치 정보를 확인하는 중…")
+        emit = self._cliEvent.emit
+        last = [-1]
+
+        def progress(done: int, total: int | None) -> None:
+            mb = done >> 20
+            if mb != last[0]:  # 1MB마다 한 번만 화면에 알린다
+                last[0] = mb
+                emit(("progress", done, total))
+
+        def work():
+            try:
+                r = install(inst, progress=progress, cancel=cancel)
+                emit(("done", r.version))
+            except InstallError as e:
+                emit(("error", e.kind, e.message))
+            except Exception as e:  # noqa: BLE001
+                emit(("error", "unknown", "설치하지 못했습니다: %s" % type(e).__name__))
+
+        threading.Thread(target=work, daemon=True, name="eww-cli-install").start()
+
+    @Slot()
+    def cancelInstall(self) -> None:
+        if self._cli_cancel is not None:
+            self._cli_cancel.set()
+
+    @Slot(object)
+    def _on_cli_event(self, ev) -> None:
+        kind = ev[0]
+        if kind == "progress":
+            done, total = ev[1], ev[2]
+            if total:
+                self._cli_set("installing", "내려받는 중… %d / %d MB" % (done >> 20, total >> 20), done / total)
+            else:
+                self._cli_set("installing", "내려받는 중… %d MB" % (done >> 20))
+        elif kind == "done":
+            self._cli_state = "checking"
+            self.refreshCli()
+            self._cli_text += " · 버전 %s" % ev[1]
+            self.cliChanged.emit()
+            self.c.refreshAuth()  # 새 CLI로 로그인 상태를 다시 본다
+        elif kind == "error":
+            from ..agent.backends.install import CANCELLED
+
+            manual = "" if ev[1] == CANCELLED else (" 직접 설치하려면 공식 파일을 data\\cli\\%s\\ 폴더에 넣으세요." % self.c.settings.ai_provider)
+            self._cli_set("error" if ev[1] != CANCELLED else "missing", ev[2] + manual)
+
     # ---------------------------------------------------------------- 열고 닫기
     @Slot()
     def startupCheck(self) -> None:
         """앱을 켤 때: 기록 없는 필수 단계가 있으면(첫 실행, 또는 새 버전에서 필수 단계가 늘어남) 그것만 마법사로 띄운다.
         로그인 상태는 비동기로 확인하므로 결과가 온 뒤에 판단한다."""
         self._start_pending = True
+        self.refreshCli()
         self.c.refreshBrowserStatus()
         self.c.refreshAuth()
 
@@ -205,6 +314,7 @@ class SetupWizard(QObject):
         """설정의 '설정 마법사 다시 열기': 모든 단계를 처음부터 보여 준다."""
         self._ids = [s.id for s in STEPS]
         self._idx, self._review = 0, True
+        self.refreshCli()
         self.c.refreshBrowserStatus()
         self._set_open(True)
 
@@ -262,6 +372,7 @@ class SetupWizard(QObject):
         if any(p["id"] == pid for p in provider_list()) and pid != self.c.settings.ai_provider:
             self.c.settings.ai_provider = pid
             self._save()
+            self.refreshCli()
             self.stepsChanged.emit()
 
     @Slot()

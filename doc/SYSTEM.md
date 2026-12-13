@@ -21,7 +21,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 | 폴더 | 역할 |
 |---|---|
 | `src/easywinwork/app` | 채팅 화면(QML 컴포넌트 `app/qml/`), `controller.py`(화면↔코어), 창 선택기, 강조 덮개, 화면 지도 편집기 |
-| `src/easywinwork/agent` | `session.py` 대상·창 관리, `toolexec.py` **도구 실행층**(승인·참조 전용·계획 대조·첨부·규칙), `backends/claude_cli.py` AI 연결, `prompt.py`, `pyrun.py` 제한 실행기, `attach_store.py` 첨부, `history.py` 대화 기록, `usage.py` 사용 통계, `settings.py` |
+| `src/easywinwork/agent` | `session.py` 대상·창 관리, `toolexec.py` **도구 실행층**(승인·참조 전용·계획 대조·첨부·규칙), `backends/claude_cli.py` AI 연결, `backends/install.py`·`*_install.py`·`installers.py` AI 연결 프로그램(CLI) 설치기, `prompt.py`, `pyrun.py` 제한 실행기, `attach_store.py` 첨부, `history.py` 대화 기록, `usage.py` 사용 통계, `settings.py` |
 | `src/easywinwork/automation` | 워커(`worker.py`), 도구 정의(`tools.py`), 화면 지도 적용(`screenmap.py`), 일반 모드(`generic.py`, UI Automation `uia.py`), 입력(`inputs.py`), 안전(`safety.py`: 승인 토큰·비상정지·로그) |
 | `src/easywinwork/web` | "웹 열기" 전용 브라우저(CDP)·"내 브라우저에 연결"(`mybrowser.py`)과 `web_*` 도구 |
 | `src/easywinwork/knowledge` | 규칙 사전(`rules.py`), 학습한 칸 이름(`learned.py`) |
@@ -52,7 +52,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - 대화 기록은 암호화 저장(설정으로 끄기·보관 기간), 사용 통계는 숫자만 저장.
 
 ## 6. 화면(GUI) 기능
-- **첫 실행 설정 마법사**: AI 연결 → 대화 학습 끄기 권장(제공사별 링크) → 브라우저 연결 → 마침. 건너뛴 단계는 설정 "처음 설정"에 남고 새 필수 단계만 다시 뜸([specs/chat-ui.md](specs/chat-ui.md) 7-5).
+- **첫 실행 설정 마법사**: AI 연결(CLI가 없으면 앱이 공식 주소에서 내려받아 체크섬 검증 후 `data\cli\<제공사>\`에 설치. PowerShell·배치 없이 Python으로) → 대화 학습 끄기 권장(제공사별 링크) → 브라우저 연결 → 마침. 건너뛴 단계는 설정 "처음 설정"에 남고 새 필수 단계만 다시 뜸([specs/chat-ui.md](specs/chat-ui.md) 7-5).
 - **창 다루기**: 열린 창을 상시 파악, 입력창 위 칩 줄(조작/참조), `＋ 창 추가` 선택기(미리보기·직접 찍기·웹 열기), `@` 멘션(조작/참조/해제를 ←→로), 키보드만으로 창 정리(`Ctrl+Shift+W`). 창 이름은 `창 제목 — 프로그램`으로 통일. 세부 [specs/multi-window.md](specs/multi-window.md).
 - **대화**: 스트리밍·마크다운·표·코드 블록, 질문·승인·지정·일괄 카드, 진행 막대와 조작 중인 칸 강조(대상 창 위), 중지, 다시 실행, 인용, 표 복사·엑셀 저장, 답변을 규칙으로 저장.
 - **입력창**: 첨부(파일·폴더·여러 개·붙여넣기·드래그, 긴 글 접기), `정밀` 단추(요청 하나만 상위 모델), ↑ 입력 기록, `/` 자주 쓰는 요청, 계획 먼저 보기 옵션.

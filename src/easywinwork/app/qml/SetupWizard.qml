@@ -77,8 +77,29 @@ Dialog {
                         }
                     }
                 }
+                // AI 연결 프로그램(CLI) 설치: 없을 때만 보인다(N7)
+                ColumnLayout {
+                    objectName: "wizCliBox"; visible: wizard.cliState !== "found" && wizard.cliState !== "checking"
+                    Layout.fillWidth: true; spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 10
+                        Text { objectName: "wizCliText"; text: wizard.cliText; Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily
+                               color: wizard.cliState === "error" ? Theme.warn : Theme.text }
+                        AppButton { objectName: "wizCliInstall"; visible: wizard.cliState !== "installing"
+                                    text: wizard.cliState === "error" ? "다시 시도" : "설치"; primary: true
+                                    onClicked: wizard.installCli() }
+                        AppButton { objectName: "wizCliCancel"; visible: wizard.cliState === "installing"; text: "취소"
+                                    onClicked: wizard.cancelInstall() }
+                    }
+                    Rectangle {
+                        visible: wizard.cliState === "installing"; Layout.fillWidth: true; implicitHeight: 6; radius: 3; color: Theme.border
+                        Rectangle { height: parent.height; radius: 3; color: Theme.accent
+                                    width: wizard.cliProgress < 0 ? parent.width * 0.15 : parent.width * wizard.cliProgress }
+                    }
+                }
                 RowLayout {
                     Layout.fillWidth: true; spacing: 10
+                    visible: wizard.cliState === "found" || wizard.cliState === "checking"
                     Text { objectName: "wizAuthText"; text: controller.authText; Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily
                            color: controller.authOk ? Theme.ok : Theme.warn }
                     AppButton { objectName: "wizLogin"; text: controller.authOk ? "다시 로그인" : "로그인"; primary: !controller.authOk

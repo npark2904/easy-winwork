@@ -78,6 +78,7 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 | `strict_mcp_config` | `True` | 다른 MCP 서버를 불러오지 않음 |
 | `system_prompt` | 우리 프롬프트(`agent/prompt.py`) | Claude Code 기본 프롬프트를 쓰지 않음(토큰 절약·역할 분리) |
 | `model` / `effort` | `claude-haiku-5-5` / `high` | 사용자 결정 |
+| `cli_path` | `cli_exe()`: 번들 → 앱이 설치한 것(`data/cli/claude_cli/claude.exe`) → PATH의 `claude.exe` → `~/.local/bin/claude.exe` | 로그인 확인·로그인 시작과 같은 CLI를 쓴다. npm의 `claude.cmd`는 SDK가 거부해 보지 않는다. 앱 설치는 SDK에 번들된 것과 같은 버전으로 고정(N7) |
 | `cwd` | `data/agent/` | 프로젝트 파일과 분리 |
 | `env` | `MCP_TOOL_TIMEOUT=3600000` | 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게 |
 | `extra_args` | `--no-session-persistence` | CLI가 대화 기록(화면 데이터 포함)을 `%USERPROFILE%\.claude\projects`에 저장하지 않게. 시험에서 저장되는 것을 발견하고 끔 |

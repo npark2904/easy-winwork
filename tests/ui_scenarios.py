@@ -1031,6 +1031,79 @@ class FakeWin:
         return []
 
 
+def s_wizard_cli(tmp):
+    """AI 연결 설치기(N7) 화면: CLI가 없으면 설치 상자와 받는 주소가 보이고, [설치] → 진행률 → 설치됨 → 로그인 줄.
+    실패하면 원인과 수동 설치 안내, 취소 단추. 실제 내려받기 대신 install()을 가짜로 바꿔 끼운다."""
+    import threading as T
+
+    from PySide6.QtCore import QObject
+    import easywinwork.agent.backends.install as I
+    import easywinwork.agent.backends.installers as R
+
+    path = tmp / "s.json"
+    found = {"p": None}
+    R.locate = lambda pid: (found["p"], "app") if found["p"] else (None, "")
+    go = T.Event()
+    mode = {"fail": False}
+
+    def fake_install(inst, progress=None, cancel=None, **kw):
+        progress(5 << 20, 10 << 20)
+        go.wait(10)
+        if cancel.is_set():
+            raise I.InstallError(I.CANCELLED)
+        if mode["fail"]:
+            raise I.InstallError(I.CHECKSUM)
+        found["p"] = str(tmp / "claude.exe")
+        return I.InstallResult(tmp / "claude.exe", "2.1.345", "2.1.345 (Claude Code)")
+
+    I.install = fake_install
+    ctl = ChatController(settings=Settings.load(path), store=HistoryStore(tmp / "h.db"), settings_path=path, rules_path=tmp / "rules.json")
+    gui = App(controller=ctl, tray=False)
+    gui.window.resize(1200, 800)
+    ctl._browser_status_fn = lambda kind: {"kind": kind, "name": kind, "address": "", "installed": False, "version": "", "state": "not_installed"}
+    auths = []
+    ctl.refreshAuth = lambda: (auths.append(1), ctl._authDone.emit({"logged_in": False}))
+    dlg = gui.window.findChild(QObject, "wizardDlg")
+
+    def click(name):
+        QMetaObject.invokeMethod(dlg.findChild(QObject, name), "click", Qt.ConnectionType.DirectConnection)
+        for _ in range(10):
+            QCoreApplication.processEvents()
+
+    ctl.wizard.startupCheck()
+    pump(lambda: ctl.wizard.isOpen, 5, "마법사 열림")
+    assert ctl.wizard.cliState == "missing" and "downloads.claude.ai" in ctl.wizard.cliText
+    pump(lambda: dlg.findChild(QObject, "wizCliBox").property("visible") is True, 5, "설치 상자 보임")
+    check_qml(gui)
+    # 1) 실패: 원인 + 수동 설치 안내, '다시 시도'
+    mode["fail"] = True
+    click("wizCliInstall")
+    pump(lambda: ctl.wizard.cliState == "installing" and ctl.wizard.cliProgress == 0.5, 5, "진행률 50%")
+    go.set()
+    pump(lambda: ctl.wizard.cliState == "error", 5, "실패 표시")
+    assert "체크섬" in ctl.wizard.cliText and "data\\cli\\claude_cli" in ctl.wizard.cliText
+    assert dlg.findChild(QObject, "wizCliInstall").property("text") == "다시 시도"
+    # 2) 취소: 설치 상자로 돌아간다(오류 아님)
+    go.clear()
+    mode["fail"] = False
+    click("wizCliInstall")
+    pump(lambda: ctl.wizard.cliState == "installing", 5, "다시 설치 중")
+    click("wizCliCancel")
+    go.set()
+    pump(lambda: ctl.wizard.cliState == "missing", 5, "취소 후 설치 전 상태")
+    # 3) 성공: 설치됨 → 로그인 상태를 다시 확인하고 로그인 줄이 보인다
+    go.clear()
+    n = len(auths)
+    click("wizCliInstall")
+    pump(lambda: ctl.wizard.cliState == "installing", 5, "설치 중")
+    go.set()
+    pump(lambda: ctl.wizard.cliState == "found", 5, "설치 완료")
+    assert "2.1.345" in ctl.wizard.cliText and len(auths) > n
+    pump(lambda: dlg.findChild(QObject, "wizCliBox").property("visible") is False, 5, "설치 상자 숨김")
+    check_qml(gui)
+    ctl.shutdown()
+
+
 def s_multi_window(tmp):
     """여러 창: 열린 창 목록이 늘 갱신되고, 칩·창 추가 목록·@ 멘션이 QML 오류 없이 동작하며, 닫힌 창은 자동으로 빠진다."""
     gui, ctl = make_gui(tmp)

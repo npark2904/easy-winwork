@@ -148,7 +148,7 @@
 - [x] **N3 모델 계층화**: 입력창 정밀 단추, 실패 신호(재검증 불일치 2회·같은 오류 3회·계획 없이 도구 40회) 승격 카드(설정 `auto_escalate`), 답변별 모델 표시, 모델별 통계([specs/agent.md](specs/agent.md) 5-1). 임계값은 N5 측정으로 다듬기
 - [x] **N4 웹 서식 편집기 글쓰기**: `web_insert_rich`(붙여넣기 이벤트 → 삽입 명령 → 글자 입력, 클립보드 불변, 구조 검증), 같은 출처 iframe·디자인 모드 iframe 조작, 웹 전용 위험 글자(게시·발행·공유·만들기 등)는 매번 승인([WEB_BROWSER.md](WEB_BROWSER.md)). 자체 시험 페이지로만 시험함: 실제 Jira·네이버는 USER_CHECKLIST A10
 - [x] **N5 고정 평가 묶음**: `scripts/run_scenarios.py`가 과제 27개(접수 화면 14·첨부 4·엑셀 5·웹 4)를 모델별·반복 실행해 표로 낸다. 작은 묶음(5개×2회, Haiku)은 10/10 통과·잘못된 변경 0건으로 확인함. 전체 묶음의 모델별 비교(N3 기준 다듬기)는 사람이 돌린다: USER_CHECKLIST A11 ([SCENARIOS.md](SCENARIOS.md))
-- [ ] **N7 AI 연결 설치기**: CLI를 zip에 넣지 않고 앱이 공식 주소에서 직접 내려받아 체크섬 검증 후 설치(PowerShell·배치 없이 Python으로). 기본 zip은 CLI 없는 경량판. 제공사별 부품 하나씩. 설계 [specs/planned.md](specs/planned.md) N7
+- [ ] **N7 AI 연결 설치기**: CLI를 zip에 넣지 않고 앱이 공식 주소에서 직접 내려받아 체크섬 검증 후 설치(PowerShell·배치 없이 Python으로). 기본 zip은 CLI 없는 경량판. 제공사별 부품 하나씩. 설계 [specs/planned.md](specs/planned.md) N7. **설치 부품·마법사 설치 상자·찾는 순서는 구현(가짜 서버 자동 시험 통과)**. 남은 것: 실제 내려받기 실험(Claude 고정 버전·Antigravity 각 1회, 사용자 승인 필요), 통과 후 기본 zip을 경량판으로 전환
 - [ ] **N6 Antigravity CLI 방식**: Google 구독 로그인으로 쓰는 두 번째 AI 연결. CLI를 자식 프로세스로 띄우고 우리 도구를 MCP로 제공. **먼저 실험**(기본 도구를 모두 끌 수 있는지 등 8가지), 통과할 때만 구현. CLI 설치는 사용자 승인 필요
 
 ### 사내 PC·사용자 확인이 전제인 개발 일

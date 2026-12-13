@@ -87,6 +87,10 @@ def test_setup_wizard_first_run_skip_and_new_required_step():
     run("wizard", 240)
 
 
+def test_setup_wizard_cli_install_progress_error_cancel():
+    run("wizard_cli")
+
+
 def test_multi_window_chips_popup_mention_and_closed_window():
     run("multi_window")
 
