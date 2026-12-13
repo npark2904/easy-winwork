@@ -28,7 +28,7 @@ BATCH_MAX_ROWS = 500
 # 화면 데이터를 바꾸지 않는 도구. 이 밖의 도구가 불리면 계획 승인(final_action)은 무효가 된다.
 READ_ONLY = {"get_state", "read_field", "list_options", "read_grid", "read_dialog", "wait_for", "screenshot",
              "switch_tab", "win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window",
-             "web_state", "web_use_tab", "web_snapshot", "web_text", "web_screenshot", "web_wait"}
+             "web_state", "web_use_tab", "web_snapshot", "web_text", "web_screenshot", "web_wait", "xl_state", "xl_read"}
 SCREENSHOT_TOOLS = {"screenshot", "win_screenshot", "web_screenshot"}
 INTERACTIVE = {"ask_user", "propose_plan", "propose_batch", "pick_target", "save_rule", "find_rules"}
 # 프로그램(대상)을 고르는 인자 이름. 워커 도구의 `target`(screenshot의 캡처 영역)과 겹치지 않게 다른 이름을 쓴다.
@@ -48,6 +48,7 @@ class Target:
     description: str = ""
     generic: bool = False  # 화면 지도 없는 일반 모드(win_* 도구)
     web: bool = False  # 브라우저 확장으로 DOM을 다루는 웹 모드(web_* 도구). generic도 True로 둔다(칸 이름 도구 없음)
+    excel: bool = False  # 엑셀 COM 모드(xl_* 도구). generic도 True로 둔다
     access: str = "write"  # "write"(조작 가능, 위험 동작은 승인) | "read"(참조 전용: 읽기 도구만, 실행층이 막음)
     title: str = ""  # 화면에 보일 창 제목(칩 표시용)
     hwnd: int = 0  # 창 번호(여러 창 사용 시 같은 창을 두 번 추가하지 않으려고 기억)
@@ -162,6 +163,7 @@ ATTACH_SPECS = [
               "required": ["file"]}),
 ]
 ATTACH_TOOLS = {"run_python", "view_attachment", "export_file"}
+XL_BACKUP_TOOLS = {"xl_write", "xl_run"}  # 실행 전에 사본을 뜨는 엑셀 도구: 사본 폴더는 실행층이 정한다(AI 인자는 무시)
 # 값을 첨부 결과 파일에서 직접 가져와 입력하는 도구(value 대신 ref). 값이 AI를 거치지 않아 옮겨 적다 틀리지 않는다.
 REF_TOOLS = {"set_field", "set_fields", "set_dialog_field", "propose_plan"}
 REF_PROP = {"type": "object", "description": "value 대신 쓴다. run_python이 out/에 만든 JSON·txt 파일의 값을 도구가 직접 가져온다. "
@@ -194,6 +196,7 @@ class ToolExecutor:
         self.store = None  # AttachmentStore(대화 단위 첨부 작업 폴더). run_python·view_attachment가 쓴다
         self.runner = None  # PythonRunner(제한 실행기)
         self.allow_code = True  # 설정: 첨부 코드 실행 허용
+        self.backup_dir: str | None = None  # 엑셀 쓰기·코드 실행 전에 통합 문서 사본을 두는 폴더(대화 작업 폴더 안). 없으면 임시 폴더
         self.plan_first = False  # 설정: 바꾸는 작업은 먼저 계획 승인(시스템 프롬프트에 반영)
         self._src: dict[str, dict[str, tuple[Any, str]]] = {}  # 대상별 {칸: (첨부 원문 값, 출처)}: ref로 넣은 값, 승인 카드 원문 대조용
         self._announced = 0  # 이미 AI에게 목록으로 알린 첨부 개수(새 AI 연결이면 0으로 되돌려 다시 알린다)
@@ -218,7 +221,7 @@ class ToolExecutor:
 
     # ------------------------------------------------------------ 사용 중인 창(동적 모드)
     def _family_tools(self, t: Target) -> set[str]:
-        fam = "web" if t.web else "generic" if t.generic else "mapped"
+        fam = "excel" if t.excel else "web" if t.web else "generic" if t.generic else "mapped"
         return {d["name"] for d in self.catalogs.get(fam, [])}
 
     def add_target(self, t: Target) -> None:
@@ -353,6 +356,10 @@ class ToolExecutor:
             return _err_out("wrong_program", "'%s'에서는 쓸 수 없는 도구입니다. 가능한 도구: %s"
                             % (target.name, ", ".join(sorted(self.target_tools.get(target.name, set())))))
         args.pop("approval", None)  # AI가 토큰을 지어내도 쓰지 않는다
+        if name in XL_BACKUP_TOOLS:
+            args.pop("backup_dir", None)
+            if self.backup_dir:
+                args["backup_dir"] = self.backup_dir
         if name not in READ_ONLY:
             pre, self._pre = self._pre, None  # 데이터를 바꿀 수 있는 동작이면 계획 승인은 한 번 쓰고 끝
         else:
@@ -564,7 +571,7 @@ class ToolExecutor:
             self.io.event(Event("notice", {"text": "승인된 계획에 따라 '%s'을(를) 실행합니다." % label}))
             ok, feedback = True, ""
         else:
-            lines = ["대상: %s" % target.name, "동작: %s" % action] + self._source_lines(target)
+            lines = ["대상: %s" % target.name, "동작: %s" % action] + self._source_lines(target) + [str(x) for x in res["error"].get("detail", [])]
             if why:
                 lines.append("일괄 승인 대상이 아니라 이 건은 따로 확인합니다: %s" % why)
             ok, feedback = self.io.approve("위험 동작 '%s'을(를) 실행할까요?" % label, lines)

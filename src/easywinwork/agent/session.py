@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,16 @@ def is_browser_window(hwnd: int) -> bool:
         return False
 
 
+def is_excel_window(hwnd: int) -> bool:
+    """창이 엑셀(excel.exe)의 것인가. 판정에 실패하면 아니다."""
+    try:
+        from ..automation.adapters import exe_name
+
+        return (exe_name(int(hwnd)) or "").lower() == "excel.exe"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def browser_kind(hwnd: int) -> str | None:
     """창이 Chrome이면 "chrome", Edge이면 "edge", 그 밖에는 None. (내 브라우저에 연결할 수 있는 브라우저만)"""
     try:
@@ -77,6 +88,7 @@ class AgentSession:
         self.settings = settings or Settings()
         self.targets: list[Target] = []
         self.clients: list[WorkerClient] = []
+        self.last_excel_note = ""  # 엑셀 COM 연결이 안 돼 일반 모드로 넘어갔을 때의 이유(GUI 안내용)
         self.rules = None  # RuleStore(GUI·콘솔이 설정). 없으면 규칙 사전 기능을 끈다
         self.conversation_name = ""
         self.execu: ToolExecutor | None = None  # 동적 모드(GUI)에서만: 창을 더하고 빼도 유지되는 실행층
@@ -112,12 +124,13 @@ class AgentSession:
         """방식별 도구 목록(워커를 띄우지 않고 읽는다). 동적 모드의 도구 목록은 이것을 합쳐 한 번만 정한다."""
         from ..automation.generic import TOOL_SPECS as G
         from ..automation.tools import TOOL_SPECS as M
+        from ..automation.excel import TOOL_SPECS as X
         from ..web.tools import TOOL_SPECS as W
 
         def conv(specs):
             return [{"name": n, "description": d, "input_schema": sc} for n, d, sc in specs]
 
-        return {"mapped": conv(M), "generic": conv(G), "web": conv(W)}
+        return {"mapped": conv(M), "generic": conv(G), "web": conv(W), "excel": conv(X)}
 
     @staticmethod
     def window_name(hwnd: int, app: str | None = None) -> str | None:
@@ -238,6 +251,10 @@ class AgentSession:
             name = self.display_name(title_hint, program)
         generic = app is None
         web_client = None
+        if generic and is_excel_window(hwnd):
+            res = self._try_excel(hwnd, name, title_hint, elevated, access)
+            if res is not None:
+                return res
         browser_win = generic and is_browser_window(hwnd)
         if browser_win and self.settings.use_web_extension:
             web_client, web_res = self._try_web(hwnd, name, title_hint, elevated)
@@ -268,7 +285,35 @@ class AgentSession:
             t = self._register(Target(name or app, client, "창 '%s' (화면 지도: %s)" % (title, app), access=access, hwnd=int(hwnd), title=title,
                                       program=program or app))
         res["name"], res["access"] = t.name, t.access
+        if generic and is_excel_window(hwnd) and self.last_excel_note:
+            res["warning"] = ("엑셀에 직접 붙지 못해 일반 모드(화면 읽기)로 연결했습니다: %s 셀 값을 정확히 읽고 쓰려면 문제를 해결한 뒤 창을 다시 추가하세요."
+                              % self.last_excel_note)
         return res
+
+    def _try_excel(self, hwnd: int, name: str | None, title_hint: str, elevated: bool, access: str):
+        """엑셀 창: 통합 문서에 COM으로 붙으면 excel 모드 대상으로 넣고 결과를 돌려준다. 붙지 못하면(제한된 보기·편집 중·COM 없음)
+        None을 돌려 일반 모드(접근성)로 넘어가며, 이유는 결과의 note에 남지 않으므로 last_excel_note에 둔다(GUI가 안내)."""
+        self.last_excel_note = ""
+        if self.settings.allowed_apps and "excel" not in [a.lower() for a in self.settings.allowed_apps]:
+            return None
+        client = launch_worker("admin" if elevated else "normal", "generic")
+        try:
+            r = client.request("attach_excel", hwnd=int(hwnd))
+        except Exception as e:  # noqa: BLE001
+            r = {"connected": False, "adapter": str(e)}
+        if not r.get("connected"):
+            self.last_excel_note = str(r.get("adapter") or "")
+            client.close()
+            return None
+        self.clients.append(client)
+        with contextlib.suppress(Exception):
+            client.request("set_excel_options", allow_code=bool(self.settings.allow_excel_code))
+        desc = ("엑셀 통합 문서 '%s' (엑셀 모드: COM으로 셀을 직접 읽고 씀, 화면 지도 없음. 시트: %s)"
+                % (r.get("workbook", ""), ", ".join(r.get("sheets", [])[:12])))
+        t = self._register(Target(name or "엑셀", client, desc, generic=True, excel=True, access=access, hwnd=int(hwnd),
+                                  title=title_hint or r.get("title", ""), program="excel"))
+        r["name"], r["access"] = t.name, t.access
+        return r
 
     def _try_web(self, hwnd: int, name: str | None, title_hint: str, elevated: bool):
         """브라우저 창: 확장이 연결돼 있으면 web 모드로 대상에 넣는다. (워커 클라이언트, 결과 또는 None). 결과가 None이면
@@ -388,6 +433,11 @@ class AgentSession:
         execu.store = self.attachments()
         execu.runner = self.code_runner
         execu.allow_code = self.settings.allow_attachment_code
+        execu.backup_dir = str(execu.store.root / "excel-backups")  # 엑셀 쓰기·코드 실행 전 사본(대화 작업 폴더 안)
+        for c in self.clients:  # 엑셀 코드 실행 설정은 연결된 워커에 바로 반영
+            if any(t.client is c and t.excel for t in self.targets):
+                with contextlib.suppress(Exception):
+                    c.request("set_excel_options", allow_code=bool(self.settings.allow_excel_code))
         execu.plan_first = self.settings.plan_first
         execu._announced = 0  # 새 AI 연결은 앞선 첨부를 모르므로 목록을 다시 알린다
         execu.rules = self.rules

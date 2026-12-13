@@ -9,7 +9,7 @@
 
 | 순서 | 어댑터 | 대상 | 읽기·쓰기 방법 | 정확도 | 상태 |
 |---|---|---|---|---|---|
-| 1 | Office(COM) | MS 엑셀·워드(설치된 경우) | 셀·문단을 직접 읽고 씀 | 높음 | 예정(이 PC에 Office 없음 → 사내 PC에서 시험) |
+| 1 | Office(COM) | MS 엑셀·워드(설치된 경우) | 셀·문단을 직접 읽고 씀 | 높음 | 엑셀은 구현됨(`xl_*`, [tools.md](tools.md) 엑셀 도구, 가짜 COM으로만 시험, 실제 엑셀 확인은 USER_CHECKLIST A9). 워드는 아직 |
 | 2 | 웹(확장/CDP) | 크롬·엣지·Electron 앱 | 화면 글자 대신 HTML(DOM)을 읽고 요소를 지정해 입력. 붙는 방법은 3장 | 높음 | 예정(3장 제약) |
 | 3 | Win32 컨트롤 | Fiti 같은 VB6/MFC/표준 업무 프로그램 | 창 메시지로 컨트롤 읽기·쓰기 | 높음 | **완료**: 화면 지도 방식 + 지도 없는 일반 모드(`win_controls`/`win_read`/`win_type`/`win_click`/`win_key`, 2026-12-12) |
 | 4 | UI Automation | WPF·.NET·최신 앱 | 접근성 트리를 번호로 읽고 Invoke/Value/Toggle 패턴으로 조작(마우스 불필요) | 보통~높음 | **완료**(`win_uia_tree`/`win_uia_read`/`win_uia_do`, WinForms 시험 창·메모장으로 확인). 브라우저 웹 본문은 아래 3장 참고 |

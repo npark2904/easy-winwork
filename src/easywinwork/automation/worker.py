@@ -24,6 +24,7 @@ from .generic import GenericToolbox, TOOL_SPECS as GENERIC_SPECS
 from .screenmap import load_app
 from .tools import TOOL_SPECS, Toolbox
 from ..web.tools import TOOL_SPECS as WEB_SPECS
+from .excel import TOOL_SPECS as XL_SPECS
 
 
 class Worker:
@@ -37,6 +38,8 @@ class Worker:
         self.mode = "mapped"  # attach_generic을 부르면 "generic"(화면 지도 없는 일반 모드), attach_web이면 "web"(브라우저 확장)
         self.web_bridge = None
         self.web = None
+        self.xl = None  # 엑셀 COM 도구 모음(attach_excel)
+        self.allow_excel_code = True  # 설정 allow_excel_code(GUI가 set_excel_options로 바꿈)
         self.lock = threading.Lock()
         self.hotkey = self.stop.start_hotkey() if hotkey else False
         self.running = True
@@ -49,6 +52,11 @@ class Worker:
         if self.mode == "web":
             b = self.web_bridge
             return {"attached": bool(b and b.connected), "mode": "web", "extension": b.info() if b else {}, "tab": self.web.tab,
+                    "stopped": self.stop.stopped, "hotkey": self.hotkey, "admin": bool(w.IsUserAnAdmin()),
+                    "bits": 64 if sys.maxsize > 2 ** 32 else 32, "python": platform.python_version(), "worker_pid": os.getpid()}
+        if self.mode == "excel":
+            hw = self.xl.hwnd if self.xl else 0
+            return {"attached": bool(hw and w.IsWindow(hw)), "mode": "excel", "frame": hw, "title": w.caption(hw) if hw else "",
                     "stopped": self.stop.stopped, "hotkey": self.hotkey, "admin": bool(w.IsUserAnAdmin()),
                     "bits": 64 if sys.maxsize > 2 ** 32 else 32, "python": platform.python_version(), "worker_pid": os.getpid()}
         if self.mode == "generic":
@@ -157,6 +165,33 @@ class Worker:
         return {"connected": True, "extension": info, "title": "내 브라우저 (%s)" % info.get("browser"),
                 "adapter": "내 브라우저(로그인 그대로, 고른 창의 탭만)", "generic": True, "web": True}
 
+    def m_attach_excel(self, hwnd, backup_dir=None):
+        """사용자가 고른 엑셀 창의 통합 문서에 COM으로 붙어 excel 모드로 쓴다. 명세: doc/specs/tools.md 엑셀 도구.
+        붙지 못하면(제한된 보기·편집 중 등) connected=false와 이유를 돌려주고 모드는 그대로 둔다."""
+        from .excel import ExcelToolbox
+
+        xl = ExcelToolbox(hwnd=int(hwnd), log=self.tools.log, approvals=self.tools.approvals, stop=self.stop, backup_dir=backup_dir,
+                          allow_code=self.allow_excel_code)
+        try:
+            st = xl.call("xl_state")
+        except Exception as e:  # noqa: BLE001
+            return {"connected": False, "adapter": "엑셀에 붙지 못했습니다: %s" % e}
+        if not st.get("ok"):
+            return {"connected": False, "adapter": st.get("error", {}).get("message", "엑셀에 붙지 못했습니다")}
+        with self.lock:
+            self.xl = xl
+            self.mode = "excel"
+        wbk = st["workbook"]
+        return {"connected": True, "title": "엑셀: %s" % wbk["name"], "workbook": wbk["name"], "sheets": [x["name"] for x in st["sheets"]],
+                "protected_view": st.get("protected_view", False), "adapter": "엑셀 COM(통합 문서를 직접 읽고 씀, 정확도 높음)", "generic": True, "excel": True}
+
+    def m_set_excel_options(self, allow_code=True):
+        """사용자 설정: 엑셀 코드 실행(xl_run) 허용. GUI만 부르는 특권 메서드(에이전트 도구 목록에는 없음)."""
+        self.allow_excel_code = bool(allow_code)
+        if getattr(self, "xl", None) is not None:
+            self.xl.allow_code = self.allow_excel_code
+        return {"allow_code": self.allow_excel_code}
+
     def m_detect_adapter(self, hwnd):
         """창 하나의 조작 방식 판정(읽기 전용). GUI가 연결 전에 정확도를 보여 줄 때 쓴다."""
         from .adapters import detect_adapter
@@ -167,6 +202,8 @@ class Worker:
         with self.lock:
             if self.mode == "web":
                 return self.web.call(name, args or {})
+            if self.mode == "excel":
+                return self.xl.call(name, args or {})
             if self.mode == "generic":
                 return self.generic.call(name, args or {})
             return self.tools.call(name, args or {})
@@ -265,12 +302,13 @@ class Worker:
             self.lock.release()
 
     def m_list_tools(self):
-        specs = WEB_SPECS if self.mode == "web" else GENERIC_SPECS if self.mode == "generic" else TOOL_SPECS
+        specs = (WEB_SPECS if self.mode == "web" else XL_SPECS if self.mode == "excel"
+                 else GENERIC_SPECS if self.mode == "generic" else TOOL_SPECS)
         return [{"name": n, "description": d, "input_schema": s} for n, d, s in specs]
 
     def m_issue_approval(self, action, screen=None):
         """사용자 승인 후 GUI/콘솔이 부르는 특권 메서드. 에이전트 도구 목록에는 없다."""
-        if self.mode in ("generic", "web"):
+        if self.mode in ("generic", "web", "excel"):
             screen = ""
         if screen is None:
             try:

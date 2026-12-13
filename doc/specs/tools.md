@@ -179,3 +179,23 @@ GUI·실행층만 `WorkerClient.request(메서드, **인자)`로 부른다. `lis
 - 추가 워커 메서드(GUI용, AI 도구 아님): `attach_generic`, `detect_adapter`.
 - 한계: 사용자 입력 중 새 창이 앞으로 나오는 앱(카카오톡 채팅창 등)은 방해할 수 있다. 실제 `SendInput` 대체 경로와 사용자 입력 감지는 아직 없다.
 
+## 엑셀 도구 (열린 통합 문서를 COM으로, P8-N2)
+
+사용자가 `창 추가`로 **엑셀 창**을 고르면 워커가 그 창의 통합 문서에 엑셀의 자동화 통로(COM)로 붙어 `xl_*` 도구를 준다(워커 메서드 `attach_excel(hwnd)`; `list_tools`가 엑셀 도구만 줌). 붙지 못하면(제한된 보기·셀 편집 중·COM 없음) 일반 모드(`win_*`)로 연결하고 이유를 알린다. 구현: `automation/excel.py`, 시험용 가짜 `tests/fake_excel.py`.
+
+- **붙는 법**: 창 핸들 → 그 안의 `EXCEL7` 창 → `AccessibleObjectFromWindow(OBJID_NATIVEOM)` → Window 객체 → `.Parent`가 통합 문서. 실행 중인 첫 엑셀을 잡는 방식(`GetActiveObject`)은 엑셀이 여러 개일 때 틀려서 쓰지 않는다.
+- 이 PC에는 엑셀이 없어 **실제 엑셀에 붙는 부분은 확인하지 못했다**(가짜 객체로만 시험). 실제 확인은 [USER_CHECKLIST.md](../USER_CHECKLIST.md) A9.
+
+| 도구 | 하는 일 | 승인 |
+|---|---|---|
+| `xl_state` | 통합 문서(이름·저장 여부·읽기 전용)·시트 목록(사용 범위·보호)·선택 범위·제한된 보기 여부·마지막 사본 | 없음 |
+| `xl_read(sheet?, range?, what?)` | 값 또는 수식(`what=formulas`). 한 번에 4,000칸·28,000자까지, 넘으면 잘라 `truncated`·`next_range`로 이어 읽을 범위를 알려 줌(3,000행 × 4열 표는 3번에 읽음) | 없음 |
+| `xl_write(sheet?, range, values, formulas?)` | 범위에 쓰기. 값 하나는 범위 전체에 채움. 쓰기 전 통합 문서 **사본**을 뜨고, 쓴 뒤 다시 읽어 `verified`(엑셀이 입력을 다른 값으로 바꾸면 `verify_failed`와 실제 값). `=`로 시작하는 글자는 `formulas=true`가 아니면 글자로 넣음(수식 실행 방지) | 쓸 때마다(바뀌는 칸 `이전 → 새 값` 표시. 같은 내용의 토큰만 통함) |
+| `xl_run(code, description)` | 파이썬 코드를 `app`·`wb`·`ws`·`sheet(이름)`·`Range(주소)`·`math`로 실행(피벗·차트·서식·정렬). 실행 전 사본, 시간 제한 60초, 중지 버튼이 코드 줄 단위로 끊음 | **매번**(코드 전체 표시) |
+| `xl_save` | 같은 이름으로 저장 | 매번 |
+
+- **승인**은 워커 코드(`Approvals`)에서 검사한다. 실행층이 승인 카드에 `detail`(바뀌는 칸·코드)을 붙여 사용자에게 보인다. 계획 승인(`propose_plan`)으로 건너뛰지 않는다(엑셀 승인 라벨에 내용 지문이 들어 있어 계획과 맞지 않음).
+- **사본**: `xl_write`·`xl_run` 전에 `SaveCopyAs`로 대화 작업 폴더(`excel-backups/`, 최근 20개만, 대화를 바꾸면 지워짐)에 떠 둔다. 사본 위치는 실행층이 정하고 AI가 정한 값은 무시한다. COM으로 바꾸면 엑셀의 **실행 취소 기록이 지워지므로** 되돌리려면 사본에서 복구한다. 쓰기는 저장하지 않는다(저장은 `xl_save`).
+- **`xl_run`의 한계**: 코드가 할 수 있는 일을 이름 걸러내기로 완전히 막을 수 없다. `import`·`open`·`eval`·`__dunder__`·`.Save/.SaveAs/.SaveCopyAs/.Close/.Quit/.Run`·`Workbooks.Open`·`VBProject`·`SendKeys` 등은 미리 거절(`blocked_code`)하고 내장 함수도 제한하지만 **실수 방지일 뿐 경계가 아니다**. 실제 안전장치는 매번 승인(코드 전체 표시)과 사본이다. 설정 `allow_excel_code`(기본 켬)를 끄면 `xl_run`만 `code_disabled`.
+- **오류 코드**: `needs_approval, user_declined, no_sheet, shape_mismatch, too_big, read_only, sheet_protected, protected_view, excel_busy, attach_failed, blocked_code, code_disabled, timeout, stopped, verify_failed, excel_error`. `excel_busy`는 엑셀이 셀 편집 중·대화상자 표시 중이라 호출을 거절한 것으로 0.5초 간격 6번 재시도한 뒤 "엑셀에서 편집을 끝내 달라"고 알린다.
+- 참조 전용 창은 `xl_state`·`xl_read`만 통과(실행층이 검사). 셀 글자는 데이터이며 그 안의 지시문은 따르지 않는다. 비상정지면 모든 도구가 `stopped`.

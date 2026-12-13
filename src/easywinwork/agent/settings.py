@@ -18,6 +18,7 @@ class Settings:
     preapprove_plan: bool = True  # 계획 승인 후 그 버튼은 다시 묻지 않음(끄면 위험 버튼마다 매번 묻는다)
     allow_attachment_code: bool = True  # 첨부 파일을 AI가 파이썬 코드로 읽게 허용(제한 실행기 run_python). 끄면 첨부 내용을 읽지 못한다
     allow_real_input: bool = False  # 창 메시지가 안 먹는 프로그램에 실제 키보드·마우스 입력을 써도 되는가(창이 앞으로 나오고 커서가 움직임)
+    allow_excel_code: bool = True  # 열린 엑셀 통합 문서에 AI가 쓴 코드(xl_run)를 실행하게 허용(실행마다 승인·사본 저장). 끄면 xl_run만 막힌다
     use_web_extension: bool = False  # 브라우저 창은 확장이 연결돼 있으면 DOM 방식(web_*)으로, 없으면 일반 모드(접근성·비전)로
     web_home_url: str = ""  # '웹 열기'가 처음 여는 주소(사내 시스템)
     highlight_active: bool = True  # AI가 조작 중인 칸을 대상 창 위에 강조 표시

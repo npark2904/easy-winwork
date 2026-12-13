@@ -394,7 +394,7 @@ class ChatController(QObject):
         s = self.settings
         return {"model": s.model, "effort": s.effort, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
-                "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
+                "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "theme": s.theme, "font_scale": s.font_scale,
                 "always_on_top": s.always_on_top, "notify": s.notify, "plan_first": s.plan_first, "usd_krw": s.usd_krw}
 
@@ -938,7 +938,7 @@ class ChatController(QObject):
         self.use.clear()
         for t in self.session.targets:
             self.use.append({"name": t.name, "title": t.title or t.name, "access": t.access,
-                             "kind": "web" if t.web else "generic" if t.generic else "mapped", "alive": True,
+                             "kind": "excel" if t.excel else "web" if t.web else "generic" if t.generic else "mapped", "alive": True,
                              "note": t.description})
         names = [t.name for t in self.session.targets]
         self._set("_target_title", ", ".join(names), self.targetChanged)
@@ -1200,6 +1200,14 @@ class ChatController(QObject):
                       text="'%s'을(를) 추가했습니다 (웹 모드, %s). 이 창에서 사내 시스템에 로그인하고 업무 화면을 연 뒤 요청하세요"
                            "(로그인은 이 전용 브라우저에 유지됩니다). 처음 클릭·입력할 때와 제출·전송·삭제는 승인을 받고, 비밀번호 칸은 읽지 않습니다."
                            % (name, mode))
+        elif res.get("excel"):
+            sheets = ", ".join(res.get("sheets", [])[:8])
+            self._add(kind="notice", level="info",
+                      text="'%s'을(를) 추가했습니다 (엑셀 모드, %s). 통합 문서를 엑셀로 직접 읽고 씁니다(시트: %s). 셀을 바꾸기 전에는 통합 문서 사본을 저장하고 "
+                           "승인을 받습니다. 엑셀에서 셀을 편집 중이거나 대화상자가 떠 있으면 AI가 쓰지 못하니, 요청 중에는 엑셀을 건드리지 마세요."
+                           % (name, mode, sheets))
+            if res.get("protected_view"):
+                self._add(kind="notice", level="warn", text="이 문서는 '제한된 보기'입니다. 엑셀에서 '편집 사용'을 눌러야 AI가 쓸 수 있습니다.")
         elif res.get("generic"):
             self._add(kind="notice", level="info",
                       text="'%s'을(를) 추가했습니다 (화면 지도 없음 · 일반 모드, %s). 조작 방식: %s. 처음 조작할 때와 전송·삭제 같은 동작은 승인을 받습니다."

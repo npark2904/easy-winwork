@@ -38,9 +38,9 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - API 방식(Claude API·Gemini API)은 하지 않기로 했습니다(2026-12-13, [WORKLOG.md](WORKLOG.md) 7장). 구독 로그인으로 쓰는 Antigravity CLI(Google) 방식은 다음에 만들 것입니다([specs/planned.md](specs/planned.md) N6).
 
 ## 4. AI가 쓰는 도구
-- **워커 도구**(화면 지도 방식): `get_state`, `open_screen`, `read_field`, `set_field`, `set_fields`, `select_option`, `list_options`, `toggle`, `set_date`, `switch_tab`, `lookup`, `click`, `read_grid`, `read_dialog`, `set_dialog_field`, `answer_dialog`, `wait_for`, `screenshot`. 일반 모드(화면 지도 없는 프로그램)는 `win_*` 도구, 웹은 `web_*` 12개([specs/tools.md](specs/tools.md), [WEB_BROWSER.md](WEB_BROWSER.md)).
+- **워커 도구**(화면 지도 방식): `get_state`, `open_screen`, `read_field`, `set_field`, `set_fields`, `select_option`, `list_options`, `toggle`, `set_date`, `switch_tab`, `lookup`, `click`, `read_grid`, `read_dialog`, `set_dialog_field`, `answer_dialog`, `wait_for`, `screenshot`. 일반 모드(화면 지도 없는 프로그램)는 `win_*` 도구, 웹은 `web_*` 12개, **열린 엑셀 통합 문서는 `xl_*` 5개**(`xl_state`·`xl_read`·`xl_write`·`xl_run`·`xl_save`: COM으로 범위를 한 번에 읽고 씀, 쓰기·코드 실행 전 사본 저장, 쓰기·코드·저장은 매번 승인)([specs/tools.md](specs/tools.md), [WEB_BROWSER.md](WEB_BROWSER.md)).
 - **실행층 도구**: `ask_user`(질문 카드), `propose_plan`(승인 카드, 칸 값을 화면에서 직접 읽어 대조), `propose_batch`(여러 건 일괄 승인), `pick_target`(못 찾은 칸을 사용자가 가리키기), `request_window`, `find_rules`/`save_rule`(규칙 사전), 첨부 `run_python`/`view_attachment`/`export_file`.
-- AI에게 좌표 클릭 같은 저수준 도구는 주지 않습니다. `run_python`은 첨부 읽기 전용 제한 실행기이며 업무 프로그램을 조작하지 못합니다.
+- AI에게 좌표 클릭 같은 저수준 도구는 주지 않습니다. `run_python`은 첨부 읽기 전용 제한 실행기이며 업무 프로그램을 조작하지 못합니다. 코드 실행 예외는 엑셀의 `xl_run` 하나(매번 승인·사본·이름 걸러내기는 실수 방지일 뿐이라는 한계 명시).
 
 ## 5. 안전장치 (코드로 강제)
 - 위험 동작(`danger`)은 워커가 **승인 토큰 없이는 거부**. 승인 토큰은 AI에게 보이지 않고 1회용. 거절하면 AI는 같은 동작을 다시 시도하지 않음.
@@ -57,7 +57,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - **대화**: 스트리밍·마크다운·표·코드 블록, 질문·승인·지정·일괄 카드, 진행 막대와 조작 중인 칸 강조(대상 창 위), 중지, 다시 실행, 인용, 표 복사·엑셀 저장, 답변을 규칙으로 저장.
 - **입력창**: 첨부(파일·폴더·여러 개·붙여넣기·드래그, 긴 글 접기), ↑ 입력 기록, `/` 자주 쓰는 요청, 계획 먼저 보기 옵션.
 - **기록**: 대화 목록·검색·고정, 지난 대화를 열면 **이어서 요청 가능**(이전 대화 글을 참고용으로 다시 전달), 긴 대화(요청 입력 8만 토큰 이상)에서 "정리해서 이어가기" 안내.
-- **설정**: 로그인·모델·effort, 화면 캡처 전송, 계획 승인 후 버튼, 첨부 코드 실행, 실제 입력 허용, 강조 표시, 트레이, 테마(밝음/어두움/시스템), 글자 크기(Ctrl+휠), 항상 위, 알림, 사용 통계(오늘·이번 달·누적·월 예상, 환율), 허용 앱.
+- **설정**: 로그인·모델·effort, 화면 캡처 전송, 계획 승인 후 버튼, 첨부 코드 실행, 엑셀 코드 실행, 실제 입력 허용, 강조 표시, 트레이, 테마(밝음/어두움/시스템), 글자 크기(Ctrl+휠), 항상 위, 알림, 사용 통계(오늘·이번 달·누적·월 예상, 환율), 허용 앱.
 - **화면 지도 편집기·규칙 사전**: 캡처 위에서 칸 지정·이름·종류·위험 표시, 동의어·값 변환 규칙. 평소에는 AI가 대화 중 물어 사용자 승인으로 저장하는 것이 기본. 화면 명세 [specs/chat-ui.md](specs/chat-ui.md), 디자인 [design/DESIGN.md](design/DESIGN.md).
 
 ## 7. 첨부
@@ -72,4 +72,4 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - 사내 PC 검사기 `doc/EasyWinProbe/`(입력 방식 매트릭스 [specs/input_matrix.md](specs/input_matrix.md)).
 
 ## 10. 아직 없는 것
-**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: 엑셀 COM 어댑터, 모델 계층화(정밀 단추·실패 신호 승격), 웹 서식 편집기 글쓰기, 고정 평가 묶음, Antigravity CLI 방식. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
+**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: 모델 계층화(정밀 단추·실패 신호 승격), 웹 서식 편집기 글쓰기, 고정 평가 묶음, Antigravity CLI 방식. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).

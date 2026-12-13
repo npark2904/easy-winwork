@@ -63,6 +63,9 @@ Dialog {
             Text { text: "첨부 파일 읽기(코드 실행)"; color: Theme.text; font.family: Theme.fontFamily }
             AppSwitch { checked: dlg.s.allow_attachment_code; onToggled: controller.setSetting("allow_attachment_code", checked)
                      text: checked ? "허용(제한된 파이썬)" : "차단(첨부 내용을 못 읽음)"; font.family: Theme.fontFamily }
+            Text { text: "엑셀에 코드 실행"; color: Theme.text; font.family: Theme.fontFamily }
+            AppSwitch { checked: dlg.s.allow_excel_code; onToggled: controller.setSetting("allow_excel_code", checked)
+                     text: checked ? "허용(실행마다 승인)" : "차단(읽기·셀 쓰기만)"; font.family: Theme.fontFamily }
             Text { text: "조작 중인 칸 강조"; color: Theme.text; font.family: Theme.fontFamily }
             AppSwitch { checked: dlg.s.highlight_active; onToggled: controller.setSetting("highlight_active", checked)
                      text: checked ? "대상 창 위에 표시" : "표시 안 함"; font.family: Theme.fontFamily }
