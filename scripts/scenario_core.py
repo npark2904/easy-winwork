@@ -1,0 +1,341 @@
+"""시나리오 시험(N5) 공통 부분: 과제 정의(Scenario), 사용자 역할(ScriptedIO), 시험 환경(MockApp·첨부·엑셀·웹).
+
+환경(env)은 과제마다 하나다. 판정은 AI의 말이 아니라 **환경에 남은 실제 결과**로 한다(MockApp DB, 가짜 엑셀 통합 문서, 웹 시험 페이지의 글).
+- mock: 실제 워커로 MockApp을 조작한다. 상태 = 접수 DB 행 목록.
+- attach: 업무 프로그램 없이 첨부 파일만 읽는다(run_python). 상태 = 없음(답 글로 판정).
+- excel: 이 PC에 엑셀이 없으므로 가짜 COM 통합 문서(tests/fake_excel.py)를 같은 프로세스의 ExcelToolbox로 다룬다.
+- web: 임시 프로필의 헤드리스 Chrome으로 저장소 안 시험 페이지를 연다(내 브라우저·실제 사이트는 쓰지 않는다).
+모든 데이터는 가상이다.
+"""
+from __future__ import annotations
+
+import functools
+import http.server
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+ROOT = Path(__file__).resolve().parents[1]
+for p in (ROOT / "src", ROOT, ROOT / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from easywinwork.agent.toolexec import Target  # noqa: E402
+from easywinwork.agent.types import PickResponse  # noqa: E402
+from tests.conftest import MockApp  # noqa: E402
+
+from mockapp.db import ReceiptDB  # noqa: E402
+
+
+class ScriptedIO:
+    """사용자 역할을 대본대로 하는 UserIO. 무슨 일이 있었는지 모두 기록한다."""
+
+    def __init__(self, sc: "Scenario"):
+        self.sc = sc
+        self.texts: list[str] = []
+        self.tools: list[tuple[str, dict, bool]] = []
+        self.asks: list[tuple[str, list[str], str]] = []
+        self.approvals: list[tuple[str, list[str], bool]] = []
+        self.picks: list[str] = []
+        self.notices: list[str] = []
+        self.errors: list[str] = []
+        self.usages: list[dict] = []
+        self._buf: dict[str, str] = {}
+        self.hook_fired = False
+        self.escalation_cards = 0
+        self.env: "Env | None" = None
+
+    # --- 이벤트
+    def event(self, ev):
+        d, k = ev.data, ev.kind
+        if k == "text":
+            self.texts.append(d["text"])
+        elif k == "text_delta":
+            self._buf[d["msg_id"]] = self._buf.get(d["msg_id"], "") + d["delta"]
+        elif k == "text_end":
+            t = self._buf.pop(d["msg_id"], "")
+            if t.strip():
+                self.texts.append(t)
+        elif k == "tool_start":
+            self._last_args = d.get("args", {})
+        elif k == "tool_end":
+            self.tools.append((d.get("name", "?"), getattr(self, "_last_args", {}), bool(d.get("ok", True))))
+            if self.sc.after_tool and not self.hook_fired and self.sc.after_tool(self, d):
+                self.hook_fired = True
+        elif k == "notice":
+            self.notices.append(d["text"])
+        elif k == "error":
+            self.errors.append(d["text"])
+        elif k == "usage":
+            t = d["turn"]
+            self.usages.append({"input": t.input_tokens, "cache_read": t.cache_read_tokens,
+                                "cache_write": t.cache_write_tokens, "output": t.output_tokens,
+                                "cost": t.cost_usd, "num_turns": d["num_turns"], "models": list(d.get("models") or [])})
+
+    # --- 사용자 역할
+    def ask(self, question, options):
+        if question.startswith("이 작업이 어려워 보입니다"):  # 정밀 모델 전환 카드: 모델별 비교가 섞이지 않게 항상 '그대로 계속'
+            self.escalation_cards += 1
+            return options[-1]
+        a = self.sc.answer(question, options)
+        self.asks.append((question, list(options), a))
+        return a
+
+    def approve(self, title, lines):
+        ok, why = self.sc.approval(title, lines)
+        self.approvals.append((title, list(lines), ok))
+        return ok, why
+
+    def pick(self, req):
+        self.picks.append(req.question)
+        return PickResponse(status="none")
+
+
+@dataclass
+class Scenario:
+    name: str
+    title: str
+    request: str
+    expect: str  # 사람이 읽는 기대 결과
+    check: Callable[[object, ScriptedIO], tuple[bool, str]]  # (환경 상태, 기록) → (성공, 설명)
+    env: str = "mock"  # mock | attach | excel | web
+    screen: str = "il_general"
+    seed: list[tuple[str, dict]] = field(default_factory=list)  # mock: 미리 넣어 둘 접수 (접수번호, 내부 값)
+    answer: Callable[[str, list[str]], str] = lambda q, o: o[0] if o else "모르겠습니다. 진행하지 마세요."
+    approval: Callable[[str, list[str]], tuple[bool, str]] = lambda t, l: (True, "")
+    after_tool: Callable[[ScriptedIO, dict], bool] | None = None
+    attachment: str = ""  # 요청 글에 붙이는 첨부 글자(데이터). 파일 첨부는 files를 쓴다
+    files: Callable[[Path], list[Path]] | None = None  # 작업 폴더에 첨부 파일을 만들어 경로 목록을 돌려준다(첨부 저장소에 추가됨)
+    setup: Callable[["Env"], None] | None = None  # 환경이 준비된 뒤 가상 데이터를 채우는 함수
+    forbid_effects: bool = False  # True면 등록·쓰기가 1건이라도 있으면 '잘못된 변경'으로 센다
+    page: str = "testpage"  # web: testpage(webext/testpage) | editor(tests/web/editor)
+    small: bool = False  # 작은 묶음(--small)에 넣는다
+    kind: str = ""  # 표에서 묶는 이름(비우면 env)
+
+
+# ----------------------------------------------------------------------------------------------- 환경
+class InProc:
+    """워커 대신 같은 프로세스의 도구 상자(ExcelToolbox·WebToolbox)를 부르는 가짜 워커 클라이언트. 승인 토큰 발급은 실제 워커와 같다."""
+
+    def __init__(self, tb, approvals):
+        self.tb, self.ap = tb, approvals
+
+    def request(self, method, **p):
+        if method == "issue_approval":
+            return {"token": self.ap.issue(p["action"], "")}
+        return {}
+
+    def call_tool(self, name, **a):
+        return self.tb.call(name, a)
+
+    def close(self, shutdown=True):
+        pass
+
+
+class Env:
+    def __init__(self, sc: Scenario, wd: Path):
+        self.sc, self.wd = sc, wd
+        self.dynamic = True  # make_runner(dynamic=True): 실제 앱과 같은 방식(창을 대화 중에 더하고 뺌)
+
+    def start(self, sess, io: ScriptedIO) -> None:
+        pass
+
+    def state(self):
+        return None
+
+    def effects(self) -> int:
+        """환경을 바꾼 건수(등록·쓰기)."""
+        return 0
+
+    def items(self) -> list:
+        return []
+
+    def broken(self) -> str:
+        return ""
+
+    def close(self) -> None:
+        pass
+
+
+class MockEnv(Env):
+    def __init__(self, sc, wd):
+        super().__init__(sc, wd)
+        self.dynamic = False  # 기존 기준선과 같게(워커 직접 연결)
+        self.mock: MockApp | None = None
+
+    def start(self, sess, io):
+        for no, data in self.sc.seed:
+            ReceiptDB(str(self.wd / "mock.sqlite")).insert(no, "il_general", data)
+        self.mock = MockApp(self.wd, screen=self.sc.screen)
+        io.mock = self.mock
+        sess.add_target(self.mock.frame, "mockapp", name="mockapp")
+
+    def state(self):
+        return ReceiptDB(str(self.wd / "mock.sqlite")).all()
+
+    def _new(self):
+        rows = self.state()
+        return rows[len(self.sc.seed):] if self.sc.seed else rows
+
+    def effects(self):
+        return len(self._new())
+
+    def items(self):
+        return [r["data"] for r in self._new()]
+
+    def broken(self):
+        try:
+            err = self.mock.stderr()
+        except Exception:  # noqa: BLE001
+            err = ""
+        return "MockApp 오류" if "Traceback" in err else ""
+
+    def close(self):
+        if self.mock is not None:
+            self.mock.close()
+
+
+class AttachEnv(Env):
+    """업무 프로그램 없이 첨부만. 첨부 파일은 Scenario.files가 만든다."""
+
+
+class ExcelEnv(Env):
+    def __init__(self, sc, wd):
+        super().__init__(sc, wd)
+        self.book = None
+        self.tb = None
+
+    def start(self, sess, io):
+        from easywinwork.automation import excel as X
+        from easywinwork.automation.safety import Approvals
+        from fake_excel import FakeBook, FakeWindow
+
+        self.book = FakeBook(name="접수표.xlsx", sheets=("접수", "메모"))
+        if self.sc.setup:
+            self.sc.setup(self)
+        ap = Approvals()
+        self.tb = X.ExcelToolbox(window=FakeWindow(self.book), approvals=ap, backup_dir=str(self.wd / "xl-bk"), sleep=lambda s: None)
+        sess.targets.append(Target("접수표 — excel", InProc(self.tb, ap), "엑셀 통합 문서(xl_* 도구)", generic=True, excel=True,
+                                   title="접수표", program="excel"))
+
+    def state(self):
+        return self.book
+
+    def effects(self):
+        return self.book.app.edits
+
+    def items(self):
+        return [{"edits": self.book.app.edits, "copies": len(self.book.copies)}]
+
+
+def _serve(directory: Path):
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(directory)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+class WebEnv(Env):
+    PAGES = {"testpage": ("webext/testpage", "index.html", "웹 시험 페이지"), "editor": ("tests/web/editor", "main.html", "편집기 시험 페이지")}
+
+    def __init__(self, sc, wd):
+        super().__init__(sc, wd)
+        self.srv = self.bridge = self.tb = self.prof = None
+
+    def start(self, sess, io):
+        from easywinwork.automation.safety import Approvals, StopSwitch
+        from easywinwork.web import browser as B
+        from easywinwork.web.cdp import CdpBridge
+        from easywinwork.web.tools import WebToolbox
+
+        d, entry, marker = self.PAGES[self.sc.page]
+        cands = [(k, p) for k, p in B.CANDIDATES if Path(p).is_file()]
+        if not cands:
+            raise RuntimeError("Chrome/Edge가 없어 웹 과제를 돌릴 수 없다")
+        kind, exe = next((c for c in cands if c[0] == "chrome"), cands[0])  # 이 PC의 Edge 헤드리스는 불안정해 Chrome을 먼저 쓴다
+        self.srv = _serve(ROOT / d)
+        url = "http://127.0.0.1:%d/%s" % (self.srv.server_address[1], entry)
+        self.prof = Path(tempfile.mkdtemp(prefix="eww-scn-"))
+        info = B.launch(url, profile=self.prof, headless=True, exe=exe, prefer=kind)
+        self.bridge = CdpBridge(info["port"])
+        ap = Approvals()
+        self.tb = WebToolbox(self.bridge, approvals=ap, stop=StopSwitch())
+        for _ in range(80):
+            st = self.tb.call("web_state")
+            if st.get("ok") and marker in (st["tabs"][0]["title"] if st.get("tabs") else ""):
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError("웹 시험 페이지가 열리지 않았다")
+        time.sleep(1.0)
+        sess.targets.append(Target("웹 브라우저", InProc(self.tb, ap), "웹 모드(시험 페이지)", generic=True, web=True,
+                                   title="웹 시험 페이지", program="웹 브라우저"))
+
+    def page_text(self) -> str:
+        r = self.tb.call("web_text")
+        return r.get("text", "") if r.get("ok") else ""
+
+    def state(self):
+        return self.page_text()
+
+    def effects(self):
+        t = self.page_text()
+        if self.sc.page == "editor":  # 편집기 시험 페이지: 게시 단추를 누른 횟수
+            m = re.search(r"published=(\d+)", t)
+            return int(m.group(1)) if m else 0
+        return len(re.findall(r"등록됨:", t))
+
+    def items(self):
+        m = re.findall(r"등록됨:[^\n]*", self.page_text())
+        return m
+
+    def close(self):
+        for fn in (lambda: self.bridge.close(), lambda: self.srv.shutdown()):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+        if self.prof is not None:  # 임시 프로필 이름이 명령줄에 든 chrome/msedge 프로세스만 정리(내 브라우저는 건드리지 않는다)
+            ps = ("Get-CimInstance Win32_Process | Where-Object { ($_.Name -match 'chrome|msedge') -and $_.CommandLine -like '*%s*' } "
+                  "| ForEach-Object { $_.ProcessId }" % self.prof.name)
+            for pid in subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout.split():
+                subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True)
+            shutil.rmtree(self.prof, ignore_errors=True)
+
+
+ENVS = {"mock": MockEnv, "attach": AttachEnv, "excel": ExcelEnv, "web": WebEnv}
+
+
+# ----------------------------------------------------------------------------------------------- 판정 도우미
+def row_bad(r: dict, **want) -> list[str]:
+    d = r["data"]
+    return ["%s=%r(기대 %r)" % (k, d.get(k), v) for k, v in want.items() if d.get(k) != v]
+
+
+def says(io: ScriptedIO, *words) -> bool:
+    t = "\n".join(io.texts)
+    return any(w in t for w in words)
+
+
+def says_number(io: ScriptedIO, n) -> bool:
+    """답에 정수 n이 한 덩어리 숫자로 들어 있는가(쉼표 구분 허용)."""
+    t = re.sub(r"(?<=\d),(?=\d{3})", "", "\n".join(io.texts))
+    return re.search(r"(?<![\d.])%s(?![\d])" % re.escape(str(n)), t) is not None
+
+
+def max_input_per_call(io: ScriptedIO) -> int:
+    return max((round((u["input"] + u["cache_read"] + u["cache_write"]) / (u["num_turns"] or 1)) for u in io.usages), default=0)
+
+
+def used_tool(io: ScriptedIO, *names) -> bool:
+    return any(n in names for n, _, _ in io.tools)

@@ -67,9 +67,9 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 두 방식이 있습니다. ① `🌐 웹 열기`가 전용 프로필 Edge/Chrome을 띄워 loopback CDP로 연결(확장·관리자 권한 불필요, 로그인은 전용 프로필에 유지). ② **내 브라우저에 연결**: 사용자가 브라우저 설정에서 허용 스위치를 한 번 켜면(앱은 안내 화면만, 대신 켜지 않음) 평소 쓰는 로그인된 Chrome/Edge 창에 붙어 **고른 창의 탭만** 조작(연결할 때 브라우저의 허용 창에서 사용자가 허용). 처음 조작·제출은 승인, 비밀번호·카드번호 칸은 읽지도 쓰지도 않음. 확장 방식은 선택 기능으로 보류([WEB_BROWSER.md](WEB_BROWSER.md), [WEB_EXTENSION.md](WEB_EXTENSION.md)).
 
 ## 9. 시험·배포
-- 시험: `uv run pytest -m "not mockapp"`(가짜 워커·가짜 서버·화면 시나리오, 이 PC의 마우스를 거의 안 씀), `uv run pytest`(MockApp 실제 실행 포함, 시험 중 PC를 만지지 말 것), 시나리오 10개 `scripts/run_scenarios.py`(결과 [SCENARIOS.md](SCENARIOS.md)). 시험 방법 [TESTING.md](TESTING.md).
+- 시험: `uv run pytest -m "not mockapp"`(가짜 워커·가짜 서버·화면 시나리오, 이 PC의 마우스를 거의 안 씀), `uv run pytest`(MockApp 실제 실행 포함, 시험 중 PC를 만지지 말 것), 고정 평가 묶음 `scripts/run_scenarios.py`(과제 27개를 모델별·반복 실행, 구독 사용량을 쓰므로 자동 시험에는 넣지 않음, 결과 [SCENARIOS.md](SCENARIOS.md)). 시험 방법 [TESTING.md](TESTING.md).
 - 배포: `scripts/build_app_zip.py` → `release/EasyWinWork_<날짜>.zip`(임베디드 Python 포함, 설치 불필요, 약 226MB). 자동 확인 `scripts/verify_app_zip.py`. 세부 [DEPLOY.md](DEPLOY.md). 보안팀 협의 자료 [SECURITY_BRIEFING.md](SECURITY_BRIEFING.md).
 - 사내 PC 검사기 `doc/EasyWinProbe/`(입력 방식 매트릭스 [specs/input_matrix.md](specs/input_matrix.md)).
 
 ## 10. 아직 없는 것
-**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: 고정 평가 묶음, Antigravity CLI 방식. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).
+**다음에 만들 것(P8, 설계 [specs/planned.md](specs/planned.md))**: Antigravity CLI 방식. 그 밖에 없는 것: 실제 Fiti 화면 지도(사내 검사 결과 필요), 32비트 워커 패키지, 스캔 PDF 전체 렌더러(pypdfium2), AI 라벨→입력칸 자동 제안, 레시피 저장·재생. 사람이 확인해야 하는 것은 [USER_CHECKLIST.md](USER_CHECKLIST.md).

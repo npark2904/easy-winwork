@@ -61,6 +61,7 @@ uv run pytest                    # 전체(약 2~3분, MockApp 창이 여러 번 
 uv run pytest -m "not desktop"   # 실제 키보드·마우스를 쓰는 테스트 제외
 uv run python scripts/run_input_matrix.py   # 입력 방식 매트릭스 다시 측정 → doc/specs/input_matrix.md
 uv run python scripts/gen_mock_screenmap.py # MockApp 화면 지도 다시 생성
+uv run python scripts/run_scenarios.py --small   # 고정 평가 묶음 작은 판(실제 AI를 불러 구독 사용량을 씀, 필요할 때만. 자세히 doc/SCENARIOS.md)
 ```
 
 ## 2. 관리자 권한 확인 (UAC 확인 창이 뜸)

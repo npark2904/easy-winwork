@@ -1,7 +1,6 @@
-"""시나리오 시험 스크립트(scripts/run_scenarios.py)의 판정 로직 자체를 AI 없이 확인한다."""
+"""시나리오 시험의 접수 화면 과제 판정 로직(scripts/scenario_tasks.py)을 AI 없이 확인한다."""
 from __future__ import annotations
 
-import importlib.util
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,11 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load():
-    spec = importlib.util.spec_from_file_location("run_scenarios", ROOT / "scripts" / "run_scenarios.py")
-    m = importlib.util.module_from_spec(spec)
-    sys.modules["run_scenarios"] = m
-    spec.loader.exec_module(m)
-    return m
+    """접수 화면 과제의 판정 함수는 scripts/scenario_tasks.py에 있다(N5에서 run_scenarios.py에서 옮김)."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import scenario_tasks
+
+    return scenario_tasks
 
 
 def _io(**kw):
