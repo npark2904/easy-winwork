@@ -7,7 +7,10 @@ QtObject {
     id: root
     property string name: "quiet"                       // 설정 theme 값
     readonly property var names: ["quiet", "fluent", "dark"]
-    readonly property var labels: ({ quiet: "조용한 밝은 화면", fluent: "Windows 11 풍 (파랑)", dark: "어두운 화면" })
+    // 설정 창에서 고를 수 있는 값: 위 테마들 + "system"(윈도우의 밝게/어둡게 설정을 따름. Main.qml이 quiet/dark로 바꿔 name에 넣는다)
+    readonly property var choices: names.concat(["system"])
+    readonly property var labels: ({ quiet: "조용한 밝은 화면", fluent: "Windows 11 풍 (파랑)", dark: "어두운 화면", system: "윈도우 설정 따르기 (밝음/어둠)" })
+    property real scale: 1.0                            // 글자 크기 배율(설정 font_scale/100)
 
     readonly property var palettes: ({
         quiet: {
@@ -43,9 +46,9 @@ QtObject {
     // 글꼴·크기(테마와 무관). 크기 종류는 4단계 이내: 제목 16, 본문 14, 보조 12, 아주 작게 11
     readonly property string fontFamily: "Segoe UI"       // 한글은 Windows가 맑은 고딕으로 이어 붙인다
     readonly property string monoFamily: "Consolas"
-    readonly property int fs: 14
-    readonly property int fsSmall: 12
-    readonly property int fsTitle: 16
+    readonly property int fs: Math.round(14 * scale)
+    readonly property int fsSmall: Math.round(12 * scale)
+    readonly property int fsTitle: Math.round(16 * scale)
     readonly property string stepFamily: p.stepMono ? monoFamily : fontFamily
 
     readonly property color bg: p.bg

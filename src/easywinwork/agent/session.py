@@ -320,6 +320,7 @@ class AgentSession:
         execu.store = self.attachments()
         execu.runner = self.code_runner
         execu.allow_code = self.settings.allow_attachment_code
+        execu.plan_first = self.settings.plan_first
         execu._announced = 0  # 새 AI 연결은 앞선 첨부를 모르므로 목록을 다시 알린다
         execu.rules = self.rules
         execu.conversation = self.conversation_name

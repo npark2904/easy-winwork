@@ -8,10 +8,11 @@ Button {
     property bool danger: false
     property bool plain: false
     property bool alignLeft: false
+    property bool active: false           // 켜져 있는 토글(항상 위 등)을 옅은 포인트색 바탕으로 표시
     property string iconName: ""          // Icon.qml의 이름(글자 앞에 붙는 선 아이콘)
     property int iconSize: 16
     readonly property color fg: !b.enabled ? Theme.sub
-        : b.primary ? Theme.accentInk : b.danger ? Theme.dangerInk : Theme.text
+        : b.primary ? Theme.accentInk : b.danger ? Theme.dangerInk : (b.active ? Theme.accent : Theme.text)
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fs
     padding: 8
@@ -20,6 +21,8 @@ Button {
     leftPadding: 14
     rightPadding: 14
     activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: b.text.length > 0 ? b.text : (b.ToolTip.text.length > 0 ? b.ToolTip.text : b.iconName)
     contentItem: RowLayout {
         spacing: 6
         Icon { visible: b.iconName.length > 0; name: b.iconName; size: b.iconSize; color: b.fg; weight: 2
@@ -41,7 +44,7 @@ Button {
         color: !b.enabled ? Theme.toolBg
              : b.primary ? (b.down ? Theme.accentDown : b.hovered ? Theme.accentHover : Theme.accent)
              : b.danger ? (b.down ? Theme.dangerDown : b.hovered ? Theme.dangerHover : Theme.danger)
-             : b.plain ? (b.down || b.hovered ? Theme.hover : Qt.alpha(Theme.hover, 0))
+             : b.plain ? (b.down || b.hovered ? Theme.hover : (b.active ? Theme.accentWeak : Qt.alpha(Theme.hover, 0)))
              : (b.down || b.hovered ? Theme.hover : Theme.panel)
         border.width: (b.plain || b.primary || b.danger) ? 0 : 1
         border.color: b.hovered ? Theme.line2 : Theme.border

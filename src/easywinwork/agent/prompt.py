@@ -102,5 +102,12 @@ MULTI = """
 """
 
 
-def system_prompt(targets_text: str, generic: bool = False, web: bool = False, multi: bool = False) -> str:
-    return SYSTEM.format(targets=targets_text) + ATTACH + (GENERIC if generic else "") + (WEB if web else "") + (MULTI if multi else "")
+PLAN_FIRST = """
+## 계획 먼저 (사용자 설정)
+업무 프로그램의 값을 **바꾸는** 작업(입력·선택·등록·저장·삭제·전송)은 시작하기 전에 propose_plan(여러 건이면 propose_batch)으로 무엇을 어디에 어떻게 할지 보여 주고 승인을 받은 뒤에만 시작합니다. 읽기·조회는 바로 합니다. 거절되면 이유를 읽고 계획을 고치거나 멈춥니다.
+"""
+
+
+def system_prompt(targets_text: str, generic: bool = False, web: bool = False, multi: bool = False, plan_first: bool = False) -> str:
+    return (SYSTEM.format(targets=targets_text) + ATTACH + (GENERIC if generic else "") + (WEB if web else "") + (MULTI if multi else "")
+            + (PLAN_FIRST if plan_first else ""))

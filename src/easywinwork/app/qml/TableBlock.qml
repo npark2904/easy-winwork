@@ -5,14 +5,23 @@ Rectangle {
     id: root
     property var rows: []
     readonly property int ncols: rows.length > 0 ? rows[0].length : 1
-    implicitHeight: grid.implicitHeight + 2
+    implicitHeight: grid.implicitHeight + 2 + 26
     implicitWidth: grid.implicitWidth + 2
     color: "transparent"
     border.color: Theme.border; border.width: 1; radius: Theme.radius
     clip: true
+    Row {   // 표 복사(엑셀에 붙여넣기용 탭 구분) / 엑셀 파일로 저장
+        x: 4; y: 2; spacing: 2
+        AppButton { objectName: "btnCopyTable"; text: "표 복사"; plain: true; iconName: "copy"; iconSize: 13; font.pixelSize: Theme.fsSmall
+                    topPadding: 2; bottomPadding: 2; leftPadding: 6; rightPadding: 6
+                    onClicked: controller.copyTable(root.rows) }
+        AppButton { objectName: "btnSaveTable"; text: "엑셀로 저장"; plain: true; iconName: "download"; iconSize: 13; font.pixelSize: Theme.fsSmall
+                    topPadding: 2; bottomPadding: 2; leftPadding: 6; rightPadding: 6
+                    onClicked: controller.saveTableXlsx(root.rows) }
+    }
     GridLayout {
         id: grid
-        x: 1; y: 1
+        x: 1; y: 27
         width: root.width - 2
         columns: root.ncols
         rowSpacing: 0; columnSpacing: 0

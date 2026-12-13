@@ -193,6 +193,7 @@ class ToolExecutor:
         self.store = None  # AttachmentStore(대화 단위 첨부 작업 폴더). run_python·view_attachment가 쓴다
         self.runner = None  # PythonRunner(제한 실행기)
         self.allow_code = True  # 설정: 첨부 코드 실행 허용
+        self.plan_first = False  # 설정: 바꾸는 작업은 먼저 계획 승인(시스템 프롬프트에 반영)
         self._src: dict[str, dict[str, tuple[Any, str]]] = {}  # 대상별 {칸: (첨부 원문 값, 출처)}: ref로 넣은 값, 승인 카드 원문 대조용
         self._announced = 0  # 이미 AI에게 목록으로 알린 첨부 개수(새 AI 연결이면 0으로 되돌려 다시 알린다)
         self.conversation = ""  # 규칙 출처에 남길 대화 이름
@@ -556,6 +557,7 @@ class ToolExecutor:
             self._batch["consumed"].add(row_i)
             self._batch["until"] = time.time() + BATCH_IDLE_TTL
             self.io.event(Event("notice", {"text": "일괄 승인된 %d건 중 %d번째(행 %d)를 '%s' 합니다." % (n, len(self._batch["consumed"]), row_i + 1, label)}))
+            self.io.event(Event("progress", {"done": len(self._batch["consumed"]), "total": n, "label": label}))
             ok, feedback = True, ""
         elif auto:
             self.io.event(Event("notice", {"text": "승인된 계획에 따라 '%s'을(를) 실행합니다." % label}))
@@ -711,6 +713,8 @@ class ToolExecutor:
         ok, feedback = self.io.approve(str(args.get("summary", "이 건들을 한 번에 승인할까요?")), lines)
         self._batch = ({"target": target.name, "action": fa, "file": file, "rows": snap, "fields": fields,
                         "consumed": set(), "until": time.time() + BATCH_IDLE_TTL} if ok else None)
+        if ok:
+            self.io.event(Event("progress", {"done": 0, "total": len(snap), "label": fa}))
         return _ok_out({"approved": ok, "feedback": feedback, "count": len(rows), "fields": fields,
                         "how": "한 건씩 set_fields로 ref {file, path:[행 순번(0부터), 칸 이름]}를 써서 입력하고 '%s'을(를) 누르세요." % fa} if ok
                        else {"approved": False, "feedback": feedback})

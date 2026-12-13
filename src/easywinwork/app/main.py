@@ -70,12 +70,27 @@ class App(QObject):
         self.tray = self._make_tray() if tray and QSystemTrayIcon.isSystemTrayAvailable() else None
         self._quitting = False
         self.window.closing.connect(self._on_closing)
+        self.notifications: list[tuple[str, str]] = []
+        self.controller.attentionRequested.connect(self._on_attention)
 
     def _on_warnings(self, warnings) -> None:
         for w in warnings:
             msg = w.toString()
             self.qml_warnings.append(msg)
             print("QML:", msg, file=sys.stderr)
+
+    def _on_attention(self, title: str, msg: str) -> None:
+        """창이 활성(앞에서 보는 중)이 아닐 때만 알린다: 작업표시줄 깜박임 + 트레이 말풍선."""
+        if self.window.isActive() and self.window.isVisible():
+            return
+        self.notifications.append((title, msg))
+        del self.notifications[:-20]
+        try:
+            self.window.alert(0)
+        except Exception:  # noqa: BLE001
+            pass
+        if self.tray is not None:
+            self.tray.showMessage(title, msg, QSystemTrayIcon.MessageIcon.Information, 4000)
 
     def _make_tray(self) -> QSystemTrayIcon:
         t = QSystemTrayIcon(_icon(), self)

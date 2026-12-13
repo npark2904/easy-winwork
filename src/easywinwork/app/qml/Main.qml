@@ -13,7 +13,19 @@ ApplicationWindow {
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fs
 
-    Binding { target: Theme; property: "name"; value: controller.settingsMap.theme || "quiet" }
+    Binding { target: Theme; property: "name"
+              value: { var t = controller.settingsMap.theme || "quiet"; return t === "system" ? (controller.systemDark ? "dark" : "quiet") : t } }
+    Binding { target: Theme; property: "scale"; value: (controller.settingsMap.font_scale || 100) / 100 }
+    // 항상 위 / 작게 보기(옆 패널을 접고 좁은 창으로)
+    property bool compact: false
+    property int _wBefore: 1200
+    property int _hBefore: 800
+    flags: Qt.Window | (controller.settingsMap.always_on_top ? Qt.WindowStaysOnTopHint : 0)
+    function setCompact(on) {
+        if (on === compact) return
+        if (on) { _wBefore = width; _hBefore = height; compact = true; minimumWidth = 420; width = 460; height = Math.min(height, 760) }
+        else { compact = false; minimumWidth = 800; width = Math.max(_wBefore, 800); height = _hBefore }
+    }
 
     // 기본 부품(글상자·체크·콤보 등)이 밝게/어둡게를 따르도록 팔레트를 맞춘다
     palette.window: Theme.bg
@@ -48,12 +60,15 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+N"; onActivated: controller.newChat() }
     Shortcut { sequence: "Ctrl+."; onActivated: if (controller.busy) controller.stop() }
     Shortcut { sequence: "Ctrl+,"; onActivated: settings.open() }
+    Shortcut { sequences: ["Ctrl++", "Ctrl+="]; onActivated: controller.changeFontScale(1) }
+    Shortcut { sequence: "Ctrl+-"; onActivated: controller.changeFontScale(-1) }
+    Shortcut { sequence: "Ctrl+0"; onActivated: controller.changeFontScale(0) }
 
     RowLayout {
         anchors.fill: parent
         spacing: 0
-        Sidebar { Layout.preferredWidth: 230; Layout.fillHeight: true; onOpenSettings: settings.open(); onOpenRules: rulesDlg.open(); onOpenMapEditor: learn.openEditor() }
-        Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border }
+        Sidebar { visible: !win.compact; Layout.preferredWidth: 230; Layout.fillHeight: true; onOpenSettings: settings.open(); onOpenRules: rulesDlg.open(); onOpenMapEditor: learn.openEditor() }
+        Rectangle { visible: !win.compact; Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border }
 
         ColumnLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
@@ -68,12 +83,43 @@ ApplicationWindow {
                     Text { text: controller.conversationTitle; elide: Text.ElideRight; Layout.maximumWidth: 320
                            color: Theme.text; font.bold: true; font.pixelSize: Theme.fsTitle; font.family: Theme.fontFamily }
                     Item { Layout.fillWidth: true }
-                    AppButton { text: "웹 열기"; iconName: "globe"; plain: true; onClicked: webDlg.open() }
+                    AppButton { objectName: "btnOnTop"; iconName: "pushpin"; iconSize: 18; plain: true; active: !!controller.settingsMap.always_on_top
+                                onClicked: controller.quickSetting("always_on_top", !controller.settingsMap.always_on_top)
+                                ToolTip.visible: hovered; ToolTip.text: controller.settingsMap.always_on_top ? "항상 위: 켜짐 (누르면 끔)" : "항상 다른 창 위에 두기" }
+                    AppButton { objectName: "btnCompact"; iconName: "minimize"; iconSize: 18; plain: true; active: win.compact
+                                onClicked: win.setCompact(!win.compact)
+                                ToolTip.visible: hovered; ToolTip.text: win.compact ? "원래 크기로" : "작게 보기(옆 패널을 접고 좁은 창으로)" }
+                    AppButton { text: "웹 열기"; iconName: "globe"; plain: true; visible: !win.compact; onClicked: webDlg.open() }
                     AppButton { text: "중지"; iconName: "stop"; danger: true; visible: controller.busy; onClicked: controller.stop() }
                     AppButton { iconName: "panel"; iconSize: 18; plain: true; onClicked: controller.togglePanel()
                                 ToolTip.visible: hovered; ToolTip.text: controller.panelOpen ? "오른쪽 패널 닫기" : "오른쪽 패널 열기" }
                 }
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+            }
+
+            Rectangle {   // 진행 막대: 일괄 처리처럼 총 개수를 알면 길이가 정해지고, 모르면 일하는 동안 흐르는 막대
+                id: progBar; objectName: "progressBar"
+                Layout.fillWidth: true; Layout.preferredHeight: 3
+                visible: controller.busy
+                color: Theme.border
+                readonly property bool known: controller.progressTotal > 0
+                Rectangle {
+                    id: fill
+                    height: parent.height; color: Theme.accent
+                    width: progBar.known ? parent.width * Math.min(1, controller.progressDone / controller.progressTotal) : parent.width * 0.25
+                    x: 0
+                    Behavior on width { enabled: progBar.known; NumberAnimation { duration: 200 } }
+                    SequentialAnimation on x {
+                        running: progBar.visible && !progBar.known; loops: Animation.Infinite
+                        NumberAnimation { from: 0; to: progBar.width * 0.75; duration: 1100; easing.type: Easing.InOutQuad }
+                        NumberAnimation { from: progBar.width * 0.75; to: 0; duration: 1100; easing.type: Easing.InOutQuad }
+                    }
+                }
+                Text {
+                    visible: progBar.known; anchors { right: parent.right; top: parent.bottom; rightMargin: 12 }
+                    text: controller.progressDone + " / " + controller.progressTotal + "건"
+                    color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
+                }
             }
 
             ChatView { id: chat; Layout.fillWidth: true; Layout.fillHeight: true }
@@ -96,8 +142,8 @@ ApplicationWindow {
             }
         }
 
-        Rectangle { visible: controller.panelOpen; Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border }
-        RightPanel { visible: controller.panelOpen; Layout.preferredWidth: 300; Layout.fillHeight: true; onAddWindow: winPopup.open() }
+        Rectangle { visible: controller.panelOpen && !win.compact; Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border }
+        RightPanel { visible: controller.panelOpen && !win.compact; Layout.preferredWidth: 300; Layout.fillHeight: true; onAddWindow: winPopup.open() }
     }
 
     // 파일 끌어다 놓기
@@ -113,6 +159,12 @@ ApplicationWindow {
     WebOpenDialog { id: webDlg; objectName: "webDlg" }
     WindowPopup { id: winPopup; objectName: "winPopup"; onOpenWeb: webDlg.open() }
     RulesDialog { id: rulesDlg; objectName: "rulesDlg" }
+    // 답변 아래 "규칙으로 저장": 규칙 사전을 열고 메모에 답변 앞부분을 미리 넣어 준다(사용자가 고쳐서 저장)
+    function addRuleFromAnswer(text) {
+        var t = (text || "").trim().replace(/\s+/g, " ")
+        rulesDlg.prefillNote = t.length > 300 ? t.substring(0, 300) : t
+        rulesDlg.open()
+    }
     MapEditorDialog { id: mapEditor; objectName: "mapEditor" }
     PreviewPopup { id: preview }
 

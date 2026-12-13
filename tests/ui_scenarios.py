@@ -96,6 +96,17 @@ def kinds(ctl):
     return [it["kind"] for it in ctl.chat.items]
 
 
+def find_item(item, name):
+    """화면 항목 트리(childItems)에서 objectName으로 찾는다(리스트 항목 안은 findChild로 안 잡힌다)."""
+    if item.objectName() == name:
+        return item
+    for ch in item.childItems():
+        r = find_item(ch, name)
+        if r is not None:
+            return r
+    return None
+
+
 def shot(gui, name):
     out = os.environ.get("EWW_SHOT_DIR")
     if out:
@@ -776,6 +787,174 @@ def s_multi_window(tmp):
     shot(gui, "multi_bar")
     ctl.releaseWindow("fiti")
     assert [r["name"] for r in ctl.use.items] == ["calc"]
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_convenience(tmp):
+    """편의 기능: 글자 크기·시스템 테마, 입력 기록 ↑, 폴더 첨부, 긴 글 접기, 자주 쓰는 요청, 표·코드 복사,
+    엑셀 저장, 다시 실행, 인용, 대화 고정·검색, 진행 막대, 알림, 규칙으로 저장."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QFileDialog
+
+    gui, ctl = make_gui(tmp)
+    win = gui.window
+
+    # --- 글자 크기(Ctrl+휠·단축키가 부르는 슬롯)와 시스템 테마
+    assert ctl.settings.font_scale == 100
+    ctl.changeFontScale(1)
+    ctl.changeFontScale(1)
+    assert ctl.settings.font_scale == 120 and ctl.settingsMap["font_scale"] == 120
+    ctl.changeFontScale(0)
+    assert ctl.settings.font_scale == 100
+    ctl.quickSetting("font_scale", 999)
+    assert ctl.settings.font_scale == 200  # 상한
+    ctl.quickSetting("font_scale", 1)
+    assert ctl.settings.font_scale == 70  # 하한
+    ctl.quickSetting("font_scale", 100)
+    assert isinstance(ctl.systemDark, bool)
+    ctl.setSetting("theme", "system")
+    ctl.setSetting("theme", "light")
+
+    # --- 요청 보내기 + 입력 기록 + 다시 실행
+    async def script(r, text, images):
+        ctl.io.event(E.make(E.TEXT, text="답변: " + text + "\n\n| a | b |\n|---|---|\n| =1+1 | 2 |\n\n```py\nprint(1)\n```"))
+
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    ctl.send("첫 요청")
+    pump(lambda: not ctl.busy, what="첫 요청 끝")
+    ctl.send("둘째 요청")
+    pump(lambda: not ctl.busy and len(runner.seen) == 2, what="둘째 요청 끝")
+    assert ctl.historyPrev("") == "둘째 요청"
+    assert ctl.historyPrev("") == "첫 요청"
+    assert ctl.historyPrev("") == "첫 요청"  # 맨 앞에서 멈춘다
+    assert ctl.historyNext() == "둘째 요청"
+    assert ctl.historyNext() == ""  # 쓰던 글(빈칸)로 돌아온다
+    ctl.historyPrev("쓰던 글")
+    ctl.historyReset()
+    assert ctl.historyNext() == "쓰던 글"  # reset 전의 초안은 유지된다
+    last_ai = max(i for i, it in enumerate(ctl.chat.items) if it["kind"] == "ai")
+    assert ctl.isLastAi(last_ai) and not ctl.isLastAi(0)
+    ctl.rerunLast()
+    pump(lambda: len(runner.seen) == 3 and not ctl.busy, what="다시 실행")
+    assert "둘째 요청" in runner.seen[2][0]
+    ai_rows = [i for i, it in enumerate(ctl.chat.items) if it["kind"] == "ai"]
+    assert ctl.isLastAi(ai_rows[-1]) and not ctl.isLastAi(ai_rows[0])
+
+    # --- 표 복사(탭 구분)·엑셀 저장(수식은 글자로 저장)·코드 복사·인용
+    rows = [["이름", "값"], ["=1+1", "2"], ["줄\n바꿈", None]]
+    ctl.copyTable(rows)
+    assert QGuiApplication.clipboard().text() == "이름\t값\n=1+1\t2\n줄 바꿈\t"
+    dest = tmp / "표.xlsx"
+    QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(dest), ""))
+    ctl.saveTableXlsx(rows)
+    from openpyxl import load_workbook
+    ws = load_workbook(dest).active
+    assert ws["A2"].value == "=1+1" and ws["A2"].data_type == "s", (ws["A2"].value, ws["A2"].data_type)
+    assert ws["A3"].value == "줄 바꿈" and ws.max_row == 3
+    got = []
+    ctl.quoteRequested.connect(got.append)
+    ctl.quote("가나다\n\n라마바")
+    assert got == ["> 가나다\n> 라마바\n\n"]
+
+    # --- 폴더 첨부(바로 아래 지원 파일만)·긴 글 접기
+    d = tmp / "묶음"
+    d.mkdir()
+    (d / "a.txt").write_text("가", encoding="utf-8")
+    (d / "b.csv").write_text("x,y\n1,2\n", encoding="utf-8")
+    (d / "c.exe").write_bytes(b"MZ")
+    (d / "sub").mkdir()
+    (d / "sub" / "d.txt").write_text("깊은 곳", encoding="utf-8")
+    from PySide6.QtCore import QUrl
+    ctl.addFiles([QUrl.fromLocalFile(str(d))])
+    names = sorted(it["name"] for it in ctl.attach.items)
+    assert names == ["a.txt", "b.csv"], names
+    ctl.clearAttachments() if hasattr(ctl, "clearAttachments") else None
+    QGuiApplication.clipboard().setText("짧은 글")
+    assert ctl.pasteLongText() is False
+    QGuiApplication.clipboard().setText("긴 글 " * 1500)
+    assert ctl.clipboardTextLength() > 3000 and ctl.pasteLongText() is True
+    assert any(it["name"].startswith("붙여넣은_글_") for it in ctl.attach.items)
+
+    # --- 자주 쓰는 요청
+    ctl.addTemplate("접수", "엑셀의 접수 건을 등록해줘")
+    assert [t["name"] for t in ctl.templateSearch("")] == ["접수"] and ctl.templateSearch("없는말") == []
+    tid = ctl.templateSearch("접수")[0]["id"]
+    ctl.deleteTemplate(tid)
+    assert ctl.templateSearch("") == []
+
+    # --- 대화 고정·검색
+    ctl.newChat()
+    runner.script = lambda r, t, i: asyncio.sleep(0)
+    ctl.send("파란색 보고서 만들어줘")
+    pump(lambda: not ctl.busy, what="셋째 대화")
+    ctl.newChat()
+    ctl.send("빨간색 정리")
+    pump(lambda: not ctl.busy, what="넷째 대화")
+    assert ctl.convs.rowCount() >= 3
+    ctl.searchConversations("파란색")
+    assert [c["title"] for c in ctl.convs.items] == ["파란색 보고서 만들어줘"]
+    ctl.searchConversations("")
+    older = next(c for c in ctl.convs.items if c["title"] == "파란색 보고서 만들어줘")
+    assert ctl.convs.items[0]["title"] != older["title"] or ctl.convs.rowCount() == 1
+    ctl.togglePin(older["id"])
+    assert ctl.convs.items[0]["id"] == older["id"] and ctl.convs.items[0]["pinned"] is True
+    ctl.togglePin(older["id"])
+    assert not any(c["pinned"] for c in ctl.convs.items)
+
+    # --- 진행 막대·알림
+    notes = []
+    ctl.attentionRequested.connect(lambda t, m: notes.append(m))
+    ctl._apply(E.make(E.PROGRESS, done=2, total=5, label="등록"))
+    assert (ctl.progressDone, ctl.progressTotal) == (2, 5)
+    ctl.send("진행 시험")
+    pump(lambda: not ctl.busy, what="진행 시험 끝")
+    assert (ctl.progressDone, ctl.progressTotal) == (0, 0)  # 새 요청·끝에서 비워진다
+    assert any("끝났습니다" in m for m in notes)  # 컨트롤러는 항상 알림 신호를 낸다
+    win.show()
+    win.requestActivate()
+    pump(lambda: win.isActive(), 5, "창 활성")
+    n_active = len(gui.notifications)
+    gui._on_attention("EasyWinWork", "앞에서 보는 중")
+    assert len(gui.notifications) == n_active  # 사용자가 앞에서 보고 있으면 알리지 않는다
+    win.hide()  # 트레이로 숨은 상태 = 사용자가 안 보고 있다
+    n0 = len(gui.notifications)
+    ctl.send("숨김 중 요청")
+    pump(lambda: not ctl.busy, what="숨김 중 요청 끝")
+    assert len(gui.notifications) > n0 and "끝났습니다" in gui.notifications[-1][1]
+    win.show()
+    ctl.setSetting("notify", False)
+    k = len(gui.notifications)
+    ctl.send("알림 끔")
+    pump(lambda: not ctl.busy, what="알림 끔 끝")
+    assert len(gui.notifications) == k
+    ctl.setSetting("notify", True)
+
+    # --- 화면 부품이 실제로 만들어졌다(답변 아래 단추·표·코드 단추·검색 칸)
+    ctl.newChat()
+    runner.script = script  # 표·코드가 든 답변을 다시 돌려주는 대본
+    ctl.send("버튼 확인")
+    pump(lambda: not ctl.busy, what="버튼 확인 요청")
+    for _ in range(40):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    for oname in ("btnCopyAnswer", "btnQuoteAnswer", "btnRuleFromAnswer", "btnRerun", "btnCopyTable", "btnSaveTable",
+                  "btnCopyCode", "btnOnTop", "btnCompact", "btnTemplate", "convSearch", "progressBar"):
+        assert find_item(win.contentItem(), oname) is not None, oname + " 없음"
+
+    # --- 규칙으로 저장: 규칙 사전이 열리고 메모에 답변 앞부분이 미리 들어간다
+    from PySide6.QtCore import QMetaObject, Q_ARG, Qt
+    QMetaObject.invokeMethod(win, "addRuleFromAnswer", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", "KS K 0850은 의류 시험이다   " * 30))
+    for _ in range(30):
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    dlg = win.findChild(QObject, "rulesDlg")
+    assert dlg.property("opened") is True or dlg.property("visible") is True
+    assert dlg.property("prefillNote") == ""  # 열릴 때 메모칸에 넣고 비운다
+    note = dlg.findChild(QObject, "ruleNote")
+    assert note is not None and note.property("text").startswith("KS K 0850은 의류 시험이다") and len(note.property("text")) <= 300
     check_qml(gui)
     ctl.shutdown()
 

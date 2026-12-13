@@ -25,6 +25,7 @@ IMAGE = "image"  # 이미지 카드
 NOTICE = "notice"
 USAGE = "usage"
 DONE = "done"
+PROGRESS = "progress"  # 일괄 처리 진행: done/total/label (총 개수를 알 때만 막대 길이가 정해진다)
 ERROR = "error"
 CARD_STATE = "card_state"  # 카드가 닫힘: answered | cancelled | expired
 

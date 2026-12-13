@@ -81,3 +81,7 @@ def test_multi_window_chips_popup_mention_and_closed_window():
 
 def test_real_window_watch_lists_open_windows():
     run("window_watch_real")
+
+
+def test_convenience_features():
+    run("convenience", timeout=240)

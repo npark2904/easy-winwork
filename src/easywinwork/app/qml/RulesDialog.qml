@@ -13,9 +13,11 @@ Dialog {
     standardButtons: Dialog.NoButton
     property string editId: ""
     property string error: ""
+    property string prefillNote: ""   // 답변에서 "규칙으로 저장"을 눌러 열었을 때 메모에 미리 넣을 글
     background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     header: Text { text: "규칙 사전"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
-    onOpened: { learn.refreshRules(""); search.text = ""; clearForm() }
+    onOpened: { learn.refreshRules(""); search.text = ""; clearForm()
+                if (prefillNote !== "") { kindBox.currentIndex = kindIndex("note"); noteF.text = prefillNote; prefillNote = "" } }
 
     function clearForm() { editId = ""; error = ""; kindBox.currentIndex = 0; fieldF.text = ""; matchF.text = ""; toF.text = ""; noteF.text = "" }
     function kindIndex(k) { var ks = learn.ruleKinds(); for (var i = 0; i < ks.length; i++) if (ks[i].kind === k) return i; return 0 }
@@ -66,7 +68,7 @@ Dialog {
             Text { text: "정식 값"; color: Theme.text; font.family: Theme.fontFamily }
             AppTextField { id: toF; Layout.fillWidth: true; placeholderText: "(동의어·값 변환)"; font.family: Theme.fontFamily }
             Text { text: "메모"; color: Theme.text; font.family: Theme.fontFamily }
-            AppTextField { id: noteF; Layout.fillWidth: true; placeholderText: "(예외·설명)"; font.family: Theme.fontFamily }
+            AppTextField { id: noteF; objectName: "ruleNote"; Layout.fillWidth: true; placeholderText: "(예외·설명)"; font.family: Theme.fontFamily }
         }
         Text { visible: dlg.error !== ""; text: dlg.error; color: Theme.danger; wrapMode: Text.Wrap; Layout.fillWidth: true
                font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }

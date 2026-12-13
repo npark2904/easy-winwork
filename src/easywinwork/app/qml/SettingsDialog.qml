@@ -14,7 +14,12 @@ Dialog {
     background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     header: Text { text: "설정"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
 
-    contentItem: ColumnLayout {
+    height: Math.min(parent.height - 40, implicitHeight)
+    contentItem: ScrollView {
+      id: sv
+      clip: true; contentWidth: availableWidth
+      ColumnLayout {
+        width: sv.availableWidth
         spacing: 12
         RowLayout {
             Layout.fillWidth: true; spacing: 10
@@ -73,11 +78,24 @@ Dialog {
             Text { text: "화면 테마"; color: Theme.text; font.family: Theme.fontFamily }
             AppComboBox {
                 Layout.fillWidth: true
-                model: Theme.names.map(function (n) { return Theme.labels[n] })
-                currentIndex: Math.max(0, Theme.names.indexOf(dlg.s.theme))
-                onActivated: controller.setSetting("theme", Theme.names[currentIndex])
+                model: Theme.choices.map(function (n) { return Theme.labels[n] })
+                currentIndex: Math.max(0, Theme.choices.indexOf(dlg.s.theme))
+                onActivated: controller.setSetting("theme", Theme.choices[currentIndex])
                 font.family: Theme.fontFamily
             }
+            Text { text: "글자 크기(%)"; color: Theme.text; font.family: Theme.fontFamily }
+            AppSpinBox { from: 70; to: 200; stepSize: 10; value: dlg.s.font_scale; editable: true
+                      onValueModified: controller.quickSetting("font_scale", value)
+                      ToolTip.visible: hovered; ToolTip.text: "Ctrl+휠 · Ctrl +/- · Ctrl+0(100%)로도 바꿉니다" }
+            Text { text: "항상 위에 두기"; color: Theme.text; font.family: Theme.fontFamily }
+            AppSwitch { checked: dlg.s.always_on_top; onToggled: controller.quickSetting("always_on_top", checked)
+                     text: checked ? "다른 창 위에 유지" : "일반 창"; font.family: Theme.fontFamily }
+            Text { text: "완료·승인 알림"; color: Theme.text; font.family: Theme.fontFamily }
+            AppSwitch { checked: dlg.s.notify; onToggled: controller.setSetting("notify", checked)
+                     text: checked ? "창이 뒤에 있을 때 알림" : "알리지 않음"; font.family: Theme.fontFamily }
+            Text { text: "계획 먼저 보기"; color: Theme.text; font.family: Theme.fontFamily }
+            AppSwitch { checked: dlg.s.plan_first; onToggled: controller.setSetting("plan_first", checked)
+                     text: checked ? "바꾸는 작업은 계획 승인 후 시작" : "AI가 판단"; font.family: Theme.fontFamily }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -86,6 +104,7 @@ Dialog {
             AppButton { text: "닫기"; onClicked: dlg.close() }
             AppButton { text: "저장"; primary: true; onClicked: { controller.applySettings(); dlg.close() } }
         }
+      }
     }
     Dialog {
         id: confirmAll

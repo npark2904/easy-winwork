@@ -52,6 +52,10 @@ class HistoryStore:
             "CREATE TABLE IF NOT EXISTS item(n INTEGER PRIMARY KEY AUTOINCREMENT, conv TEXT, ts REAL,"
             " kind TEXT, data BLOB);"
             "CREATE INDEX IF NOT EXISTS item_conv ON item(conv, n);")
+        cols = [r[1] for r in self._db.execute("PRAGMA table_info(conv)")]
+        if "pinned" not in cols:  # 예전 기록 파일에 '고정' 칸을 덧붙인다
+            self._db.execute("ALTER TABLE conv ADD COLUMN pinned INTEGER DEFAULT 0")
+            self._db.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -62,13 +66,18 @@ class HistoryStore:
         cid = E.new_id("h")
         now = time.time()
         with self._lock:
-            self._db.execute("INSERT INTO conv VALUES(?,?,?,?)", (cid, now, now, _seal(title)))
+            self._db.execute("INSERT INTO conv(id, created, updated, title) VALUES(?,?,?,?)", (cid, now, now, _seal(title)))
             self._db.commit()
         return cid
 
     def set_title(self, cid: str, title: str) -> None:
         with self._lock:
             self._db.execute("UPDATE conv SET title=? WHERE id=?", (_seal(title), cid))
+            self._db.commit()
+
+    def set_pinned(self, cid: str, pinned: bool) -> None:
+        with self._lock:
+            self._db.execute("UPDATE conv SET pinned=? WHERE id=?", (1 if pinned else 0, cid))
             self._db.commit()
 
     def append(self, cid: str, kind: str, data: dict) -> None:
@@ -81,8 +90,34 @@ class HistoryStore:
     # ---------------------------------------------------------------- 읽기
     def conversations(self) -> list[dict]:
         with self._lock:
-            rows = self._db.execute("SELECT id, created, updated, title FROM conv ORDER BY updated DESC").fetchall()
-        return [{"id": i, "created": c, "updated": u, "title": _open(t)} for i, c, u, t in rows]
+            rows = self._db.execute(
+                "SELECT id, created, updated, title, COALESCE(pinned,0) FROM conv ORDER BY COALESCE(pinned,0) DESC, updated DESC"
+            ).fetchall()
+        return [{"id": i, "created": c, "updated": u, "title": _open(t), "pinned": bool(p)} for i, c, u, t, p in rows]
+
+    def search(self, query: str) -> set[str]:
+        """제목이나 (내 말·AI 답변) 글에 `query`가 들어 있는 대화 id들. 저장 내용이 암호화돼 있어 복호화해서 찾는다."""
+        q = query.strip().casefold()
+        if not q:
+            return set()
+        found: set[str] = set()
+        with self._lock:
+            convs = self._db.execute("SELECT id, title FROM conv").fetchall()
+            for cid, t in convs:
+                try:
+                    if q in str(_open(t) or "").casefold():
+                        found.add(cid)
+                except Exception:  # noqa: BLE001 - 읽을 수 없는 항목은 건너뛴다
+                    pass
+            for cid, d in self._db.execute("SELECT conv, data FROM item WHERE kind IN ('user','ai')"):
+                if cid in found:
+                    continue
+                try:
+                    if q in str(_open(d).get("text", "")).casefold():
+                        found.add(cid)
+                except Exception:  # noqa: BLE001
+                    pass
+        return found
 
     def load(self, cid: str) -> list[dict]:
         with self._lock:

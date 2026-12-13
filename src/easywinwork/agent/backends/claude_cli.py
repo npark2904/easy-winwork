@@ -110,7 +110,7 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
         system_prompt=system_prompt(execu.describe_targets(),
                                     generic=execu.dynamic or any(t.generic and not t.web for t in execu.targets.values()),
                                     web=execu.dynamic or any(t.web for t in execu.targets.values()),
-                                    multi=execu.dynamic),
+                                    multi=execu.dynamic, plan_first=bool(getattr(execu, "plan_first", False))),
         tools=[],
         mcp_servers={SERVER: build_server(execu)},
         strict_mcp_config=True,

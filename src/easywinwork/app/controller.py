@@ -30,6 +30,7 @@ from ..agent.types import Event
 from ..knowledge.rules import RuleStore
 from .learn import LearnController
 from .models import BlockModel, CHAT_ROLES, DictModel, ImageStore
+from .templates import DEFAULT_PATH as TEMPLATES_PATH, TemplateStore
 
 TOOL_LABEL = {
     "get_state": "화면 읽기", "read_field": "칸 읽기", "set_field": "칸 입력", "set_fields": "칸 입력",
@@ -134,6 +135,11 @@ class ChatController(QObject):
     previewReady = Signal("QVariantMap")
     pickingChanged = Signal()
     quitRequested = Signal()
+    systemDarkChanged = Signal()
+    attentionRequested = Signal(str, str)  # 완료·승인 필요 알림(창이 비활성일 때 App이 트레이·작업표시줄로 알린다)
+    progressChanged = Signal()
+    quoteRequested = Signal(str)  # 답변 인용: 입력창에 > 로 붙여 넣는다
+    templatesChanged = Signal()
 
     def __init__(self, settings: Settings | None = None, store: HistoryStore | None = None,
                  images: ImageStore | None = None, core: AsyncCore | None = None, settings_path: Path | None = None,
@@ -143,7 +149,10 @@ class ChatController(QObject):
         self._settings_path = settings_path
         self.images = images or ImageStore()
         self.chat = DictModel(CHAT_ROLES, self)
-        self.convs = DictModel(["id", "title", "updated", "active"], self)
+        self.convs = DictModel(["id", "title", "updated", "active", "pinned"], self)
+        self._conv_query = ""
+        self._progress_done = 0
+        self._progress_total = 0
         self.attach = DictModel(["key", "name", "kind", "size", "state", "note"], self)
         self.use = DictModel(["name", "title", "access", "kind", "alive", "note"], self)  # 지금 AI가 쓰는 창
         self.openwins = DictModel(["hwnd", "title", "exe", "cls", "elevated", "badges", "mapped", "label"], self)  # 사용 중이 아닌 열린 창
@@ -161,6 +170,10 @@ class ChatController(QObject):
         self._polling = False
         self._win_timer = QTimer(self, interval=2500, timeout=self._poll_windows)
         self._store = store
+        self.templates = TemplateStore(Path(settings_path).parent / "templates.json" if settings_path else TEMPLATES_PATH)
+        self._sent: list[str] = []  # 보낸 요청(↑로 불러오기)
+        self._hist_pos = 0
+        self._hist_draft = ""
         self._recorder = HistoryRecorder(None, None, enabled=False)
         self._conv_id: str | None = None
         self._busy = False
@@ -191,6 +204,10 @@ class ChatController(QObject):
         self._saveAsk.connect(self._on_save_ask)
         self.io.save_chooser = self._choose_save
         self._focusReady.connect(self._on_focus_ready)
+        try:
+            QGuiApplication.styleHints().colorSchemeChanged.connect(lambda *_: self.systemDarkChanged.emit())
+        except Exception:  # noqa: BLE001
+            pass
         self._authDone.connect(self._on_auth_done)
         self._auth_text, self._auth_ok, self._startup_auth = "확인 중…", False, False
         self._turnFinished.connect(self._on_turn_finished)
@@ -216,6 +233,13 @@ class ChatController(QObject):
 
     def _get_panel(self): return self._panel_open
     panelOpen = Property(bool, _get_panel, notify=panelChanged)
+
+    def _get_system_dark(self) -> bool:
+        try:
+            return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        except Exception:  # noqa: BLE001 - Qt가 색 구성표를 못 주면 밝음
+            return False
+    systemDark = Property(bool, _get_system_dark, notify=systemDarkChanged)
 
     def _get_picking(self): return self._picking
     picking = Property(bool, _get_picking, notify=pickingChanged)
@@ -282,7 +306,8 @@ class ChatController(QObject):
         return {"model": s.model, "effort": s.effort, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
                 "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
-                "hide_to_tray": s.hide_to_tray, "theme": s.theme}
+                "hide_to_tray": s.hide_to_tray, "theme": s.theme, "font_scale": s.font_scale,
+                "always_on_top": s.always_on_top, "notify": s.notify, "plan_first": s.plan_first}
 
     @Property(str, constant=True)
     def hotkeyText(self):
@@ -309,10 +334,44 @@ class ChatController(QObject):
         self.convs.clear()
         if self._store is None or not self.settings.history_enabled:
             return
+        hits = self._store.search(self._conv_query) if self._conv_query.strip() else None
         for c in self._store.conversations():
+            if hits is not None and c["id"] not in hits:
+                continue
             self.convs.append({"id": c["id"], "title": c["title"] or "(제목 없음)",
                                "updated": time.strftime("%m-%d %H:%M", time.localtime(c["updated"])),
-                               "active": c["id"] == self._conv_id})
+                               "active": c["id"] == self._conv_id, "pinned": bool(c.get("pinned"))})
+
+    @Slot(str)
+    def searchConversations(self, q: str) -> None:
+        """사이드바 검색: 제목·대화 글에 들어 있는 말로 이전 대화를 거른다(빈칸이면 전체)."""
+        self._conv_query = q or ""
+        self._refresh_convs()
+
+    @Slot(str)
+    def togglePin(self, cid: str) -> None:
+        if self._store is None:
+            return
+        cur = next((c for c in self._store.conversations() if c["id"] == cid), None)
+        if cur is None:
+            return
+        self._store.set_pinned(cid, not cur.get("pinned"))
+        self._refresh_convs()
+
+    def _get_progress_done(self): return self._progress_done
+    def _get_progress_total(self): return self._progress_total
+    progressDone = Property(int, _get_progress_done, notify=progressChanged)
+    progressTotal = Property(int, _get_progress_total, notify=progressChanged)
+
+    def _set_progress(self, done: int, total: int) -> None:
+        if (done, total) != (self._progress_done, self._progress_total):
+            self._progress_done, self._progress_total = done, total
+            self.progressChanged.emit()
+
+    def _attention(self, title: str, msg: str) -> None:
+        """사용자가 다른 창을 보고 있을 때 알려야 하는 일(내용은 담지 않는다: 알림창에 업무 내용이 보이지 않게)."""
+        if self.settings.notify:
+            self.attentionRequested.emit(title, msg)
 
     def _ensure_conversation(self) -> None:
         if self._conv_id is not None:
@@ -340,7 +399,13 @@ class ChatController(QObject):
     def _apply(self, ev: Event) -> None:
         self._recorder(ev)
         k, d = ev.kind, ev.data
+        if k == E.PROGRESS:
+            self._set_progress(int(d.get("done", 0)), int(d.get("total", 0)))
+            return
+        if k in (E.ASK, E.APPROVE, E.PICK):
+            self._attention("EasyWinWork", "확인이 필요합니다. 창을 열어 답해 주세요.")
         if k == E.TURN_START:
+            self._set_progress(0, 0)
             self._end_progress()
             self._add(kind="user", text=d.get("text", ""),
                       attachments=[a.get("name", "") if isinstance(a, dict) else str(a)
@@ -524,6 +589,10 @@ class ChatController(QObject):
         except OSError as e:
             self.toast.emit("첨부 파일을 작업 폴더로 복사하지 못했습니다: %s" % e)
             return
+        if text and (not self._sent or self._sent[-1] != text):
+            self._sent.append(text)
+            del self._sent[:-100]
+        self._hist_pos = len(self._sent)
         req = text or "(첨부 파일만 보냈습니다. 아직 요청이 없으니 파일을 읽지 말고, 받았다고 짧게 답한 뒤 무엇을 할지 물어보세요)"
         imgs: list = []
         self._set("_busy", True, self.busyChanged)
@@ -583,7 +652,9 @@ class ChatController(QObject):
         self._msg_rows.clear()
         self._msg_text.clear()
         self._end_progress()
+        self._set_progress(0, 0)
         self._set("_busy", False, self.busyChanged)
+        self._attention("EasyWinWork", "요청 처리가 끝났습니다.")
 
     @Slot()
     def stop(self) -> None:
@@ -928,6 +999,8 @@ class ChatController(QObject):
             k, d = it["kind"], it["data"]
             if k == "user":
                 self.chat.append({"kind": "user", "text": d.get("text", ""), "attachments": d.get("attachments", [])})
+                if d.get("text") and (not self._sent or self._sent[-1] != d["text"]):
+                    self._sent.append(d["text"])
                 self._progress_row = None
             elif k == "ai":
                 bm = BlockModel(self)
@@ -974,9 +1047,40 @@ class ChatController(QObject):
     # ----------------------------------------------------------------- 첨부
     @Slot("QVariantList")
     def addFiles(self, urls: list) -> None:
+        """파일 여러 개·폴더(바로 아래 파일만)를 한꺼번에 첨부. 지원하지 않는 형식과 개수 초과는 건너뛰고 알린다."""
+        paths: list[str] = []
         for u in urls:
             url = u if isinstance(u, QUrl) else QUrl(str(u))
-            self._add_file(url.toLocalFile() if url.isLocalFile() else str(u))
+            paths.append(url.toLocalFile() if url.isLocalFile() else str(u))
+        expanded: list[str] = []
+        folders = skipped = 0
+        for p in paths:
+            if os.path.isdir(p):
+                folders += 1
+                for name in sorted(os.listdir(p)):
+                    f = os.path.join(p, name)
+                    if os.path.isfile(f):
+                        try:
+                            A.check(f)
+                            expanded.append(f)
+                        except A.AttachmentError:
+                            skipped += 1
+            else:
+                expanded.append(p)
+        room = A.MAX_COUNT - len(self.attach.items)
+        if folders:  # 폴더에서 온 파일은 한도까지만 담고 나머지는 알린다(개별 파일은 _add_file이 하나씩 알림)
+            over = max(0, len(expanded) - max(room, 0))
+            for f in expanded[:max(room, 0)]:
+                self._add_file(f)
+            note = "폴더에서 %d개를 첨부했습니다." % min(len(expanded), max(room, 0))
+            if skipped:
+                note += " 지원하지 않는 형식 %d개는 건너뛰었습니다." % skipped
+            if over:
+                note += " 한 번에 %d개까지라 %d개는 첨부하지 못했습니다." % (A.MAX_COUNT, over)
+            self.toast.emit(note)
+            return
+        for f in expanded:
+            self._add_file(f)
 
     def _add_file(self, path: str) -> None:
         try:
@@ -1044,6 +1148,145 @@ class ChatController(QObject):
                 img.save(p, "PNG")
                 self._add_file(p)
 
+    FOLD_PASTE_CHARS = 3000  # 이보다 긴 붙여넣기 글은 입력창에 넣지 않고 첨부(글 파일)로 접는다(AI는 필요할 때만 읽음)
+
+    @Slot(result=int)
+    def clipboardTextLength(self) -> int:
+        md = QGuiApplication.clipboard().mimeData()
+        return len(md.text()) if md is not None and md.hasText() and not md.hasUrls() and not md.hasImage() else 0
+
+    @Slot(result=bool)
+    def pasteLongText(self) -> bool:
+        """클립보드의 긴 글을 글 파일 첨부로 접는다. 짧거나 글이 아니면 False(입력창이 그대로 붙여 넣는다)."""
+        n = self.clipboardTextLength()
+        if n <= self.FOLD_PASTE_CHARS:
+            return False
+        text = QGuiApplication.clipboard().text()
+        if self._clip_dir is None:
+            self._clip_dir = tempfile.mkdtemp(prefix="eww-clip-")
+        p = os.path.join(self._clip_dir, "붙여넣은_글_%d자_%d.txt" % (len(text), int(time.time() * 1000) % 100000))
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        self._add_file(p)
+        self.toast.emit("긴 글(%s자)을 첨부로 접었습니다. AI가 필요할 때만 읽습니다." % format(len(text), ","))
+        return True
+
+    # ----------------------------------------------------------------- 입력 기록(↑↓)
+    @Slot(str, result=str)
+    def historyPrev(self, current: str) -> str:
+        if not self._sent:
+            return current
+        if self._hist_pos >= len(self._sent):
+            self._hist_draft = current
+            self._hist_pos = len(self._sent)
+        self._hist_pos = max(0, self._hist_pos - 1)
+        return self._sent[self._hist_pos]
+
+    @Slot(result=str)
+    def historyNext(self) -> str:
+        if self._hist_pos >= len(self._sent):
+            return self._hist_draft
+        self._hist_pos += 1
+        return self._sent[self._hist_pos] if self._hist_pos < len(self._sent) else self._hist_draft
+
+    @Slot()
+    def historyReset(self) -> None:
+        self._hist_pos = len(self._sent)
+
+    # ----------------------------------------------------------------- 자주 쓰는 요청(/)
+    @Slot(str, result="QVariantList")
+    def templateSearch(self, query: str) -> list:
+        return [{"id": t["id"], "name": t["name"], "text": t["text"]} for t in self.templates.search(query)[:12]]
+
+    @Slot(str, str)
+    def addTemplate(self, name: str, text: str) -> None:
+        try:
+            self.templates.add(name, text)
+            self.templatesChanged.emit()
+            self.toast.emit("자주 쓰는 요청에 저장했습니다. 입력창에서 /를 치면 나옵니다.")
+        except ValueError as e:
+            self.toast.emit(str(e))
+
+    @Slot(str)
+    def deleteTemplate(self, tid: str) -> None:
+        if self.templates.delete(tid):
+            self.templatesChanged.emit()
+
+    @Slot()
+    def rerunLast(self) -> None:
+        """마지막으로 보낸 요청을 그대로 다시 보낸다(첨부는 이미 작업 폴더에 있으므로 다시 붙이지 않는다)."""
+        if self._busy or self._read_only:
+            return
+        if not self._sent:
+            self.toast.emit("다시 보낼 요청이 없습니다.")
+            return
+        self.send(self._sent[-1])
+
+    @Slot(int, result=bool)
+    def isLastAi(self, row: int) -> bool:
+        """이 줄이 대화의 마지막 AI 답변인가(다시 실행 단추는 마지막 답변에만 보인다)."""
+        for i in range(len(self.chat.items) - 1, -1, -1):
+            if self.chat.items[i].get("kind") == "ai":
+                return i == row
+        return False
+
+    @staticmethod
+    def _plain_rows(rows) -> list[list[str]]:
+        out = []
+        for r in rows or []:
+            out.append([("" if c is None else str(c)).replace("\r", " ").replace("\n", " ") for c in r])
+        return out
+
+    @Slot("QVariantList")
+    def copyTable(self, rows) -> None:
+        """표를 탭으로 구분해 복사한다(엑셀에 그대로 붙여 넣을 수 있다)."""
+        data = self._plain_rows(rows)
+        QGuiApplication.clipboard().setText("\n".join("\t".join(r) for r in data))
+        self.toast.emit("표를 복사했습니다(엑셀에 붙여 넣을 수 있습니다).")
+
+    def _write_xlsx(self, path: str, data: list[list[str]]) -> None:
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        for r in data:
+            ws.append(r)
+        for row in ws.iter_rows():       # '=' 등으로 시작하는 글이 수식으로 실행되지 않게 글자로 고정
+            for c in row:
+                if isinstance(c.value, str):
+                    c.data_type = "s"
+        wb.save(path)
+
+    @Slot("QVariantList")
+    def saveTableXlsx(self, rows) -> None:
+        """표를 엑셀(xlsx) 파일로 저장한다. 저장 위치는 사용자가 저장 창에서 고른다."""
+        data = self._plain_rows(rows)
+        if not data:
+            return
+        from PySide6.QtCore import QStandardPaths
+        from PySide6.QtWidgets import QFileDialog
+
+        base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or str(Path.home())
+        path, _ = QFileDialog.getSaveFileName(None, "표를 엑셀 파일로 저장", str(Path(base) / "표.xlsx"), "엑셀 파일 (*.xlsx)")
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        try:
+            self._write_xlsx(path, data)
+        except Exception as e:  # noqa: BLE001 - 저장 실패는 사용자에게 알린다
+            self.toast.emit("엑셀 파일을 저장하지 못했습니다: %s" % e)
+            return
+        self.toast.emit("저장했습니다: %s" % Path(path).name)
+
+    @Slot(str)
+    def quote(self, text: str) -> None:
+        """답변·내 말을 입력창에 인용(> )으로 넣는다."""
+        lines = [l.strip() for l in text.strip().splitlines() if l.strip()][:8]
+        q = "\n".join("> " + l[:200] for l in lines)
+        if q:
+            self.quoteRequested.emit(q + "\n\n")
+
     @Slot(int)
     def previewAttachment(self, row: int) -> None:
         if not (0 <= row < len(self.attach.items)):
@@ -1098,6 +1341,23 @@ class ChatController(QObject):
                 value = max(1, int(value))
             setattr(s, key, value)
         self.settingsChanged.emit()
+
+    @Slot(str, "QVariant")
+    def quickSetting(self, key: str, value) -> None:
+        """화면에서 바로 바꾸는 설정(글자 크기·항상 위·알림 등): 저장하되 AI 연결은 다시 만들지 않는다."""
+        if key == "font_scale":
+            value = max(70, min(200, int(round(float(value) / 5.0) * 5)))
+        self.setSetting(key, value)
+        try:
+            self.settings.save(self._settings_path) if self._settings_path else self.settings.save()
+        except OSError as e:
+            self.toast.emit("설정을 저장하지 못했습니다: %s" % e)
+
+    @Slot(int)
+    def changeFontScale(self, delta: int) -> None:
+        """delta>0 키움, <0 줄임, 0은 100%로."""
+        cur = self.settings.font_scale
+        self.quickSetting("font_scale", 100 if delta == 0 else cur + 10 * (1 if delta > 0 else -1))
 
     @Slot()
     def applySettings(self) -> None:

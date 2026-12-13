@@ -23,7 +23,11 @@ class Settings:
     highlight_active: bool = True  # AI가 조작 중인 칸을 대상 창 위에 강조 표시
     allowed_apps: list[str] = field(default_factory=list)  # 비어 있으면 화면 지도가 있는 모든 앱
     hide_to_tray: bool = True  # 창을 닫으면 트레이로
-    theme: str = "quiet"  # 화면 테마(quiet 밝음 / dark 어두움). 새 테마는 app/qml/Theme.qml에 추가
+    theme: str = "quiet"  # 화면 테마(quiet 밝음 / fluent / dark 어두움 / system 윈도우 설정 따름). 새 테마는 app/qml/Theme.qml에 추가
+    font_scale: int = 100  # 글자 크기 배율(%). Ctrl+휠·Ctrl+±·Ctrl+0, 70~200
+    always_on_top: bool = False  # 창을 항상 다른 창 위에 둔다(업무 화면 옆에 작게 띄워 쓸 때)
+    notify: bool = True  # 창이 비활성일 때 작업 완료·승인 필요를 알림(작업 표시줄 깜빡임·트레이 알림)
+    plan_first: bool = False  # 입력·등록 등 바꾸는 작업은 먼저 계획을 보여 주고 승인받은 뒤 실행
 
     def save(self, path: Path | str = DEFAULT_PATH) -> None:
         p = Path(path)

@@ -23,6 +23,10 @@ Item {
         onMovementEnded: root.stick = list.atYEnd
         onContentHeightChanged: if (root.stick) Qt.callLater(list.positionViewAtEnd)
         ScrollBar.vertical: ScrollBar { }
+        WheelHandler {   // Ctrl+휠: 글자 크기
+            acceptedModifiers: Qt.ControlModifier
+            onWheel: (e) => controller.changeFontScale(e.angleDelta.y > 0 ? 1 : -1)
+        }
 
         delegate: Loader {
             id: ld
@@ -45,7 +49,8 @@ Item {
 
             // 항목 종류별 부품. 이 안에서 model.<role>로 값을 읽는다(delegate 범위).
             Component { id: userC; UserBubble { text: model.text || ""; attachments: model.attachments || [] } }
-            Component { id: aiC; AiMessage { blocksModel: model.blocks; fullText: model.text || ""; streaming: !!model.streaming } }
+            Component { id: aiC; AiMessage { blocksModel: model.blocks; fullText: model.text || ""; streaming: !!model.streaming
+                                isLast: list.count >= 0 && !controller.busy && controller.isLastAi(model.index) } }
             Component { id: progC; ProgressRow { steps: model.steps || [] } }
             Component { id: askC; AskCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }
             Component { id: apprC; ApproveCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }

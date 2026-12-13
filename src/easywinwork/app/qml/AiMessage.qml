@@ -8,6 +8,9 @@ Item {
     property var blocksModel: null
     property string fullText: ""
     property bool streaming: false
+    property bool isLast: false
+    Accessible.role: Accessible.StaticText
+    Accessible.name: "AI 답변: " + fullText
     implicitHeight: Math.max(col.implicitHeight + (Theme.aiCard ? 28 : 0), 28)
     readonly property int pad: Theme.aiCard ? 14 : 0
     Rectangle {   // 카드형 테마(Windows 풍)에서만 답변 뒤에 카드를 깐다
@@ -53,10 +56,20 @@ Item {
         RowLayout {
             visible: !root.streaming && root.fullText.length > 0
             opacity: hov.hovered ? 1 : 0.55
+            spacing: 2
             Behavior on opacity { NumberAnimation { duration: 120 } }
-            AppButton { text: "복사"; plain: true; iconName: "copy"; iconSize: 14; font.pixelSize: Theme.fsSmall
+            AppButton { objectName: "btnCopyAnswer"; text: "복사"; plain: true; iconName: "copy"; iconSize: 14; font.pixelSize: Theme.fsSmall
                         topPadding: 3; bottomPadding: 3; leftPadding: 8; rightPadding: 8
                         onClicked: controller.copyText(root.fullText) }
+            AppButton { objectName: "btnQuoteAnswer"; text: "인용"; plain: true; iconName: "quote"; iconSize: 14; font.pixelSize: Theme.fsSmall
+                        topPadding: 3; bottomPadding: 3; leftPadding: 8; rightPadding: 8
+                        onClicked: controller.quote(root.fullText) }
+            AppButton { objectName: "btnRuleFromAnswer"; text: "규칙으로 저장"; plain: true; iconName: "star"; iconSize: 14; font.pixelSize: Theme.fsSmall
+                        topPadding: 3; bottomPadding: 3; leftPadding: 8; rightPadding: 8
+                        onClicked: Window.window.addRuleFromAnswer(root.fullText) }
+            AppButton { objectName: "btnRerun"; visible: root.isLast; text: "다시 실행"; plain: true; iconName: "refresh"; iconSize: 14; font.pixelSize: Theme.fsSmall
+                        topPadding: 3; bottomPadding: 3; leftPadding: 8; rightPadding: 8
+                        onClicked: controller.rerunLast() }
         }
     }
     Component {

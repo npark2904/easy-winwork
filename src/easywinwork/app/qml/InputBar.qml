@@ -16,6 +16,34 @@ Item {
     }
     function focusInput() { input.forceActiveFocus() }
 
+    // ---- ↑↓로 보낸 요청 불러오기
+    property bool browsing: false
+    property bool _setting: false
+    function setFromHistory(t) { _setting = true; input.text = t; input.cursorPosition = t.length; _setting = false }
+
+    // ---- '/'로 자주 쓰는 요청 불러오기
+    property var slashItems: []
+    function updateSlash() {
+        var m = /^\/(\S{0,20})$/.exec(input.text)
+        if (!m || controller.readOnly) { slash.close(); return }
+        var items = controller.templateSearch(m[1])
+        if (items.length === 0) { slash.close(); return }
+        slashItems = items
+        if (slashList.currentIndex < 0 || slashList.currentIndex >= items.length) slashList.currentIndex = 0
+        if (!slash.opened) slash.open()
+    }
+    function pickSlash(i) {
+        if (i < 0 || i >= slashItems.length) return
+        slash.close()
+        setFromHistory(slashItems[i].text)
+        input.forceActiveFocus()
+    }
+    Connections {
+        target: controller
+        function onQuoteRequested(q) { input.insert(input.length, (input.length > 0 && input.text.slice(-1) !== "\n" ? "\n" : "") + q); input.forceActiveFocus() }
+        function onTemplatesChanged() { root.updateSlash() }
+    }
+
     // ---- '@'로 창 지정: 입력창에서 @를 치면 열린 창·사용 중인 창 후보가 뜬다
     property var mentionItems: []
     property int mentionStart: -1
@@ -73,11 +101,67 @@ Item {
         }
     }
 
+    Popup {
+        id: slash
+        objectName: "slashPopup"
+        parent: input
+        x: 0; y: -height - 10
+        width: Math.min(root.width - 40, 560)
+        padding: 4
+        focus: false
+        closePolicy: Popup.CloseOnEscape
+        background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.line2 }
+        contentItem: ListView {
+            id: slashList
+            implicitHeight: Math.min(contentHeight, 280)
+            model: root.slashItems
+            clip: true; currentIndex: 0
+            delegate: Rectangle {
+                width: slashList.width; height: 44; radius: Theme.radius - 2
+                color: index === slashList.currentIndex ? Theme.hover : "transparent"
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
+                    Icon { name: "star"; size: 16; color: Theme.accent }
+                    Column {
+                        Layout.fillWidth: true
+                        Text { width: parent.width; elide: Text.ElideRight; text: modelData.name; color: Theme.text
+                               font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily; font.bold: true }
+                        Text { width: parent.width; elide: Text.ElideRight; text: modelData.text.replace(/\s+/g, " "); color: Theme.sub
+                               font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+                    }
+                    Icon { name: "trash"; size: 14; color: delT.containsMouse ? Theme.danger : Theme.sub
+                           MouseArea { id: delT; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                       onClicked: controller.deleteTemplate(modelData.id) } }
+                }
+                MouseArea { anchors.fill: parent; hoverEnabled: true; z: -1
+                            onEntered: slashList.currentIndex = index
+                            onClicked: root.pickSlash(index) }
+            }
+        }
+    }
+
+    Dialog {
+        id: tplDlg
+        modal: true; anchors.centerIn: Overlay.overlay
+        width: 420
+        title: "자주 쓰는 요청으로 저장"
+        standardButtons: Dialog.Save | Dialog.Cancel
+        onOpened: { tplName.text = input.text.trim().replace(/\s+/g, " ").substring(0, 20); tplName.forceActiveFocus(); tplName.selectAll() }
+        onAccepted: controller.addTemplate(tplName.text, input.text)
+        contentItem: ColumnLayout {
+            spacing: 8
+            Text { text: "지금 입력한 요청을 저장합니다. 입력창에서 /를 치면 이름이나 내용으로 찾아 불러옵니다."; wrapMode: Text.Wrap; Layout.fillWidth: true
+                   color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+            AppTextField { id: tplName; objectName: "tplName"; Layout.fillWidth: true; placeholderText: "이름"; font.family: Theme.fontFamily }
+        }
+        background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
+    }
+
     FileDialog {
         id: fileDlg
         title: "첨부할 파일 고르기"
         fileMode: FileDialog.OpenFiles
-        nameFilters: ["지원 파일 (*.xlsx *.csv *.tsv *.pdf *.txt *.md *.png *.jpg *.jpeg *.gif *.webp *.bmp)", "모든 파일 (*)"]
+        nameFilters: ["지원 파일 (*.xlsx *.csv *.tsv *.pdf *.docx *.pptx *.txt *.md *.png *.jpg *.jpeg *.gif *.webp *.bmp)", "모든 파일 (*)"]
         onAccepted: controller.addFiles(selectedFiles)
     }
 
@@ -133,9 +217,27 @@ Item {
                         font.family: Theme.fontFamily; font.pixelSize: Theme.fs
                         leftPadding: 2; rightPadding: 2; topPadding: 6; bottomPadding: 6
                         background: null
-                        onTextChanged: root.updateMention()
+                        onTextChanged: { if (!root._setting) { root.browsing = false; controller.historyReset() } root.updateMention(); root.updateSlash() }
                         onCursorPositionChanged: root.updateMention()
+                        Accessible.name: "요청 입력"
+                        Accessible.role: Accessible.EditableText
                         Keys.onPressed: (e) => {
+                            if (slash.opened) {
+                                if (e.key === Qt.Key_Down) { slashList.currentIndex = Math.min(slashList.currentIndex + 1, root.slashItems.length - 1); e.accepted = true; return }
+                                if (e.key === Qt.Key_Up) { slashList.currentIndex = Math.max(slashList.currentIndex - 1, 0); e.accepted = true; return }
+                                if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Tab) && !input.inputMethodComposing) {
+                                    root.pickSlash(slashList.currentIndex); e.accepted = true; return
+                                }
+                                if (e.key === Qt.Key_Escape) { slash.close(); e.accepted = true; return }
+                            }
+                            if (!mention.opened && !(e.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier))) {
+                                if (e.key === Qt.Key_Up && (input.text.length === 0 || root.browsing)) {
+                                    var pv = controller.historyPrev(input.text); root.setFromHistory(pv); root.browsing = true; e.accepted = true; return
+                                }
+                                if (e.key === Qt.Key_Down && root.browsing) {
+                                    root.setFromHistory(controller.historyNext()); root.browsing = true; e.accepted = true; return
+                                }
+                            }
                             if (mention.opened) {
                                 if (e.key === Qt.Key_Down) { mentionList.currentIndex = Math.min(mentionList.currentIndex + 1, root.mentionItems.length - 1); e.accepted = true; return }
                                 if (e.key === Qt.Key_Up) { mentionList.currentIndex = Math.max(mentionList.currentIndex - 1, 0); e.accepted = true; return }
@@ -151,6 +253,8 @@ Item {
                             } else if (e.matches(StandardKey.Paste) && controller.clipboardHasAttachable()) {
                                 e.accepted = true
                                 controller.pasteFromClipboard()
+                            } else if (e.matches(StandardKey.Paste) && controller.pasteLongText()) {
+                                e.accepted = true   // 긴 글은 첨부로 접었다
                             }
                         }
                     }
@@ -160,8 +264,12 @@ Item {
                     AppButton { iconName: "clip"; iconSize: 18; plain: true; enabled: !controller.readOnly; onClicked: fileDlg.open()
                                 topPadding: 5; bottomPadding: 5; leftPadding: 8; rightPadding: 8
                                 ToolTip.visible: hovered; ToolTip.text: "파일 첨부 (끌어다 놓기·붙여넣기도 됩니다)" }
+                    AppButton { objectName: "btnTemplate"; iconName: "star"; iconSize: 18; plain: true; enabled: !controller.readOnly
+                                onClicked: { if (input.text.trim().length === 0) controller.toast("저장할 요청을 먼저 입력하세요."); else tplDlg.open() }
+                                topPadding: 5; bottomPadding: 5; leftPadding: 8; rightPadding: 8
+                                ToolTip.visible: hovered; ToolTip.text: "지금 입력한 요청을 자주 쓰는 요청으로 저장 (입력창에서 /로 불러오기)" }
                     Text { Layout.fillWidth: true; elide: Text.ElideRight; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
-                           text: "Enter 전송 · Shift+Enter 줄바꿈 · @로 창 지정" }
+                           text: "Enter 전송 · Shift+Enter 줄바꿈 · @창 지정 · /자주 쓰는 요청 · ↑이전 요청" }
                     AppButton {
                         text: controller.busy ? "중지" : "보내기"
                         iconName: controller.busy ? "stop" : "send"
