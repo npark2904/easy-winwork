@@ -3,8 +3,9 @@
 - 브라우저의 "이 브라우저 인스턴스에 원격 디버깅 허용" 스위치(chrome://inspect/#remote-debugging, Edge는 edge://inspect)를 **사용자가** 켜면,
   브라우저가 사용자 데이터 폴더에 `DevToolsActivePort`(포트·웹소켓 경로)를 적는다. 이 스위치를 앱이 대신 켜지 않는다(쿠키 탈취를 막는 보안 장치).
 - 이 방식에는 `/json/list` 같은 HTTP 주소가 없다(404). 브라우저 전체 웹소켓 하나로 `Target.*` 명령을 보내고 탭마다 세션(flatten)으로 붙는다.
-- **연결(웹소켓 접속)할 때마다 브라우저에 "원격 디버깅을 허용하시겠습니까?" 창이 뜬다**(연결 중에도 새 연결마다). 그래서 앱은 연결을 한 번만 열고
-  유지하며, 끊기면 사용자에게 다시 허용을 부탁한다. 허용 창은 앱이 대신 누르지 않는다.
+- **연결(웹소켓 접속)할 때마다 브라우저에 "원격 디버깅을 허용하시겠습니까?" 창이 뜬다**(연결 중에도 새 연결마다). 그래서 앱은 브라우저 하나에 연결을
+  한 번만 열어 **같은 브라우저의 창들이 함께 쓰고**, 창을 빼거나 새 대화를 시작해도 유지한다(워커의 `browser_root`). 끊기면 사용자에게 다시 허용을
+  부탁한다. 허용 창은 앱이 대신 누르지 않는다.
 - 사용자가 고른 **창의 탭만** 다룬다(창 번호는 `Browser.getWindowForTarget`으로 알아낸다). 다른 창의 탭은 읽지도 조작하지도 않는다.
 """
 from __future__ import annotations
@@ -20,7 +21,7 @@ from pathlib import Path
 
 from .bridge import BridgeError
 from .browser import CANDIDATES
-from .cdp import Cdp, CdpBridge
+from .cdp import Cdp, CdpBridge, is_internal_url
 
 MIN_MAJOR = 144  # Chrome 공식 문서의 기준. Edge도 같은 값으로 본다(Edge 쪽 최소 버전은 문서로 확인하지 못함)
 KINDS = {
@@ -217,25 +218,41 @@ class MyBrowserBridge(CdpBridge):
         self.rect_fn = rect_fn  # 고른 창의 화면 위치(제목이 같은 창이 여럿일 때 구별)
         self.window_id = window_id
         self._root: Cdp | None = None
+        self.owns_connection = True  # False면 여러 창이 함께 쓰는 연결: close()가 끊지 않는다
         self._win_of: dict[str, int] = {}
         self._bounds: dict[int, dict] = {}
         self._ver_cache: dict | None = None
 
     # ------------------------------------------------------------ 연결
     def connect(self, wait: float = 90.0) -> None:
+        """연결을 열고 고른 창을 정한다."""
+        self.open(wait)
+        self._select_window()
+
+    @property
+    def connection(self) -> Cdp | None:
+        return self._root
+
+    def use_connection(self, root: Cdp) -> None:
+        """이미 허용받아 열려 있는 연결을 함께 쓴다(허용 창이 다시 뜨지 않는다)."""
+        self._root = root
+        self._sess.clear()
+        self._ver_t = 0.0
+        root.stop_event = self.stop_event
+
+    def open(self, wait: float = 90.0) -> None:
         """웹소켓을 연다. 브라우저에 허용 창이 뜨고, 사용자가 허용할 때까지(최대 wait초) 기다린다."""
         url = "ws://127.0.0.1:%d%s" % (self.port, self.ws_path)
         try:
             self._root = Cdp(url, self.stop_event, connect_timeout=wait)
         except OSError as e:
             raise BridgeError("not_allowed", "브라우저가 연결을 받아 주지 않았습니다(허용 창에서 '허용'을 누르지 않았거나 브라우저가 꺼졌습니다): %s" % e) from None
-        self._select_window()
 
     def _select_window(self) -> None:
         """고른 창의 번호를 정한다(이미 정해져 있으면 그대로)."""
         if self.window_id is not None:
             return
-        pages = self._all_pages()
+        pages = self._all_pages(internal=True)  # 어느 창인지 알아낼 때는 설정 같은 안내 탭의 제목도 본다(그 탭이 보이는 창일 수 있다)
         for t in pages:
             self._window_of(t["id"])
         want = _title_candidates(self.title_fn()) if self.title_fn else []
@@ -305,20 +322,33 @@ class MyBrowserBridge(CdpBridge):
         return self._ver
 
     def close(self) -> None:
+        root = self._root
+        if root is not None and not self.owns_connection and not root.ws.closed:  # 함께 쓰는 연결: 이 창의 탭에서만 손을 뗀다
+            root.stop_event = None
+            for c, _ in list(self._sess.values()):
+                if getattr(c, "sid", None):
+                    try:
+                        root.call("Target.detachFromTarget", {"sessionId": c.sid}, timeout=3)
+                    except Exception:  # noqa: BLE001 - 탭이 이미 닫혔을 수 있다
+                        pass
         self._sess.clear()
-        if self._root is not None:
-            self._root.close()
+        if root is not None and self.owns_connection:
+            root.close()
 
-    def _all_pages(self) -> list[dict]:
+    def _all_pages(self, internal: bool = False) -> list[dict]:
         try:
             infos = self._root.call("Target.getTargets")["targetInfos"]
         except BridgeError:
             raise
         except Exception:  # noqa: BLE001
             raise BridgeError("extension_disconnected", "%s와 연결이 끊겼습니다(창이 닫혔을 수 있습니다)." % self.LABEL) from None
-        hidden = ("devtools://", "edge://", "chrome://", "chrome-extension://", "chrome-untrusted://")
-        return [{"id": i["targetId"], "title": i.get("title", ""), "url": i.get("url", "")} for i in infos
-                if i.get("type") == "page" and not str(i.get("url", "")).startswith(hidden)]
+        out = []
+        for i in infos:
+            url = str(i.get("url", ""))
+            if i.get("type") != "page" or url.startswith("devtools://") or (not internal and is_internal_url(url)):
+                continue
+            out.append({"id": i["targetId"], "title": i.get("title", ""), "url": url})
+        return out
 
     def _window_of(self, tid: str) -> int | None:
         if tid not in self._win_of:

@@ -11,7 +11,7 @@ import threading
 from ctypes import wintypes as wt
 
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 user32 = ctypes.windll.user32
@@ -148,6 +148,65 @@ class FocusMarker(QWidget):
                 p.fillRect(tag, QColor(47, 111, 237))
                 p.setPen(QColor("white"))
                 p.drawText(tag, Qt.AlignmentFlag.AlignCenter, label)
+
+
+class InputWarning(QObject):
+    """AI가 실제 키보드·마우스로 입력하는 동안 모든 화면 위쪽에 띄우는 "건드리지 마세요" 띠.
+
+    **클릭·키 입력을 가로채지 않고 포커스를 가져가지 않는다**(그러면 입력 중인 대상 창이 맨 앞을 잃어 입력이 멈춘다)."""
+
+    def __init__(self, hotkey: str = "", parent: QObject | None = None):
+        super().__init__(parent)
+        self.hotkey = hotkey
+        self.bars: list[_WarningBar] = []
+
+    def isVisible(self) -> bool:  # noqa: N802
+        return any(b.isVisible() for b in self.bars)
+
+    def show(self) -> None:
+        if self.isVisible():
+            return
+        self.hide()
+        for screen in QGuiApplication.screens():
+            bar = _WarningBar(self.hotkey)
+            area = screen.availableGeometry()
+            width = min(620, area.width() - 40)
+            bar.setGeometry(area.x() + (area.width() - width) // 2, area.y() + 6, width, 62)
+            bar.show()
+            user32.SetWindowPos(int(bar.winId()), HWND_TOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_NOACTIVATE)  # NOSIZE|NOMOVE
+            self.bars.append(bar)
+
+    def hide(self) -> None:
+        for bar in self.bars:
+            bar.hide()
+            bar.deleteLater()
+        self.bars = []
+
+
+class _WarningBar(QWidget):
+    TEXT = "AI가 입력 중입니다 — 키보드·마우스를 건드리지 마세요"
+
+    def __init__(self, hotkey: str):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+                         | Qt.WindowType.WindowTransparentForInput | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.sub = "마우스를 움직이는 것은 괜찮습니다" + ("   ·   " + hotkey if hotkey else "")  # hotkey: 멈추는 방법 안내
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(176, 58, 46, 242))
+        p.drawRoundedRect(self.rect(), 10, 10)
+        p.setPen(QColor("white"))
+        f = QFont("Malgun Gothic", 13)
+        f.setBold(True)
+        p.setFont(f)
+        p.drawText(QRect(0, 8, self.width(), 26), Qt.AlignmentFlag.AlignCenter, self.TEXT)
+        p.setFont(QFont("Malgun Gothic", 9))
+        p.drawText(QRect(0, 34, self.width(), 20), Qt.AlignmentFlag.AlignCenter, self.sub)
 
 
 class LivePicker(QObject):

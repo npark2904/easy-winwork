@@ -190,7 +190,7 @@ def test_real_input_types_clicks_and_restores_cursor_and_foreground(forms):
 
 @pytest.mark.desktop
 def test_real_typing_stops_when_user_types(forms, monkeypatch):
-    """보내는 도중 사용자 입력이 끼면 즉시 멈추고 나머지를 보내지 않는다."""
+    """보내는 도중 사용자가 키를 치면 즉시 멈추고 나머지를 보내지 않는다."""
     target, holder = forms
     g = GenericToolbox()
     g.allow_real = True
@@ -199,24 +199,54 @@ def test_real_typing_stops_when_user_types(forms, monkeypatch):
     ed = _ctrl(g, "edit")
     assert w.force_foreground(holder)
     time.sleep(0.3)
-    real_tick = w.last_input_tick
     sent = {"n": 0}
-    orig = w.type_unicode
+    orig, real_pressed = w.type_unicode, w.pressed
 
     def counted(text, delay=0.0):
         sent["n"] += len(text)
         return orig(text, delay)
 
+    def pressed():
+        keys, buttons = real_pressed()
+        return keys or sent["n"] >= 2, buttons  # 3번째 글자 앞에서 사용자가 키를 친 것처럼
+
     monkeypatch.setattr(w, "type_unicode", counted)
-    calls = {"n": 0}
-
-    def ticks():
-        calls["n"] += 1
-        # 3번째 글자 앞에서 사용자 입력이 생긴 것처럼 값이 달라진다
-        return real_tick() + (1 if sent["n"] >= 2 and calls["n"] % 2 == 1 else 0)
-
-    monkeypatch.setattr(w, "last_input_tick", ticks)
+    monkeypatch.setattr(w, "pressed", pressed)
     r = g.call("win_type", {"text": "ABCDEFGH", "control": ed["n"], "real": True, "replace": True})
     assert r["ok"] is False and r["error"]["code"] == "user_interrupted", r
     assert sent["n"] < 8
+    assert r["error"]["typed_chars"] == sent["n"] and r["error"]["remaining"] == "ABCDEFGH"[sent["n"]:]
     assert w.root_of(w.fg()) == w.root_of(holder)
+
+
+def test_mouse_movement_alone_is_not_an_interruption(monkeypatch):
+    """입력을 시작하기 전에 쉬는지 볼 때: 마우스를 움직이기만 하면 괜찮고, 키·단추·휠은 쓰는 중이다."""
+    state = {"tick": 1, "pos": (0, 0), "down": False}
+    monkeypatch.setattr(w, "last_input_tick", lambda: state["tick"])
+    monkeypatch.setattr(w, "cursor_pos", lambda: state["pos"])
+    monkeypatch.setattr(w, "hands_down", lambda: state["down"])
+    watch = w.InputWatch()
+    assert not watch.interrupted()
+    state.update(tick=2, pos=(50, 0))
+    assert not watch.interrupted()
+    state.update(tick=3)
+    assert watch.interrupted()
+    state.update(tick=4, pos=(60, 0), down=True)
+    assert watch.interrupted()
+
+
+def test_while_typing_only_keys_and_clicks_in_target_interrupt(monkeypatch):
+    """실제 입력 중: 키를 치거나 대상 프로그램을 클릭한 것만 방해. 휠·마우스 이동·바깥 클릭은 계속한다."""
+    state = {"keys": False, "buttons": False, "over": False, "tick": 1}
+    monkeypatch.setattr(w, "pressed", lambda: (state["keys"], state["buttons"]))
+    monkeypatch.setattr(w, "cursor_over_program", lambda h: state["over"])
+    monkeypatch.setattr(w, "last_input_tick", lambda: state["tick"])
+    watch = w.InputWatch(target=123)
+    state.update(tick=2)  # 휠(눌린 것 없이 입력 시각만 바뀜)
+    assert not watch.interrupted()
+    state.update(buttons=True)  # 다른 곳 클릭
+    assert not watch.interrupted()
+    state.update(over=True)  # 대상 창 안 클릭
+    assert watch.interrupted()
+    state.update(buttons=False, keys=True, over=False)
+    assert watch.interrupted()

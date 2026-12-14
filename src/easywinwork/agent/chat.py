@@ -58,7 +58,7 @@ class ConsoleIO:
             return options[int(a) - 1]
         return a
 
-    def approve(self, title: str, lines: list[str]) -> tuple[bool, str]:
+    def approve(self, title: str, lines: list[str], reject: str = "action") -> tuple[bool, str]:
         self.out("\n┌─ 승인 요청: " + title)
         for ln in lines:
             self.out("│ " + ln)

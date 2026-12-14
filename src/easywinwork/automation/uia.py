@@ -19,6 +19,7 @@ CONTROL_TYPES = {
 INTERACTIVE = {"button", "checkbox", "combo", "edit", "link", "listitem", "menuitem", "radio", "slider", "spinner",
                "tabitem", "treeitem", "splitbutton", "dataitem"}
 P_INVOKE, P_VALUE, P_TOGGLE, P_SELITEM, P_EXPAND = 10000, 10002, 10015, 10010, 10005
+P_TEXT, P_SCROLL = 10014, 10004
 
 
 class UiaError(RuntimeError):
@@ -66,7 +67,7 @@ class UiaSession:
         return acts
 
     def tree(self, hwnd: int, query: str | None = None, limit: int = 150, budget: float = 6.0,
-             only_interactive: bool = False) -> dict:
+             only_interactive: bool = False, include_offscreen: bool = False) -> dict:
         self._init()
         U = self._U
         root = self._ui.ElementFromHandle(hwnd)
@@ -76,10 +77,13 @@ class UiaSession:
         q = (query or "").lower().strip()
         t0, visited = time.time(), 0
         stack = [root]
-        capped = False
+        stopped, offscreen, clipped = "", 0, 0  # 다 못 본 이유, 화면 밖이라 뺀 수, 글이 잘린 항목 수
         while stack:
-            if time.time() - t0 > budget or visited > 4000:
-                capped = True
+            if time.time() - t0 > budget:
+                stopped = "time"
+                break
+            if visited > 4000:
+                stopped = "too_many"
                 break
             e = stack.pop()
             visited += 1
@@ -92,8 +96,7 @@ class UiaSession:
                 stack.extend(reversed(kids))
                 if e is root:
                     continue
-                if e.CurrentIsOffscreen:
-                    continue
+                off = bool(e.CurrentIsOffscreen)
                 kind = CONTROL_TYPES.get(e.CurrentControlType, "other")
                 name = (e.CurrentName or "").strip()
                 if only_interactive and kind not in INTERACTIVE:
@@ -102,7 +105,15 @@ class UiaSession:
                     continue
                 if q and q not in name.lower():
                     continue
-                item = {"kind": kind, "name": name[:100], "enabled": bool(e.CurrentIsEnabled)}
+                if off and not include_offscreen:
+                    offscreen += 1
+                    continue
+                item = {"kind": kind, "name": name[:100]}
+                cut = len(name) > 100
+                if not e.CurrentIsEnabled:
+                    item["enabled"] = False
+                if off:
+                    item["offscreen"] = True
                 secret = bool(e.CurrentIsPassword)
                 if secret:
                     item["secret"] = True
@@ -110,6 +121,9 @@ class UiaSession:
                     v = self._pattern(e, P_VALUE, U.IUIAutomationValuePattern)
                     if v is not None and v.CurrentValue:
                         item["value"] = v.CurrentValue[:100]
+                        cut = cut or len(v.CurrentValue) > 100
+                if cut:
+                    item["cut"] = True
                 acts = self._actions(e)
                 if acts:
                     item["actions"] = acts
@@ -118,12 +132,119 @@ class UiaSession:
                     item["n"] = n
                     self.elems[n] = e
                     out.append(item)
+                    clipped += cut
                     if len(out) >= limit:
-                        capped = True
+                        stopped = "limit" if stack else ""
                         break
             except Exception:  # noqa: BLE001 - 요소가 사라지는 경우 등
                 continue
-        return {"elements": out, "truncated": capped, "visited": visited}
+        res = {"elements": out, "truncated": bool(stopped)}
+        if stopped:
+            res["truncated_reason"] = stopped
+        if offscreen:
+            res["offscreen_skipped"] = offscreen
+        if clipped:
+            res["cut_texts"] = clipped
+        return res
+
+    def scroll(self, hwnd: int, element=None, direction: str = "down", pages: int = 1, budget: float = 4.0) -> dict | None:
+        """요소(없으면 창) 안에서 가장 큰 스크롤 영역을 pages쪽 넘긴다. 접근성 스크롤을 지원하는 곳이 없으면 None."""
+        self._init()
+        iface = getattr(self._U, "IUIAutomationScrollPattern", None)
+        if iface is None:
+            return None
+        root = self.get(element) if element is not None else self._ui.ElementFromHandle(hwnd)
+        walker = self._ui.ControlViewWalker
+        vertical = direction in ("up", "down")
+        best, best_area = None, -1
+        t0, visited, stack = time.time(), 0, [root]
+        while stack and visited < 3000 and time.time() - t0 < budget:
+            e = stack.pop()
+            visited += 1
+            try:
+                p = self._pattern(e, P_SCROLL, iface)
+                if p is not None and (p.CurrentVerticallyScrollable if vertical else p.CurrentHorizontallyScrollable):
+                    r = e.CurrentBoundingRectangle
+                    area = max(0, r.right - r.left) * max(0, r.bottom - r.top)
+                    if area > best_area:
+                        best, best_area = p, area
+                c = walker.GetFirstChildElement(e)
+                while c:
+                    stack.append(c)
+                    c = walker.GetNextSiblingElement(c)
+            except Exception:  # noqa: BLE001
+                continue
+        if best is None:
+            return None
+        step = 0 if direction in ("up", "left") else 3  # ScrollAmount: 0 큰 폭 뒤로, 2 그대로, 3 큰 폭 앞으로
+        try:
+            for _ in range(pages):
+                best.Scroll(2, step) if vertical else best.Scroll(step, 2)
+            percent = best.CurrentVerticalScrollPercent if vertical else best.CurrentHorizontalScrollPercent
+        except Exception as ex:  # noqa: BLE001 - 끝에 닿았거나 지원하지 않는 방향
+            raise UiaError("스크롤하지 못했습니다: %s" % ex) from None
+        return {"scrolled": direction, "by": "uia", "percent": round(float(percent), 1)}
+
+    def text(self, hwnd: int, element=None, offset: int = 0, max_chars: int = 6000, budget: float = 8.0) -> dict:
+        """창(또는 요소)의 글을 화면 밖까지 이어 붙여 읽고 offset부터 max_chars만큼 돌려준다. 비밀번호 칸은 건너뛴다."""
+        self._init()
+        root = self.get(element) if element is not None else self._ui.ElementFromHandle(hwnd)
+        if element is not None and root.CurrentIsPassword:
+            raise UiaError("비밀번호 칸은 읽지 않습니다.")
+        full, complete = self._full_text(root, budget)
+        offset = max(0, int(offset))
+        part = full[offset:offset + max_chars]
+        return {"text": part, "offset": offset, "total_chars": len(full), "has_more": offset + len(part) < len(full),
+                "complete": complete}
+
+    def _text_pattern(self, e) -> str | None:
+        iface = getattr(self._U, "IUIAutomationTextPattern", None)
+        p = self._pattern(e, P_TEXT, iface) if iface is not None else None
+        if p is None:
+            return None
+        try:
+            return p.DocumentRange.GetText(-1) or None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _full_text(self, root, budget: float) -> tuple[str, bool]:
+        """(글, 끝까지 훑었는가). 문서·입력칸이 글 읽기(TextPattern)를 지원하면 그 글을, 아니면 요소의 이름·값을 순서대로 모은다."""
+        walker = self._ui.ControlViewWalker
+        out: list[str] = []
+        t0, visited = time.time(), 0
+        stack = [root]
+        complete = True
+        while stack:
+            if time.time() - t0 > budget or visited > 8000:
+                complete = False
+                break
+            e = stack.pop()
+            visited += 1
+            try:
+                if e.CurrentIsPassword:
+                    continue
+                kind = CONTROL_TYPES.get(e.CurrentControlType, "other")
+                if kind in ("document", "edit"):
+                    t = self._text_pattern(e)
+                    if t and t.strip():
+                        out.append(t.strip())
+                        continue  # 아래 요소의 글은 이미 들어 있다
+                if e is not root:
+                    name = (e.CurrentName or "").strip()
+                    v = self._pattern(e, P_VALUE, self._U.IUIAutomationValuePattern)
+                    value = (v.CurrentValue or "").strip() if v is not None else ""
+                    for s in (name, value):
+                        if s and (not out or out[-1] != s):
+                            out.append(s)
+                kids = []
+                c = walker.GetFirstChildElement(e)
+                while c:
+                    kids.append(c)
+                    c = walker.GetNextSiblingElement(c)
+                stack.extend(reversed(kids))
+            except Exception:  # noqa: BLE001
+                continue
+        return "\n".join(out), complete
 
     def get(self, n: int):
         e = self.elems.get(int(n))
@@ -145,7 +266,10 @@ class UiaSession:
                "enabled": bool(e.CurrentIsEnabled)}
         v = self._pattern(e, P_VALUE, U.IUIAutomationValuePattern)
         if v is not None:
-            res["value"] = (v.CurrentValue or "")[:4000]
+            value = v.CurrentValue or ""
+            res["value"] = value[:4000]
+            if len(value) > 4000:
+                res["truncated"], res["total_chars"] = True, len(value)
         t = self._pattern(e, P_TOGGLE, U.IUIAutomationTogglePattern)
         if t is not None:
             res["toggle_state"] = {0: "off", 1: "on", 2: "indeterminate"}.get(int(t.CurrentToggleState), "?")

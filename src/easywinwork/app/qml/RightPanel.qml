@@ -34,7 +34,7 @@ Rectangle {
             // 사용 중인 창
             ColumnLayout {
                 spacing: 10
-                Text { text: useModel.rowCount() > 0 ? "AI가 쓰는 창" : "사용 중인 창이 없습니다."
+                Text { text: useModel.count > 0 ? "AI가 쓰는 창" : "사용 중인 창이 없습니다."
                        wrapMode: Text.Wrap; Layout.fillWidth: true; font.bold: true
                        color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs }
                 Repeater {

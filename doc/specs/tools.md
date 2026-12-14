@@ -13,7 +13,7 @@
   ```
 - **입력 후에는 반드시 다시 읽어 검증**한다(`verified`). 검증 실패면 다음 방식으로 재시도하고, 모두 실패하면 `ok:false`.
 - 대상이 응답하지 않으면(`SendMessageTimeout` 초과) `error.code = "target_hung"`.
-- 비상정지(Ctrl+Alt+Q 또는 IPC `stop`) 상태면 모든 도구가 `error.code = "stopped"`.
+- 비상정지(Esc·`중지` 버튼이 보내는 IPC `stop`, 또는 예비 단축키 Ctrl+Alt+Q) 상태면 모든 도구가 `error.code = "stopped"`.
 - 비밀번호 칸(ES_PASSWORD)은 읽지 않는다(`value: "(비밀번호 칸)"`).
 - 모든 호출은 동작 로그(`data/logs/actions-YYYYMMDD.jsonl`)에 남는다(마스킹 옵션).
 
@@ -172,14 +172,18 @@ GUI·실행층만 `WorkerClient.request(메서드, **인자)`로 부른다. `lis
 | `win_screenshot(region?, max_side?)` | 창 그림. `region`은 직전 그림 좌표로 확대 | - |
 | `win_controls` / `win_read(control)` | 표준 컨트롤 번호 목록(좌표는 창 그림 기준), 내용 읽기(비밀번호 칸 제외) | - |
 | `win_click(label, control \| x,y, double?)` | 번호 또는 그림 좌표 클릭(창 메시지). `label` 필수 | 첫 조작 1회(10분 유효). `label`에 위험 글자(전송·삭제·저장…)가 있으면 그때마다 |
-| `win_type(text, control?, replace?)` | `WM_CHAR`로 입력(한글 가능), 줄바꿈 거부, 입력칸이면 읽어서 `verified` | 첫 조작 1회 |
-| `win_key(key, control?)` | enter, tab, escape, backspace, delete, 방향키 등 | 첫 조작 1회. **enter·delete는 그때마다** |
+| `win_type(text, control?, replace?, real?, paste?, newline?)` | `WM_CHAR`로 입력(한글 가능), 여러 줄 가능, 입력칸이면 읽어서 `verified`. 실제 입력의 긴 글은 붙여넣기([adapters.md](adapters.md) 6장) | 첫 조작 1회. 줄바꿈을 키로 눌러야 하면 글 전체를 보여 주고 한 번 |
+| `win_key(key, control?)` | enter, tab, escape, backspace, delete, 방향키 등 | 첫 조작 1회. **enter·delete는 그때마다**(번호로 지정한 표준 입력칸의 delete는 제외) |
+| `win_scroll(direction, element?, control?, pages?)` | UI Automation 스크롤(없으면 스크롤 막대 메시지)로 넘긴다. 마우스 휠을 쓰지 않고 내용을 바꾸지 않는다. 스크롤 뒤에는 직전 그림 좌표를 버린다 | - |
 | `win_windows` / `win_use_window(n)` | 프로그램의 창 목록, 조작 창 전환(클릭으로 새 창이 열리면 `new_windows`로 알려 줌) | - |
-| `win_uia_tree(query?, only_interactive?)` / `win_uia_read` / `win_uia_do(element, action, label, text?)` | 접근성 요소 번호 목록, 읽기, click/toggle/select/set | 첫 조작 1회, 위험 label은 그때마다 |
+| `win_uia_tree(query?, only_interactive?, include_offscreen?)` / `win_uia_read` / `win_uia_do(element, action, label, text?)` | 접근성 요소 번호 목록, 읽기, click/toggle/select/set | 읽기는 없음. 조작은 첫 1회, 위험 label은 그때마다 |
+| `win_uia_text(element?, offset?, max?)` | 창·요소의 글을 **화면 밖까지** 이어 읽기(비밀번호 칸 제외). 문서·입력칸의 글 읽기 패턴이 있으면 그것을, 없으면 요소의 이름·값을 모음. `has_more`면 `offset`으로 이어 읽음, `complete=false`면 시간·개수 한도로 다 못 훑음 | - |
 
 - 모든 입력은 **창 메시지/UIA 패턴**이라 사용자의 마우스·키보드·포커스를 쓰지 않는다. 승인은 워커 코드(`Approvals`)에서 검사한다.
 - 추가 워커 메서드(GUI용, AI 도구 아님): `attach_generic`, `detect_adapter`.
-- 한계: 사용자 입력 중 새 창이 앞으로 나오는 앱(카카오톡 채팅창 등)은 방해할 수 있다. 실제 `SendInput` 대체 경로와 사용자 입력 감지는 아직 없다.
+- **다 읽지 못했으면 알린다**: `win_uia_tree`는 `truncated`·`truncated_reason`·`offscreen_skipped`·`cut_texts`(100자에서 자름), `win_read`·`win_uia_read`는 `truncated`·`total_chars`(4000자), `web_text`는 `total_chars`·`has_more`(`offset`으로 이어 읽기)를 돌려준다. 지시문은 이 표시가 있으면 전부 읽었다고 말하지 않게 한다.
+- 참조(읽기) 창에서 `win_uia_tree`·`win_uia_read`·`win_uia_text`·`win_scroll`은 쓸 수 있다.
+- 한계: 사용자 입력 중 새 창이 앞으로 나오는 앱(카카오톡 채팅창 등)은 방해할 수 있다. 자체 그림으로 그리거나 보이는 줄만 만드는 프로그램은 화면 밖 글을 읽지 못한다. 실제 입력과 사용자 입력 감지는 [adapters.md](adapters.md) 6장.
 
 ## 엑셀 도구 (열린 통합 문서를 COM으로, P8-N2)
 

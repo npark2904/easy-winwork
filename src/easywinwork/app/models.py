@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, QObject, Qt
+from PySide6.QtCore import Property, QAbstractListModel, QByteArray, QModelIndex, QObject, Qt, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 
@@ -11,10 +11,16 @@ from ..agent.markdown_blocks import Block, split_blocks
 
 
 class DictModel(QAbstractListModel):
-    """dict 목록을 QML에 보여 준다. roles의 각 이름이 QML의 role 이름이 된다."""
+    """dict 목록을 QML에 보여 준다. roles의 각 이름이 QML의 role 이름이 된다.
+    QML에서 개수로 보이기·숨기기를 할 때는 rowCount()가 아니라 count를 쓴다(함수 호출은 바뀌어도 다시 계산되지 않는다)."""
+
+    countChanged = Signal()
+    count = Property(int, lambda self: self.rowCount(), notify=countChanged)
 
     def __init__(self, roles: list[str], parent: QObject | None = None):
         super().__init__(parent)
+        for changed in (self.rowsInserted, self.rowsRemoved, self.modelReset):
+            changed.connect(lambda *_: self.countChanged.emit())
         self._roles = list(roles)
         self._role_ids = {Qt.ItemDataRole.UserRole + 1 + i: r for i, r in enumerate(self._roles)}
         self.items: list[dict[str, Any]] = []
@@ -70,8 +76,13 @@ class BlockModel(QAbstractListModel):
 
     ROLES = ["btype", "btext", "complete", "lang", "rows"]
 
+    countChanged = Signal()
+    count = Property(int, lambda self: self.rowCount(), notify=countChanged)
+
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
+        for changed in (self.rowsInserted, self.rowsRemoved, self.modelReset):
+            changed.connect(lambda *_: self.countChanged.emit())
         self._ids = {Qt.ItemDataRole.UserRole + 1 + i: r for i, r in enumerate(self.ROLES)}
         self._blocks: list[Block] = []
 

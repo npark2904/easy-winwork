@@ -81,7 +81,7 @@ Dialog {
                 }
                 CliBox { prefix: "wiz"; Layout.fillWidth: true }   // 설치(없을 때만)·로그인
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
-                       text: "로그인을 누르면 브라우저가 열립니다. 로그인을 마치면 이 화면이 저절로 다음으로 넘어갑니다." }
+                       text: "로그인을 누르면 브라우저가 열립니다. 로그인을 마치면 '다음' 단추가 켜집니다." }
             }
 
             // ---- 2. 대화 학습 사용 끄기 권장
@@ -121,7 +121,7 @@ Dialog {
             Item { Layout.fillWidth: true }
             AppButton { objectName: "wizSkip"; text: "나중에"; visible: dlg.cur !== "finish"; onClicked: wizard.skip() }
             AppButton { objectName: "wizNext"; text: dlg.cur === "finish" ? "시작하기" : "다음"; primary: true
-                        enabled: dlg.cur === "finish" || dlg.curDone; onClicked: wizard.next() }
+                        enabled: dlg.cur === "finish" || dlg.curDone || (dlg.cur === "privacy" && wizard.privacy.corporate); onClicked: wizard.next() }
         }
     }
 }

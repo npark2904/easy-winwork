@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 SCEN = sys.argv[1] if len(sys.argv) > 1 else "render"
-if SCEN not in ("overlay", "focus_real"):
+if SCEN not in ("overlay", "focus_real", "input_warning"):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["QT_QUICK_BACKEND"] = "software"
     os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
@@ -324,6 +324,112 @@ def s_stop(tmp):
     ctl.shutdown()
 
 
+def _find_item(item, name):
+    """화면 항목 트리에서 objectName이 같은 첫 항목(목록 안 카드는 findChild로 안 찾힌다)."""
+    if item.objectName() == name:
+        return item
+    for c in item.childItems():
+        r = _find_item(c, name)
+        if r is not None:
+            return r
+    return None
+
+
+def _click_item(gui, item):
+    """화면 항목의 가운데를 마우스 왼쪽 단추로 누른다."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtTest import QTest
+
+    p = item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+    QTest.mouseClick(gui.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p)
+    QCoreApplication.processEvents()
+
+
+def s_approve_choices(tmp):
+    """승인 카드의 거절 선택지: 고쳐서 다시(글은 선택) / 이 동작만 건너뛰기 / 작업 중단(앱이 바로 멈춤)."""
+    from PySide6.QtCore import QObject
+
+    gui, ctl = make_gui(tmp)
+    got = []
+
+    async def script(r, text, images):
+        for kind in ("action", "plan", "rule", "action"):
+            got.append(await asyncio.to_thread(ctl.io.approve, "진행할까요?", ["a: 1"], kind))
+            if got[-1][1] and getattr(got[-1][1], "kind", "") == "stop":
+                return
+
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    ctl.send("등록해줘")
+
+    def card(n):
+        pump(lambda: sum(it["kind"] == "approve" for it in ctl.chat.items) == n, what="승인 카드 %d" % n)
+        for _ in range(30):
+            QCoreApplication.processEvents(); time.sleep(0.01)
+        items = []
+
+        def walk(i):
+            if i.objectName() == "approveYes" and i.isVisible():
+                items.append(i.parentItem())
+            for c in i.childItems():
+                walk(c)
+
+        walk(gui.window.contentItem())
+        assert len(items) == 1
+        return items[0]
+
+    def click(btn):
+        QMetaObject.invokeMethod(btn, "click", Qt.ConnectionType.DirectConnection)
+        for _ in range(10):
+            QCoreApplication.processEvents()
+
+    def shown(row):
+        return [n for n in ("approveNo", "approveFix", "approveSkip", "approveStop") if _find_item(row, n).isVisible()]
+
+    row = card(1)
+    assert shown(row) == ["approveFix", "approveSkip", "approveStop"]
+    check_qml(gui)
+    click(_find_item(row, "approveFix"))
+    why = _find_item(gui.window.contentItem(), "approveWhy")
+    why.setProperty("text", "접수일이 틀림")
+    click(_find_item(gui.window.contentItem(), "approveSendFix"))
+    row = card(2)
+    assert got[0] == (False, "접수일이 틀림") and got[0][1].kind == "fix"
+    assert shown(row) == ["approveFix", "approveStop"]
+    click(row.childItems()[0] if row.childItems()[0].objectName() == "approveYes" else _find_item(row, "approveYes"))
+    row = card(3)
+    assert got[1] == (True, "") and shown(row) == ["approveNo"]
+    click(_find_item(row, "approveNo"))
+    row = card(4)
+    assert got[2] == (False, "") and got[2][1].kind == ""
+    click(_find_item(row, "approveStop"))
+    pump(lambda: not ctl.busy, what="중단 후 종료")
+    assert got[3][1].kind == "stop" and runner.interrupted
+    assert any("작업 중단" in (it.get("summary") or "") for it in ctl.chat.items if it["kind"] == "approve")
+
+    # '새 내용' 단추: 조금 올린 정도로는 뜨지 않고, 멀리 올리면 뜬다
+    for i in range(60):
+        ctl._add(kind="notice", level="info", text="줄 %d" % i)
+    view = gui.window.findChild(QObject, "chatView")
+    lst = _find_item(view, "chatList")
+    btn = _find_item(view, "newContent")
+
+    def scroll_up(px):
+        QMetaObject.invokeMethod(lst, "positionViewAtEnd")
+        for _ in range(20):
+            QCoreApplication.processEvents(); time.sleep(0.01)
+        lst.setProperty("contentY", lst.property("contentY") - px)
+        QMetaObject.invokeMethod(lst, "movementEnded")
+        for _ in range(10):
+            QCoreApplication.processEvents()
+
+    scroll_up(100)
+    assert not btn.isVisible(), view.property("fromBottom")
+    scroll_up(600)
+    assert btn.isVisible() and view.property("stick") is False, view.property("fromBottom")
+    ctl.shutdown()
+
+
 def s_attach(tmp):
     from openpyxl import Workbook
 
@@ -352,6 +458,20 @@ def s_attach(tmp):
     ctl.addFiles([str(x), str(png), str(bad)])
     assert ctl.attach.rowCount() == 2 and any("지원하지 않는" in t for t in toasts)
     pump(lambda: all(a["state"] == "준비됨" for a in ctl.attach.items), what="첨부 읽기")
+    # 첨부 목록이 화면에 보이고, ×로 지울 수 있다
+    root = gui.window.contentItem()
+    pump(lambda: _find_item(root, "attachList").isVisible(), 3, "첨부 목록 표시")
+    ctl.addFiles([str(x)])
+    pump(lambda: ctl.attach.rowCount() == 3 and all(a["state"] == "준비됨" for a in ctl.attach.items), what="셋째 첨부")
+    _click_item(gui, _find_item(root, "attachRemove"))  # 첫 첨부의 ×
+    pump(lambda: ctl.attach.rowCount() == 2, 3, "첨부 빼기")
+    assert [a["name"] for a in ctl.attach.items] == ["화면.png", "접수.xlsx"]
+    ctl.removeAttachment(1)
+    ctl.removeAttachment(0)
+    pump(lambda: not _find_item(root, "attachList").isVisible(), 3, "비면 목록 숨김")
+    ctl.addFiles([str(x), str(png)])
+    pump(lambda: all(a["state"] == "준비됨" for a in ctl.attach.items), what="첨부 다시 읽기")
+    pump(lambda: _find_item(root, "attachList").isVisible(), 3, "첨부 목록 다시 표시")
     ctl.previewAttachment(0)
     ctl.send("첨부 보고 접수해줘")
     pump(lambda: not ctl.busy, what="요청 끝")
@@ -624,6 +744,112 @@ def s_focus(tmp):
     ctl.shutdown()
 
 
+def s_window_mode(tmp):
+    """사용 중인 창 칩: 브라우저는 '웹 모드/일반 모드' 표시가 붙고, '사용 중인 창' 글자가 창이 생기면 보인다."""
+    from easywinwork.agent.toolexec import Target
+
+    gui, ctl = make_gui(tmp)
+    root = gui.window.contentItem()
+    client = FakeClient()
+    ctl.session.targets.extend([
+        Target("문서 — Chrome", client, "d", generic=True, browser="chrome", title="문서", hwnd=1),
+        Target("웹 브라우저", client, "d", generic=True, web=True, title="웹"),
+        Target("계산기", client, "d", generic=True, title="계산기"),
+    ])
+    ctl._refresh_use()
+    assert [r["mode"] for r in ctl.use.items] == ["screen", "web", ""]
+
+    def shown():
+        found = []
+
+        def walk(i):
+            if i.objectName() == "chipMode" and i.isVisible():
+                found.append(next(c.property("text") for c in i.childItems() if c.property("text")))
+            for c in i.childItems():
+                walk(c)
+
+        walk(root)
+        return found
+
+    pump(lambda: shown() == ["일반 모드", "웹 모드"], 3, "모드 표시")
+    if os.environ.get("EWW_SHOT"):
+        for _ in range(30):
+            QCoreApplication.processEvents(); time.sleep(0.01)
+        gui.window.grabWindow().save(os.environ["EWW_SHOT"])
+    asked, kept = [], []
+    ctl._my_browser_flow = lambda win, force=False, access="write": asked.append(win.hwnd) or kept.append((force, access)) or True
+    ctl.connectWeb("계산기")
+    ctl.connectWeb("문서 — Chrome")
+    assert asked == [1] and kept == [(True, "write")]  # 지금 권한 그대로, '나중에'를 골랐어도 다시 안내
+    # 읽기만인 일반 모드 브라우저에서 '조작'을 고르면 권한을 바로 바꾸지 않고 웹 모드 연결로 보낸다
+    ctl.session.set_access("문서 — Chrome", "read")
+    ctl.setAccess("문서 — Chrome", "write")
+    assert asked == [1, 1] and ctl.session.find_target("문서 — Chrome").access == "read"
+    asked.pop()
+    # '@'로 고른 창(useWindow)도 조작이면 '창 추가'와 같은 브라우저 연결 절차를 거친다
+    ctl.openwins.append({"hwnd": 9, "title": "Jira - Chrome", "exe": "chrome.exe", "cls": "Chrome_WidgetWin_1",
+                         "elevated": False, "label": "Jira"})
+    attached = []
+    ctl.attachWindow = lambda *a: attached.append(a)
+    ctl.useWindow(9, "write")
+    assert asked == [1, 9] and not attached
+    ctl.useWindow(9, "read")  # 읽기는 연결 절차 없이 바로 붙인다
+    assert asked == [1, 9] and len(attached) == 1
+    check_qml(gui)
+    ctl.session.targets.clear()
+    ctl.shutdown()
+
+
+def s_input_warning(tmp):
+    """실제 창 플랫폼: 워커가 실제 입력 중이라고 하면 '건드리지 마세요' 띠가 뜨고, 띠는 클릭·포커스를 가로채지 않는다."""
+    import ctypes
+    import ctypes.wintypes as wt
+
+    from easywinwork.automation import win32 as w
+
+    if not ctypes.windll.user32.GetSystemMetrics(80):
+        print("모니터 없음: 건너뜀")
+        return
+
+    class Worker:
+        state = {"active": False, "seq": 0}
+
+        def control(self, method, **p):
+            assert method == "real_input_state"
+            return dict(self.state)
+
+        def close(self):
+            pass
+
+    gui, ctl = make_gui(tmp)
+    worker = Worker()
+    ctl.session.clients.append(worker)
+    ctl._busy = True
+    ctl.WARNING_LINGER = 0.4
+    for _ in range(20):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    assert ctl._warning is None
+    fg = w.fg()
+    worker.state = {"active": True, "seq": 1}
+    pump(lambda: ctl._warning is not None and ctl._warning.isVisible(), 3, "띠 표시")
+    for _ in range(30):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    assert w.fg() == fg, "띠가 포커스를 가져갔다"
+    bar = ctl._warning.bars[0]
+    r = wt.RECT()
+    ctypes.windll.user32.GetWindowRect(int(bar.winId()), ctypes.byref(r))
+    under = w.WindowFromPoint(w.POINT((r.left + r.right) // 2, (r.top + r.bottom) // 2))
+    assert w.root_of(under) != int(bar.winId()), "띠가 클릭을 가로챈다"
+    if os.environ.get("EWW_SHOT"):
+        bar.grab().save(os.environ["EWW_SHOT"])
+    worker.state = {"active": False, "seq": 1}
+    pump(lambda: ctl._warning is None, 3, "띠 사라짐")
+    # 확인 사이에 짧게 끝난 입력(seq만 바뀜)도 알린다
+    worker.state = {"active": False, "seq": 2}
+    pump(lambda: ctl._warning is not None, 3, "짧은 입력도 표시")
+    ctl.shutdown()
+
+
 def s_focus_real(tmp):
     """실제 창 플랫폼: MockApp의 칸 위치를 받아 상자를 띄우고, 그 위에서도 대상 창이 가려지지 않은 것으로 보이며, 클릭이 통과한다."""
     import ctypes
@@ -788,6 +1014,57 @@ def s_web_open(tmp):
     ctl.shutdown()
 
 
+def s_esc_stop(tmp):
+    """Esc 비상정지: 작업 중에만 지켜보고, 한 번이면 확인 창(포커스를 가져가지 않음), 5번이면 바로 중지. Esc 상태는 가짜로 넣는다."""
+    from easywinwork.app.panic import StopPrompt
+
+    gui, ctl = make_gui(tmp)
+    stops = []
+    ctl.io.stop = lambda: stops.append(1) or 0
+    key = [False]
+
+    def tap():
+        for v in (True, False):
+            key[0] = v
+            pump_for(0.08)
+
+    def pump_for(sec):
+        end = time.time() + sec
+        pump(lambda: time.time() >= end, sec + 2, "잠시")
+
+    assert ctl._esc is None
+    ctl._set("_busy", True, ctl.busyChanged)
+    assert ctl._esc is not None and ctl._esc.timer.isActive()
+    ctl._esc.down_fn = lambda: key[0]
+    ctl._esc.taps.reset(False)
+
+    tap()
+    prompt = ctl._esc.prompt
+    assert isinstance(prompt, StopPrompt) and prompt.isVisible() and not stops
+    assert prompt.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
+    prompt.grab().save(str(tmp / "stop_prompt.png"))
+    prompt.keep_button.click()
+    assert not prompt.isVisible() and not stops
+
+    pump_for(2.2)  # 앞서 누른 것은 잊는다
+    tap()
+    prompt.stop_button.click()
+    assert stops == [1] and not prompt.isVisible() and not ctl._esc.timer.isActive()
+
+    ctl._set("_busy", False, ctl.busyChanged)
+    ctl._set("_busy", True, ctl.busyChanged)
+    ctl._esc.down_fn = lambda: key[0]
+    ctl._esc.taps.reset(False)
+    for _ in range(5):
+        tap()
+    assert stops == [1, 1] and not prompt.isVisible()
+
+    ctl._set("_busy", False, ctl.busyChanged)
+    assert not ctl._esc.timer.isActive()
+    tap()  # 작업 중이 아니면 아무 일도 없다
+    assert stops == [1, 1] and not prompt.isVisible()
+
+
 def s_browser_guide(tmp):
     """내 브라우저 연결 안내(N1): Chrome 창을 조작으로 고르면 설정 필요 → 안내 → 스위치 감지 → 허용 대기 → 연결, 정책 차단, 나중에, 설정 목록.
     브라우저·워커는 가짜로 대체한다(사용자의 실제 브라우저 설정은 읽지도 않는다)."""
@@ -812,7 +1089,7 @@ def s_browser_guide(tmp):
     TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win, "write"))
     connected = []
 
-    def fake_connect(hwnd, title_hint="", wait=90.0, status_fn=None):
+    def fake_connect(hwnd, title_hint="", wait=90.0, status_fn=None, access="write"):
         connected.append((hwnd, title_hint))
         t = ctl.session._register(Target("업무 포털 — Chrome", FakeClient(), "내 브라우저 창", generic=True, web=True, hwnd=hwnd, title=title_hint,
                                          program="Chrome"))
@@ -943,11 +1220,13 @@ def s_wizard(tmp):
     nxt = dlg.findChild(QObject, "wizNext")
     assert nxt.property("enabled") is False  # 로그인 전에는 '다음'이 막혀 있다(나중에는 가능)
     check_qml(gui)
-    # 로그인이 되면 저절로 다음 단계로
+    # 로그인이 되면 '다음'이 켜진다(저절로 넘어가지 않는다: AI를 고르는 자리)
     auth["logged_in"] = True
     ctl.refreshAuth()
-    pump(lambda: cur(ctl) == "privacy", 5, "로그인 후 자동 이동")
-    assert ctl.settings.wizard_steps == {"ai": "done"}
+    pump(lambda: nxt.property("enabled") is True, 5, "로그인 후 다음 켜짐")
+    assert cur(ctl) == "ai"
+    click(gui, "wizNext")
+    assert cur(ctl) == "privacy" and ctl.settings.wizard_steps == {"ai": "done"}
     # 2) 학습 끄기: 안내 문구·링크, '확인했습니다'를 눌러야 완료
     assert dlg.findChild(QObject, "wizPrivacyName").property("text").startswith("Claude")
     assert nxt.property("enabled") is False
@@ -997,6 +1276,26 @@ def s_wizard(tmp):
     finally:
         W.STEPS.pop(3)
         W.STEP_BY_ID.pop("extra")
+
+    # 5-2) 로그인돼 있는 첫 실행(회사 요금제): AI 선택이 먼저 보이고, 학습 끄기 대신 회사 정책 안내 → '다음'
+    path.unlink()
+    auth.update(logged_in=True, plan="enterprise")
+    gui, ctl, opened = build()
+    dlg = gui.window.findChild(QObject, "wizardDlg")
+    ctl.wizard.startupCheck()
+    pump(lambda: ctl.wizard.isOpen, 5, "로그인된 첫 실행")
+    assert cur(ctl) == "ai" and "이미 로그인" in ctl.wizard.steps[0]["why"]
+    click(gui, "wizNext")
+    assert cur(ctl) == "privacy" and ctl.wizard.steps[1]["title"] == "데이터 보안" and ctl.wizard.privacy["corporate"]
+    assert dlg.findChild(QObject, "wizNext").property("enabled") is True
+    check_qml(gui)
+    click(gui, "wizNext")
+    assert ctl.settings.corp_notice == ["claude_cli"] and ctl.settings.training_ack == []
+    assert ctl.settings.wizard_steps["privacy"] == "done"
+    click(gui, "wizSkip")
+    click(gui, "wizNext")
+    ctl.shutdown()
+    auth.pop("plan")
 
     # 6) 처음부터 전부 '나중에': 모두 건너뜀으로 남고, 설정 '처음 설정'에 보이며, 다시 열 수 있다
     path.unlink()

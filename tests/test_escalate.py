@@ -79,6 +79,16 @@ def test_many_calls_without_plan():
         assert m3.observe("ask_user", {"ok": True}) is None  # 사용자와의 대화는 세지 않는다
 
 
+def test_waiting_for_the_user_is_not_difficulty_and_no_plan_signal_without_mapped_window():
+    m = EscalationMonitor(Thresholds(2, 3, 5))
+    for code in ("user_busy", "user_interrupted", "needs_foreground", "covered", "window_moved"):
+        for _ in range(4):
+            assert m.observe("win_type", err(code)) is None
+    for _ in range(20):  # 계획 도구를 쓸 수 없는 창(일반·웹·엑셀)만 있으면 호출이 많아도 신호가 아니다
+        assert m.observe("win_click", {"ok": True}, plan_available=False) is None
+    assert m.observe("win_click", {"ok": True}) is not None
+
+
 def test_precise_request_has_no_signals_and_begin_resets():
     m = EscalationMonitor()
     m.begin(True)
@@ -111,7 +121,7 @@ class IO:
         self.asked.append((q, options))
         return options[self.idx]
 
-    def approve(self, title, lines):
+    def approve(self, title, lines, reject="action"):
         return True, ""
 
 

@@ -29,6 +29,7 @@ BATCH_MAX_ROWS = 500
 # 화면 데이터를 바꾸지 않는 도구. 이 밖의 도구가 불리면 계획 승인(final_action)은 무효가 된다.
 READ_ONLY = {"get_state", "read_field", "list_options", "read_grid", "read_dialog", "wait_for", "screenshot",
              "switch_tab", "win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window",
+             "win_uia_tree", "win_uia_read", "win_uia_text", "win_scroll",
              "web_state", "web_use_tab", "web_snapshot", "web_text", "web_screenshot", "web_wait", "xl_state", "xl_read"}
 SCREENSHOT_TOOLS = {"screenshot", "win_screenshot", "web_screenshot"}
 INTERACTIVE = {"ask_user", "propose_plan", "propose_batch", "pick_target", "save_rule", "find_rules"}
@@ -44,7 +45,10 @@ class WorkerLike(Protocol):
 
 # 결과 상한이 있을 때의 기본 인자(한글 1자 3바이트). 넘치면 방식이 쪽을 나누고, 쪽을 더 읽는 호출은 대화 전체를 다시 읽혀 비싸다
 RESULT_DEFAULTS = {"web_text": {"max": lambda b: max(1500, b // 3 - 200)}, "web_snapshot": {"limit": lambda b: 60},
-                   "win_uia_tree": {"limit": lambda b: 80}}
+                   "win_uia_tree": {"limit": lambda b: 80}, "win_uia_text": {"max": lambda b: max(1000, b // 3 - 200)}}
+# 브라우저 창을 화면 클릭·키 입력으로 다루려 할 때 한 번 붙이는 안내(웹 모드가 더 정확하고 마우스·키보드를 쓰지 않는다)
+WEB_MODE_HINT = ("이 창은 Chrome·Edge입니다. '내 브라우저 연결'(웹 모드)을 쓰면 사용자의 마우스·키보드를 쓰지 않고 긴 글도 정확히 "
+                 "입력·확인할 수 있습니다. 설정 → 브라우저 연결을 켜고 창을 다시 추가하면 된다고 사용자에게 한 번 안내하세요.")
 
 
 @dataclass
@@ -59,6 +63,7 @@ class Target:
     title: str = ""  # 화면에 보일 창 제목(칩 표시용)
     hwnd: int = 0  # 창 번호(여러 창 사용 시 같은 창을 두 번 추가하지 않으려고 기억)
     program: str = ""  # 프로그램 이름(화면 지도 앱 id 또는 exe 이름). 규칙 사전이 '이 프로그램 규칙'을 고르는 열쇠라 이름이 바뀌어도 그대로
+    browser: str = ""  # 일반 모드로 붙은 Chrome·Edge 창이면 "chrome"/"edge"(웹 모드 안내에 쓴다)
 
 
 def _strip_approval(schema: dict) -> dict:
@@ -121,9 +126,10 @@ WINDOW_SPEC = ToolSpec(
     "지금 [사용 중인 창]에 없는 창이 필요할 때 사용자에게 어느 창인지 고르게 한다(열린 창 목록은 AI에게 보이지 않고 사용자만 본다). "
     "hint에 찾는 프로그램·창 이름 일부, reason에 왜 필요한지, mode는 읽기만 필요하면 read(기본), 입력·클릭이 필요하면 write. "
     "사용자가 고르면 그 창이 사용 중 목록에 들어가고 돌려준 name을 이후 도구의 program에 쓴다. 사용자가 거절하거나 "
-    "찾는 창이 없다고 하면 추측하지 말고 안내한다.",
+    "찾는 창이 없다고 하면 추측하지 말고 안내한다. **이미 사용 중인 참조 전용 창을 조작해야 할 때**도 이 도구를 쓴다"
+    "(program에 그 창 이름, mode=write). 앱이 사용자에게 확인하고 권한을 바꾼다.",
     {"type": "object", "properties": {
-        "hint": {"type": "string"}, "reason": {"type": "string"},
+        "hint": {"type": "string"}, "reason": {"type": "string"}, "program": {"type": "string"},
         "mode": {"type": "string", "enum": ["read", "write"]}},
      "required": ["reason"]})
 
@@ -190,15 +196,18 @@ class ToolExecutor:
             raise ValueError("대상이 하나 이상 있어야 합니다.")
         self.targets = {t.name: t for t in targets}
         self.default = targets[0].name if targets else ""
+        self.halted = False  # 사용자가 승인 카드에서 '작업 중단'을 골랐다: 이번 요청의 도구는 더 실행하지 않는다
         self.windows = None  # 창 서비스(candidates(hint), attach(id, access)). 있으면 request_window 도구를 쓴다
         self._brief_sig = None
         self.io = io
         self._lock = threading.Lock()  # 워커 연결은 한 번에 하나씩(병렬 도구 호출 대비)
         self._pre: dict | None = None  # 계획 승인으로 미리 허락된 위험 동작
         self._confirmed: set[str] = set()  # 이번 요청에서 입력해도 된다고 확인한 창(조작 창이 여럿일 때)
+        self._web_hinted: set[str] = set()
         self._batch: dict | None = None  # 일괄 승인: {target, action, file, rows(승인 당시 사본), fields, consumed, until}
         self.result_budget = 0  # 도구 결과를 한 번에 받을 수 있는 바이트 수(0이면 제한 없음). AI 방식이 정한다
         self.allow_screenshots = True  # 설정: 화면 캡처를 AI에게 보내도 되는가
+        self.allow_general_browser = False  # 웹 모드가 아닌 브라우저 조작(설정)
         self.preapprove_plan = True  # 설정: 계획 승인 후 그 버튼은 다시 묻지 않는가
         self.rules = None  # RuleStore(규칙 사전). 있으면 find_rules·save_rule 도구와 요청 앞 주입을 쓴다
         self.store = None  # AttachmentStore(대화 단위 첨부 작업 폴더). run_python·view_attachment가 쓴다
@@ -357,6 +366,8 @@ class ToolExecutor:
         """사용자 요청 하나가 시작될 때 Runner가 부른다. 어려움 신호 세기를 0으로 되돌린다(정밀 모델로 시작했으면 신호를 세지 않는다)."""
         self.escalation.begin(precise)
         self._confirmed.clear()
+        self._web_hinted.clear()
+        self.halted = False
 
     def _maybe_escalate(self, name: str, out: ToolOutput) -> None:
         if self.escalate_cb is None:
@@ -365,7 +376,7 @@ class ToolExecutor:
             res = json.loads(out.text) if out.text.startswith("{") else {}
         except ValueError:
             res = {}
-        reason = self.escalation.observe(name, res if isinstance(res, dict) else {})
+        reason = self.escalation.observe(name, res if isinstance(res, dict) else {}, "mapped" in self.families())
         if reason is None:
             return
         self.escalation.decided()  # 이번 요청에서는 한 번만 묻는다
@@ -386,7 +397,24 @@ class ToolExecutor:
             return
         self.io.event(Event("notice", {"level": "info", "text": "%s이(가) 어려워 보여 더 똑똑한 모델(%s)로 이어갑니다. 이번 요청이 끝나면 기본 모델로 돌아갑니다." % (reason, label)}))
 
+    def _declined(self, what: str, feedback: str) -> dict:
+        """거절 결과. 다음에 무엇을 할지는 사용자가 고른 선택지(feedback.kind)로 코드가 정해 알려 준다."""
+        kind = getattr(feedback, "kind", "")
+        if kind == "stop":
+            self.halted = True
+            msg = "사용자가 작업 중단을 선택했습니다. 도구를 더 부르지 말고 끝내세요."
+        elif kind == "skip":
+            msg = "사용자가 '%s'만 건너뛰라고 했습니다. 이 동작은 다시 시도하지 말고 나머지 작업은 계속하세요." % what
+        elif kind == "fix":
+            msg = ("사용자가 '%s'을(를) 고쳐서 다시 해 달라고 했습니다. feedback대로 고친 뒤 다시 실행해 승인받으세요. "
+                   "feedback이 비어 있으면 ask_user로 무엇을 고칠지 먼저 물으세요." % what)
+        else:
+            msg = "사용자가 '%s' 실행을 거절했습니다. 다시 시도하지 마세요." % what
+        return {"ok": False, "error": {"code": "user_declined", "message": msg, "choice": kind, "feedback": str(feedback)}}
+
     def _run(self, name: str, args: dict) -> ToolOutput:
+        if self.halted:
+            return _err_out("stopped", "사용자가 작업을 중단했습니다. 도구를 더 부르지 말고 끝내세요.")
         if name == "ask_user":
             ans = self.io.ask(str(args.get("question", "")), [str(o) for o in args.get("options") or []])
             return _ok_out({"answer": ans})
@@ -397,9 +425,15 @@ class ToolExecutor:
         if name in ATTACH_TOOLS:
             return self._attach_tool(name, args)
         target = self._target(args.pop(PROGRAM, None))
+        if target.browser and not target.web and not self.allow_general_browser and target.access != "read" and name not in READ_ONLY:
+            return _err_out("read_only_window", "'%s'은(는) 웹 모드가 아닌 브라우저라 읽기만 합니다. 조작하려면 사용자에게 설정 → 브라우저 "
+                            "연결을 켠 뒤 창 메뉴의 '웹 모드로 연결하기'를 눌러 달라고 안내하세요." % target.name)
         if target.access == "read" and (name not in READ_ONLY and name != "pick_target"):
+            how = ("request_window(program='%s', mode='write')를 부르세요. 앱이 사용자에게 확인하고 바꿉니다. "
+                   "ask_user로 물으면 답을 받아도 권한이 바뀌지 않습니다." % target.name) if self.windows is not None \
+                else "사용자에게 그 창을 '조작'으로 바꿔 달라고 안내하세요."
             return _err_out("read_only_window", "'%s'은(는) 사용자가 참조 전용으로 열었습니다. 읽기만 할 수 있고 입력·클릭은 못 합니다. "
-                            "조작이 필요하면 사용자에게 그 창을 '조작'으로 바꿔 달라고 안내하세요." % target.name)
+                            "조작이 필요하면 %s" % (target.name, how))
         if name in ("propose_plan", "propose_batch", "pick_target") and target.generic:
             return _err_out("wrong_program", "'%s'은(는) 화면 지도가 없는 창이라 %s를 쓸 수 없습니다. 이 창의 도구(win_*/web_*)를 쓰세요."
                             % (target.name, name))
@@ -448,6 +482,11 @@ class ToolExecutor:
                 break
         if name in ("set_field", "set_fields"):
             self._record_sources(target, name, args, res, labels, keys)
+        if not self.allow_screenshots and res.pop("png_base64", None) and res.get("verified") is None:
+            res["hint"] = "입력칸을 읽을 수 없는 대상이라 확인하지 못했습니다. win_uia_text로 확인하거나 사용자에게 확인을 부탁하세요."
+        if target.browser and name in ("win_click", "win_type", "win_key") and target.name not in self._web_hinted:
+            self._web_hinted.add(target.name)
+            res["use_web_mode"] = WEB_MODE_HINT
         return _to_output(res)
 
     # ------------------------------------------------------------ ref(첨부 결과 파일에서 값 가져오기)
@@ -605,17 +644,45 @@ class ToolExecutor:
             return _err_out("unavailable", "창을 고르게 할 수 없는 환경입니다. 사용자에게 창을 직접 추가해 달라고 안내하세요.")
         mode = "write" if args.get("mode") == "write" else "read"
         hint = str(args.get("hint") or "")
+        reason = str(args.get("reason") or hint or "")
+        # 조작이 필요한데 그 창이 이미 참조 전용으로 쓰는 중이면 새로 고를 것이 아니라 권한을 바꾼다
+        readers = [t for t in self.targets.values() if t.access == "read"] if mode == "write" else []
+        prog = str(args.get(PROGRAM) or "")
+        match = [t for t in readers if t.name == prog] or [t for t in readers if hint and hint.casefold() in t.name.casefold()]
+        if len(match) == 1:
+            return self._upgrade_window(match[0], reason)
         cands = svc.candidates(hint)  # 사용 중이 아닌 열린 창(이름 일치가 먼저). 목록은 사용자에게만 보인다
-        if not cands:
+        ups = {"%s (지금 읽기만 → 조작으로 바꿈)" % self.label_of(t): t for t in readers}
+        if not cands and not ups:
             return _err_out("no_window", "열려 있는 창 중에 맞는 것이 없습니다. 사용자에게 그 프로그램을 열어 달라고 안내하세요.")
         none_label = "찾는 창이 없음"
-        q = "AI가 창이 더 필요합니다 (%s): %s\n어느 창인가요?" % ("읽기만" if mode == "read" else "입력·클릭 포함", args.get("reason") or hint or "")
-        ans = self.io.ask(q, [c["label"] for c in cands[:8]] + [none_label])
+        q = "AI가 창이 더 필요합니다 (%s): %s\n어느 창인가요?" % ("읽기만" if mode == "read" else "입력·클릭 포함", reason)
+        ans = self.io.ask(q, list(ups) + [c["label"] for c in cands[:8]] + [none_label])
+        if ans in ups:  # 보기에서 그 창을 직접 골랐으므로 다시 묻지 않는다
+            return self._upgrade_window(ups[ans], reason, confirmed=True)
         picked = next((c for c in cands if c["label"] == ans), None)
         if picked is None:
             return _ok_out({"attached": False, "message": "사용자가 창을 고르지 않았습니다. 추측하지 말고 다시 안내하세요."})
         res = svc.attach(picked["id"], mode)
-        return _ok_out({"attached": True, "name": res["name"], "mode": mode, "description": res.get("description", "")})
+        mode = res.get("access", mode)  # 웹 모드로 연결하지 못한 브라우저는 읽기만
+        note = {"note": res["note"]} if res.get("note") else {}  # 브라우저를 웹 모드로 연결하지 못한 이유
+        return _ok_out({"attached": True, "name": res["name"], "mode": mode, "description": res.get("description", ""), **note})
+
+    def _upgrade_window(self, t: Target, reason: str, confirmed: bool = False) -> ToolOutput:
+        """참조 전용 창을 조작으로 바꾼다. 사용자가 승인 카드에서 확인해야만 바뀐다(AI의 말만으로는 바뀌지 않는다)."""
+        if not confirmed:
+            ok, feedback = self.io.approve("이 창을 '조작'으로 바꿀까요?",
+                                           ["대상: %s" % self.label_of(t),
+                                            "지금은 읽기만 합니다. 바꾸면 AI가 클릭·입력할 수 있습니다(저장·전송·삭제는 그때마다 확인).",
+                                            "이유: %s" % (reason or "(없음)")])
+            if not ok:
+                res = self._declined("조작으로 바꾸기", feedback)
+                if res["error"]["choice"] in ("", "skip"):
+                    res["error"]["message"] = "사용자가 조작으로 바꾸지 않았습니다. 읽기로 할 수 있는 만큼만 하세요."
+                return _to_output(res)
+        res = self.windows.upgrade(t.name)
+        mode = res.pop("access", "write")
+        return _ok_out({"attached": True, "upgraded": mode == "write", "mode": mode, **res})
 
     def _target(self, name: str | None) -> Target:
         if not self.targets:
@@ -655,9 +722,7 @@ class ToolExecutor:
                 title = "'%s' — 지금 진행할까요?" % label
             ok, feedback = self.io.approve(title, lines)
         if not ok:
-            return {"ok": False, "error": {"code": "user_declined",
-                                           "message": "사용자가 '%s' 실행을 거절했습니다. 다시 시도하지 마세요." % label,
-                                           "feedback": feedback}}
+            return self._declined(label, feedback)
         tok = target.client.request("issue_approval", action=action)["token"]
         res = target.client.call_tool(name, **args, approval=tok)
         res["user_approved"] = True
@@ -689,8 +754,10 @@ class ToolExecutor:
         if ok:
             self._confirmed.add(target.name)
             return None
-        return {"ok": False, "error": {"code": "user_declined", "message": "사용자가 '%s' 창에 입력하는 것을 거절했습니다. 어느 창인지 다시 확인하세요." % target.name,
-                                       "feedback": feedback}}
+        res = self._declined("'%s' 창에 입력" % target.name, feedback)
+        if not res["error"]["choice"]:
+            res["error"]["message"] = "사용자가 '%s' 창에 입력하는 것을 거절했습니다. 어느 창인지 다시 확인하세요." % target.name
+        return res
 
     def _rules_tool(self, name: str, args: dict) -> ToolOutput:
         from ..knowledge.rules import KIND_LABEL, RuleError
@@ -712,7 +779,7 @@ class ToolExecutor:
         preview = Rule(id="-", **d)
         lines = ["종류: %s" % KIND_LABEL[kind], "내용: %s" % preview.summary(),
                  "저장하면 비슷한 요청을 할 때 AI가 이 규칙을 먼저 참고합니다. [설정 > 규칙 사전]에서 고치거나 지울 수 있습니다."]
-        ok, feedback = self.io.approve("이 규칙을 규칙 사전에 저장할까요?", lines)
+        ok, feedback = self.io.approve("이 규칙을 규칙 사전에 저장할까요?", lines, reject="rule")
         if not ok:
             return _ok_out({"saved": False, "feedback": feedback, "message": "사용자가 저장하지 않기로 했습니다. 다시 제안하지 마세요."})
         try:
@@ -822,14 +889,14 @@ class ToolExecutor:
             lines.append("#%d  %s" % (i + 1, " | ".join("%s=%s" % (k, show(snap[i][k])) for k in fields)))
         lines.append("승인하면 위 %d건만 한 번에 승인한 것으로 처리합니다. 입력값이 이 행과 정확히 같은 건만 묻지 않고 등록하고, 다르거나 이미 등록한 행이면 "
                      "그 건은 다시 묻습니다. 중지하거나 %d분 동안 쓰지 않으면 승인이 취소됩니다." % (len(rows), int(BATCH_IDLE_TTL // 60)))
-        ok, feedback = self.io.approve(str(args.get("summary", "이 건들을 한 번에 승인할까요?")), lines)
+        ok, feedback = self.io.approve(str(args.get("summary", "이 건들을 한 번에 승인할까요?")), lines, reject="plan")
         self._batch = ({"target": target.name, "action": fa, "file": file, "rows": snap, "fields": fields,
                         "consumed": set(), "until": time.time() + BATCH_IDLE_TTL} if ok else None)
         if ok:
             self.io.event(Event("progress", {"done": 0, "total": len(snap), "label": fa}))
         return _ok_out({"approved": ok, "feedback": feedback, "count": len(rows), "fields": fields,
                         "how": "한 건씩 set_fields로 ref {file, path:[행 순번(0부터), 칸 이름]}를 써서 입력하고 '%s'을(를) 누르세요." % fa} if ok
-                       else {"approved": False, "feedback": feedback})
+                       else self._plan_declined(feedback))
 
     def _propose_plan(self, target: Target, args: dict, labels: dict[str, str] | None = None) -> ToolOutput:
         items = args.get("items") or []
@@ -847,10 +914,14 @@ class ToolExecutor:
         fa = (args.get("final_action") or "").strip()
         if fa:
             lines.append("승인하면 이어서 누를 버튼: %s" % fa)
-        ok, feedback = self.io.approve(str(args.get("summary", "이렇게 진행할까요?")), lines)
+        ok, feedback = self.io.approve(str(args.get("summary", "이렇게 진행할까요?")), lines, reject="plan")
         self._pre = ({"target": target.name, "action": fa, "until": time.time() + PREAPPROVAL_TTL}
                      if ok and fa and self.preapprove_plan else None)
-        return _ok_out({"approved": ok, "feedback": feedback})
+        return _ok_out({"approved": True, "feedback": ""} if ok else self._plan_declined(feedback))
+
+    def _plan_declined(self, feedback: str) -> dict:
+        d = self._declined("이 계획", feedback)["error"]
+        return {"approved": False, "choice": d["choice"], "feedback": d["feedback"], "message": d["message"]}
 
 
     def _pick_target(self, target: Target, args: dict) -> ToolOutput:

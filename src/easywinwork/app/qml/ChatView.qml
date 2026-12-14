@@ -5,6 +5,10 @@ import QtQuick.Window
 Item {
     id: root
     property bool stick: true
+    // 맨 끝에서 떨어진 거리(px). 조금 올린 정도로는 단추를 띄우지 않는다
+    readonly property real fromBottom: Math.max(0, list.originY + list.contentHeight + list.bottomMargin - list.contentY - list.height)
+    readonly property int followWithin: 40    // 이 안에서 멈추면 계속 새 내용을 따라간다
+    readonly property int buttonBeyond: 200   // 이보다 멀어졌을 때만 '새 내용' 단추
 
     objectName: "chatView"
     function follow() { if (root.stick) list.positionViewAtEnd() }
@@ -12,6 +16,7 @@ Item {
 
     ListView {
         id: list
+        objectName: "chatList"
         anchors.top: parent.top; anchors.bottom: parent.bottom
         width: Math.round(Math.min(root.width - 24, 934))
         x: Math.round((root.width - width) / 2)
@@ -22,7 +27,7 @@ Item {
         model: chatModel
         boundsBehavior: Flickable.StopAtBounds
         cacheBuffer: 2000
-        onMovementEnded: root.stick = list.atYEnd
+        onMovementEnded: root.stick = root.fromBottom <= root.followWithin
         onContentHeightChanged: if (root.stick) Qt.callLater(list.positionViewAtEnd)
         ScrollBar.vertical: ScrollBar { }
         WheelHandler {   // Ctrl+휠: 글자 크기
@@ -122,7 +127,8 @@ Item {
     }
 
     AppButton {
-        visible: !root.stick
+        objectName: "newContent"
+        visible: !root.stick && root.fromBottom > root.buttonBeyond
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 10 }
         text: "새 내용"; iconName: "arrowdown"; primary: true
         onClicked: { root.stick = true; list.positionViewAtEnd() }

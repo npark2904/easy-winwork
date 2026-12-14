@@ -99,8 +99,8 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 - **실패 신호 승격**: 요청 하나 동안 도구 결과를 세어 아래를 넘으면 카드("이 작업이 어려워 보입니다: 이유. 더 똑똑한 모델(Sonnet 5.5)로 이어갈까요? 단가 약 20배…")로 묻는다. 한 요청에서 한 번만 묻고, 이미 정밀로 시작한 요청은 세지 않는다. 설정 `auto_escalate`를 켜면 묻지 않고 전환하며 안내만 띄운다(기본은 묻기).
   - 입력 뒤 재검증 불일치(`verify_failed`·`verified:false`) `escalate_verify_fail`회(2)
   - 같은 도구가 같은 오류 코드로 `escalate_same_error`회(3) 실패
-  - 계획 제안(`propose_plan`·`propose_batch`) 없이 도구 호출 `escalate_tool_calls`회(40) 초과
-  - 승인 절차(`needs_approval`·`user_declined`)·중지·참조 전용 거절·**검색 결과 없음(`no_result`)**, 사용자와의 대화 도구(`ask_user` 등)는 세지 않는다. 임계값은 설정 파일에서 바꾸며 평가 묶음(N5)으로 다듬는다.
+  - 계획 제안(`propose_plan`·`propose_batch`) 없이 도구 호출 `escalate_tool_calls`회(40) 초과 — 계획 도구를 쓸 수 있는 화면 지도 창이 있을 때만(일반·웹·엑셀 창만 있으면 세지 않음)
+  - 승인 절차(`needs_approval`·`user_declined`)·중지·참조 전용 거절·**검색 결과 없음(`no_result`)**, 사용자가 PC를 써서 미뤄진 것(`user_busy`·`user_interrupted`·`needs_foreground`·`covered`·`window_moved`), 사용자와의 대화 도구(`ask_user` 등)는 세지 않는다. 임계값은 설정 파일에서 바꾸며 평가 묶음(N5)으로 다듬는다.
 - **전환 방법**: SDK `ClaudeSDKClient.set_model`로 **대화 기억을 그대로 둔 채** 모델만 바꾼다. 요청 도중 호출해도 다음 API 호출부터 바뀐다(실측, WORKLOG). 승격은 **그 요청이 끝날 때까지만**이고 요청이 끝나면(중지·오류 포함) 기본 모델로 돌아온다. 모델이 바뀌면 캐시가 모델별로 새로 쌓인다(첫 호출 약 1천 토큰대는 새로 입력).
 - **effort는 요청 도중·요청 사이에 바꿀 수 없다**(`set_model`만 있고 `set_effort`가 없음, 연결할 때 정해짐). 그래서 정밀 모델용 effort 설정은 없다.
 - **표시·통계**: 답변 끝 줄에 처리한 모델을 작게 보인다("모델 Haiku 5.5 → Sonnet 5.5"). 사용 통계는 요청마다 `modelUsage`의 **직전 값과의 차이**로 모델별 사용량·비용을 기록하고(CLI가 주는 값은 연결 전체의 누적), 요청 수는 모델이 둘이어도 1로 센다. 설정 창에 "모델별(이번 달)" 줄이 뜬다.

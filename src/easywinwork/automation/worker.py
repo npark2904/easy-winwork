@@ -38,6 +38,9 @@ class Worker:
         self.mode = "mapped"  # attach_generic을 부르면 "generic"(화면 지도 없는 일반 모드), attach_web이면 "web"(브라우저 확장)
         self.web_bridge = None
         self.web = None
+        self.browser_root = None  # 내 브라우저 연결 (port, path, Cdp): 허용 창은 연결할 때만 뜨므로 창들이 함께 쓴다
+        self.browser_webs = {}  # 내 브라우저의 창(hwnd) → WebToolbox
+        self.use_hotkey = bool(hotkey)
         self.xl = None  # 엑셀 COM 도구 모음(attach_excel)
         self.allow_excel_code = True  # 설정 allow_excel_code(GUI가 set_excel_options로 바꿈)
         self.lock = threading.Lock()
@@ -138,7 +141,8 @@ class Worker:
 
     def m_attach_mybrowser(self, port, path, hwnd, allow_screenshots=True, wait=90.0):
         """사용자의 평소 브라우저(허용 스위치를 켠 Chrome/Edge)에 붙어, **고른 창의 탭만** 웹 모드로 쓴다. 명세: doc/WEB_BROWSER.md
-        브라우저가 허용 창을 띄우고 사용자가 누를 때까지(최대 wait초) 기다린다. 연결은 앱이 도는 동안 한 번만 연다."""
+        브라우저에 처음 연결할 때만 허용 창이 뜨고 사용자가 누를 때까지(최대 wait초) 기다린다. 이미 열린 연결이 있으면
+        같은 브라우저의 다른 창은 그 연결을 함께 쓴다."""
         import win32gui
 
         from ..web.cdp import BridgeError
@@ -149,22 +153,71 @@ class Worker:
         bridge = MyBrowserBridge(int(port), str(path), title_fn=lambda: win32gui.GetWindowText(h),
                                  rect_fn=lambda: win32gui.GetWindowRect(h),
                                  front_fn=lambda: win32gui.GetForegroundWindow() == h)
-        bridge.stop_event = self.stop.event
+        bridge.stop_event = threading.Event()  # 앞서 누른 중지가 사용자의 창 추가를 막지 않게(도구 실행은 아래에서 다시 묶는다)
+        key = (int(port), str(path))
         try:
-            bridge.connect(float(wait))
+            if self._browser_open(*key, probe=True):
+                bridge.use_connection(self.browser_root[2])
+            else:
+                self._drop_browser()
+                bridge.open(float(wait))
+                self.browser_root = (*key, bridge.connection)
+                for old in self.browser_webs.values():  # 같은 브라우저에 다시 붙었으면 앞서 고른 창들도 되살린다
+                    if (old.bridge.port, old.bridge.ws_path) == key:
+                        old.bridge.use_connection(bridge.connection)
+            bridge.owns_connection = False  # 연결은 워커가 끊는다(창 고르기에 실패해도 허용받은 연결은 둔다)
+            bridge._select_window()
         except BridgeError as e:
             bridge.close()
             return {"connected": False, "error": e.code, "adapter": e.message}
+        bridge.stop_event = bridge.connection.stop_event = self.stop.event
         with self.lock:
-            if self.web_bridge is not None:
-                self.web_bridge.close()
+            previous = self.browser_webs.get(h)
+            if previous is not None:
+                previous.bridge.close()
             self.web_bridge = bridge
-            self.web = WebToolbox(bridge, log=self.tools.log, approvals=self.tools.approvals, stop=self.stop,
-                                  allow_screenshots=bool(allow_screenshots))
+            self.web = self.browser_webs[h] = WebToolbox(bridge, log=self.tools.log, approvals=self.tools.approvals, stop=self.stop,
+                                                         allow_screenshots=bool(allow_screenshots))
             self.mode = "web"
+            if self.use_hotkey and not self.hotkey:
+                self.hotkey = self.stop.start_hotkey()
         info = bridge.info()
         return {"connected": True, "extension": info, "title": "내 브라우저 (%s)" % info.get("browser"),
                 "adapter": "내 브라우저(로그인 그대로, 고른 창의 탭만)", "generic": True, "web": True}
+
+    def m_detach_window(self, window):
+        """내 브라우저의 창 하나를 뺀다. 연결은 남긴다(다시 고를 때 허용 창이 뜨지 않게)."""
+        with self.lock:
+            web = self.browser_webs.pop(int(window), None)
+            if web is not None:
+                web.bridge.close()
+            if not self.browser_webs and self.hotkey:
+                self.stop.close()  # 창이 없는 워커가 비상정지 단축키를 붙들고 있으면 다른 워커가 쓰지 못한다
+                self.hotkey = False
+        return {"windows": len(self.browser_webs)}
+
+    def m_browser_state(self, port, path):
+        """허용받은 연결이 살아 있는지(읽기 전용, 브라우저에 아무것도 보내지 않는다)."""
+        return {"open": self._browser_open(int(port), str(path))}
+
+    def _browser_open(self, port: int, path: str, probe: bool = False) -> bool:
+        if self.browser_root is None or self.browser_root[:2] != (port, path):
+            return False
+        root = self.browser_root[2]
+        if root.ws.closed:
+            return False
+        if probe:  # 브라우저가 조용히 끊었을 수 있다: 한 번 물어본다
+            try:
+                root.stop_event = None
+                root.call("Browser.getVersion", timeout=3)
+            except Exception:  # noqa: BLE001
+                return False
+        return True
+
+    def _drop_browser(self) -> None:
+        if self.browser_root is not None:
+            self.browser_root[2].close()
+            self.browser_root = None
 
     def m_attach_excel(self, hwnd, backup_dir=None):
         """사용자가 고른 엑셀 창의 통합 문서에 COM으로 붙어 excel 모드로 쓴다. 명세: doc/specs/tools.md 엑셀 도구.
@@ -199,8 +252,13 @@ class Worker:
 
         return detect_adapter(int(hwnd))
 
-    def m_call_tool(self, name, args=None):
+    def m_call_tool(self, name, args=None, window=None):
         with self.lock:
+            if window is not None:  # 연결을 함께 쓰는 내 브라우저: 어느 창의 도구인지
+                web = self.browser_webs.get(int(window))
+                if web is None:
+                    return {"ok": False, "error": {"code": "no_window", "message": "그 브라우저 창은 더 이상 연결돼 있지 않습니다."}}
+                return web.call(name, args or {})
             if self.mode == "web":
                 return self.web.call(name, args or {})
             if self.mode == "excel":
@@ -327,6 +385,19 @@ class Worker:
         self.generic.allow_real = bool(allow)
         return {"allow_foreground": self.tools.allow_foreground}
 
+    def m_set_allow_paste(self, allow: bool):
+        """사용자 설정: 긴 글을 실제 입력할 때 클립보드 붙여넣기를 써도 되는지. GUI만 부르는 특권 메서드(기본 허용)."""
+        self.generic.allow_paste = bool(allow)
+        return {"allow_paste": self.generic.allow_paste}
+
+    def m_real_input_state(self):
+        """지금 실제 키보드·마우스 입력 중인지(읽기 전용, 잠금 없이 즉시). GUI가 '건드리지 마세요' 띠에 쓴다."""
+        return {**w.real_input_state(), "hotkey": self.stop.presses}
+
+    def m_esc_down(self):
+        """Esc가 눌려 있는가(읽기 전용, 잠금 없이). 관리자 창이 앞에 있으면 앱이 볼 수 없어 관리자 워커에게 묻는다. 다른 키는 알려 주지 않는다."""
+        return {"down": bool(w.GetAsyncKeyState(0x1B) & 0x8000)}
+
     def m_focus_rects(self, hint=None):
         """진행 칸 강조용 위치(읽기 전용, 잠금 없이 즉시). GUI가 제어 연결로 부른다. 명세: doc/specs/chat-ui.md"""
         from .focus import focus_rects
@@ -345,6 +416,7 @@ class Worker:
         self.running = False
         if self.web_bridge is not None:
             self.web_bridge.close()
+        self._drop_browser()
         return {"bye": True}
 
     # ------------------------------------------------------------ 처리
@@ -424,6 +496,7 @@ def serve(pipe: str, authkey_file: str, app: str = "mockapp", log_dir="default",
         worker.stop.close()
         if worker.web_bridge is not None:
             worker.web_bridge.close()
+        worker._drop_browser()
         if listener is not None:
             listener.close()
     return 0

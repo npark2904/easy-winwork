@@ -15,6 +15,9 @@ zip 안 `EasyWinWork/`: 맨 위 `EasyWinWork.exe`·`읽어보세요.txt`, 나머
 
 **AI 연결 프로그램(CLI)**: 첫 실행의 설정 마법사에서 사용자가 `설치`를 누르면 받는다(`downloads.claude.ai`, Antigravity는 매니페스트 주소와 `storage.googleapis.com`). 사내망에 내려받기 제한이 없다고 가정한다(사용자, 2026-12-14). 새 판으로 바꿀 때는 `app/data/`를 옮기면 다시 받지 않는다.
 
+## GitHub Release에 올리기 (사람이 직접)
+저장소 → Releases → 새 Release(또는 연필 단추). zip은 설명 글상자가 아니라 **아래 `Attach binaries` 칸**에 놓습니다(글상자는 25MB까지). `gh` CLI는 없고, 앱 안의 내장 브라우저는 파일 첨부를 못 합니다.
+
 ## 자동 확인
 ```
 uv run python scripts/verify_app_zip.py release/EasyWinWork_<날짜>.zip

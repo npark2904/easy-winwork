@@ -11,9 +11,28 @@ def test_first_run_shows_all_required_steps_in_order():
 
 def test_done_steps_pass_automatically():
     ctx = {"auth_ok": True, "provider": "claude_cli", "training_ack": ["claude_cli"], "browser_ready": False}
-    assert W.pending_ids({}, ctx) == ["browser"]
+    assert W.pending_ids({}, ctx) == ["ai", "browser"]  # AI 연결은 로그인돼 있어도 한 번은 보인다
     ctx["training_ack"] = ["antigravity_cli"]  # 다른 제공사에서 확인한 것은 이 제공사의 확인이 아니다
-    assert W.pending_ids({}, ctx) == ["privacy", "browser"]
+    assert W.pending_ids({}, ctx) == ["ai", "privacy", "browser"]
+    done = {"ai": "done", "privacy": "done", "browser": "done"}
+    assert W.pending_ids(done, ctx) == ["privacy"]  # 끝낸 뒤 제공사를 바꿨으면 다시 안내
+    assert W.pending_ids({**done, "privacy": "skipped"}, ctx) == []  # '나중에'는 다시 묻지 않는다
+
+
+def test_corporate_plan_gets_policy_notice_without_training_ack():
+    ctx = {"auth_ok": True, "provider": "claude_cli", "plan": "enterprise", "training_ack": [], "corp_notice": [], "browser_ready": True}
+    done = {"ai": "done", "browser": "done"}
+    assert W.pending_ids(done, ctx) == ["privacy"]  # 안내를 한 번 보여 준다
+    ctx["corp_notice"] = ["claude_cli"]
+    done["privacy"] = "done"
+    assert W.pending_ids(done, ctx) == []
+    ctx["plan"] = "max"  # 개인 계정으로 바꾸면 끄기 안내를 다시
+    assert W.pending_ids(done, ctx) == ["privacy"]
+    p = W.privacy_for("claude_cli", "Team")
+    assert p["corporate"] and "회사 요금제" in p["text"] and not (p["doc_url"] or p["steps"] or p["commercial"])
+    assert not W.privacy_for("claude_cli", "max")["corporate"] and not W.privacy_for("claude_cli", "")["corporate"]
+    assert not W.privacy_for("antigravity_cli", "enterprise")["corporate"]  # Gemini는 요금제를 알 수 없다
+    assert "회사와 계약한 계정" in W.privacy_for("antigravity_cli")["note"]
 
 
 def test_recorded_steps_are_not_asked_again_even_if_skipped():

@@ -59,6 +59,7 @@ class StopSwitch:
     def __init__(self):
         self.event = threading.Event()
         self.hotkey_ok = False
+        self.presses = 0  # 단축키를 누른 횟수(앱이 보고 다른 워커와 AI 작업까지 멈춘다)
         self._tid = 0
         self._thread: threading.Thread | None = None
 
@@ -85,6 +86,7 @@ class StopSwitch:
             msg = w.wt.MSG()
             while w.GetMessageW(w.ctypes.byref(msg), None, 0, 0) > 0:
                 if msg.message == w.WM_HOTKEY and msg.wParam == self.HOTKEY_ID:
+                    self.presses += 1
                     self.stop("단축키 Ctrl+Alt+Q")
             w.UnregisterHotKey(None, self.HOTKEY_ID)
 

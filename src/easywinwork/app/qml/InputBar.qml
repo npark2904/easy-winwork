@@ -10,7 +10,7 @@ Item {
     function submit() {
         if (controller.busy || controller.readOnly) return
         var t = input.text.trim()
-        if (t.length === 0 && attachModel.rowCount() === 0) return
+        if (t.length === 0 && attachModel.count === 0) return
         controller.send(t)
         input.clear()
         mentioned = []
@@ -271,7 +271,8 @@ Item {
         x: 20; y: 14; width: root.width - 40; spacing: 8
 
         Flow {
-            Layout.fillWidth: true; spacing: 6; visible: attachModel.rowCount() > 0
+            objectName: "attachList"
+            Layout.fillWidth: true; spacing: 6; visible: attachModel.count > 0
             Repeater {
                 model: attachModel
                 Rectangle {
@@ -282,7 +283,7 @@ Item {
                         Icon { name: "clip"; size: 14; color: Theme.sub }
                         Text { text: name + "  · " + kind + (state === "읽는 중" ? " (읽는 중…)" : "")
                                color: Theme.text; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
-                        Icon { name: "x"; size: 12; color: Theme.sub
+                        Icon { objectName: "attachRemove"; name: "x"; size: 12; color: Theme.sub
                                MouseArea { anchors.fill: parent; anchors.margins: -4; cursorShape: Qt.PointingHandCursor
                                            onClicked: controller.removeAttachment(index)
                                            Accessible.role: Accessible.Button; Accessible.name: "첨부 빼기: " + name } }
@@ -429,7 +430,7 @@ Item {
                         text: controller.busy ? "중지" : "보내기"
                         iconName: controller.busy ? "stop" : "send"
                         primary: !controller.busy; danger: controller.busy
-                        enabled: controller.busy || (!controller.readOnly && (input.text.trim().length > 0 || attachModel.rowCount() > 0))
+                        enabled: controller.busy || (!controller.readOnly && (input.text.trim().length > 0 || attachModel.count > 0))
                         onClicked: controller.busy ? controller.stop() : root.submit()
                     }
                 }

@@ -93,7 +93,7 @@ class Console:
         if "text" in r:
             self.out(r["text"])
             return
-        if "png_base64" in r:
+        if "png_base64" in r and "bytes" in r:
             d = ROOT / "data" / "screens"
             d.mkdir(parents=True, exist_ok=True)
             p = d / ("화면-%s.png" % dt.datetime.now().strftime("%H%M%S"))

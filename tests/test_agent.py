@@ -62,7 +62,7 @@ class FakeIO:
     def ask(self, q, options):
         return options[0] if options else self._answer
 
-    def approve(self, title, lines):
+    def approve(self, title, lines, reject="action"):
         self.approvals.append((title, lines))
         return self._approve, "" if self._approve else "값 확인 필요"
 

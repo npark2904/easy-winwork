@@ -36,7 +36,7 @@ Item {
         width: root.width - 40 - 2 * root.pad
         spacing: 8
         Text {
-            visible: root.streaming && (!root.blocksModel || root.blocksModel.rowCount() === 0)
+            visible: root.streaming && (!root.blocksModel || root.blocksModel.count === 0)
             text: "생각하는 중…"
             Layout.topMargin: 3
             color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fs

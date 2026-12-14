@@ -108,3 +108,45 @@ def test_uia_bad_args(form):
     assert g.call("win_uia_do", {"element": 999, "action": "click", "label": "x"})["error"]["code"] == "not_found"
     assert g.call("win_uia_do", {"element": 1, "action": "fly", "label": "x"})["error"]["code"] == "bad_args"
     assert g.call("win_uia_do", {"element": 1, "action": "set", "label": "x"})["error"]["code"] == "bad_args"
+
+
+def test_uia_text_reads_whole_text_in_pages_and_reports_cuts(tmp_path):
+    """긴 여러 줄 입력칸: 요소 나열은 잘렸다고 알리고, win_uia_text는 화면 밖 줄까지 나눠 읽는다."""
+    title = "EWW-UIA-" + uuid.uuid4().hex[:6]
+    script = tmp_path / "long.ps1"
+    script.write_text("""
+Add-Type -AssemblyName System.Windows.Forms
+$f = New-Object System.Windows.Forms.Form
+$f.Text = '%s'; $f.Width = 420; $f.Height = 260
+$tb = New-Object System.Windows.Forms.TextBox; $tb.Multiline = $true; $tb.ScrollBars = 'Vertical'; $tb.Left = 20; $tb.Top = 20; $tb.Width = 360; $tb.Height = 120
+$tb.AccessibleName = '본문'
+$tb.Text = (1..200 | ForEach-Object { '가상 줄 ' + $_ }) -join "`r`n"
+$pw = New-Object System.Windows.Forms.TextBox; $pw.Left = 20; $pw.Top = 160; $pw.UseSystemPasswordChar = $true; $pw.Text = 'secret-test-value'
+$f.Controls.AddRange(@($tb, $pw))
+[System.Windows.Forms.Application]::Run($f)
+""" % title, encoding="utf-8-sig")
+    proc = subprocess.Popen(["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", str(script)])
+    try:
+        hwnd, end = 0, time.time() + 25
+        while time.time() < end and not hwnd:
+            hwnd = next((h for h in w.top_windows() if title in w.caption(h)), 0)
+            time.sleep(0.2)
+        if not hwnd:
+            pytest.skip("PowerShell WinForms 창을 띄우지 못했습니다")
+        time.sleep(0.5)
+        g = GenericToolbox()
+        g.attach(hwnd)
+        tree = g.call("win_uia_tree", {})
+        assert tree["cut_texts"] >= 1 and by_name(tree, "본문", "edit")["cut"]
+        got, offset = "", 0
+        while True:
+            r = g.call("win_uia_text", {"offset": offset, "max": 500})
+            assert r["ok"] and r["complete"], r
+            got += r["text"]
+            offset += len(r["text"])
+            if not r["has_more"]:
+                break
+        assert "가상 줄 1" in got and "가상 줄 200" in got and "secret-test-value" not in got
+        assert len(got) == r["total_chars"]
+    finally:
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)

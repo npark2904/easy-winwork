@@ -64,13 +64,14 @@ def foreground(ctx: Ctx):
     """
     if not ctx.fg.allow:
         raise ForegroundNeeded("이 방식은 대상 창을 화면 맨 앞으로 가져와 실제 키 입력을 해야 합니다(사용자 허용 필요).")
-    if not w.wait_user_idle(0.7, 5.0):
-        raise InputError("사용자가 키보드·마우스를 쓰고 있어 실제 키 입력을 미뤘습니다. 잠시 뒤 다시 시도하세요.")
-    ctx.fg.used = True
-    if not w.force_foreground(ctx.frame):
-        raise InputError("대상 창을 앞으로 가져오지 못함")
-    with w.fg_guard(ctx.frame):
-        yield
+    with w.announce_real_input():
+        if not w.wait_user_idle(0.7, 5.0):
+            raise InputError("사용자가 키보드·마우스를 쓰고 있어 실제 키 입력을 미뤘습니다. 잠시 뒤 다시 시도하세요.")
+        ctx.fg.used = True
+        if not w.force_foreground(ctx.frame):
+            raise InputError("대상 창을 앞으로 가져오지 못함")
+        with w.fg_guard(ctx.frame):
+            yield
 
 
 # ---------------------------------------------------------------- 글자 칸 (TextBox)

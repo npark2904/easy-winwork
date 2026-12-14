@@ -32,6 +32,7 @@ class WorkerClient:
         """conns: 워커가 앱에 접속해 온 (주 연결, 제어 연결). 주면 접속을 시도하지 않는다(관리자 워커)."""
         self.address = address
         self.proc = proc
+        self.elevated = conns is not None  # 관리자 워커(접속해 오는 방식은 관리자 워커뿐)
         self._reconnect = conns is None  # 워커가 접속해 온 연결은 앱이 다시 열 수 없다
         end = time.time() + timeout
         last = None
@@ -101,6 +102,31 @@ class WorkerClient:
                 self.proc.wait(5)
             except Exception:  # noqa: BLE001
                 self.proc.kill()
+
+
+class BrowserWindowClient:
+    """내 브라우저 연결을 붙든 워커 하나를 창 하나의 워커처럼 쓴다(도구 호출에 창 번호를 덧붙임).
+    close()는 그 창만 빼고 워커와 브라우저 연결은 남긴다."""
+
+    def __init__(self, shared: "WorkerClient", window: int):
+        self.shared, self.window = shared, int(window)
+
+    def request(self, method: str, **params):
+        if method == "call_tool":
+            params["window"] = self.window
+        return self.shared.request(method, **params)
+
+    def control(self, method: str, **params):
+        return self.shared.control(method, **params)
+
+    def call_tool(self, name: str, **args) -> dict:
+        return self.request("call_tool", name=name, args=args)
+
+    def close(self, shutdown=True):
+        try:
+            self.shared.request("detach_window", window=self.window)
+        except Exception:  # noqa: BLE001 - 워커가 이미 끝났으면 뺄 것도 없다
+            pass
 
 
 # ---------------------------------------------------------------- 실행기

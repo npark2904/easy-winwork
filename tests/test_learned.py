@@ -89,7 +89,7 @@ class _IO:
     def ask(self, q, o):
         return o[0] if o else ""
 
-    def approve(self, t, l):
+    def approve(self, t, l, reject="action"):
         return True, ""
 
     def pick(self, req):

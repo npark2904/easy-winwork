@@ -208,20 +208,23 @@
 
   function text(args = {}) {
     const max = Math.max(100, Math.min(8000, Number(args.max) || 4000));
+    const offset = Math.max(0, Number(args.offset) || 0);
     let el = document.body;
     if (args.ref != null) {
       el = lookup(args.ref);
       if (!el) return err("stale_ref", "그 번호의 요소가 사라졌습니다. web_snapshot을 다시 부르세요.");
       if (isSecret(el)) return err("secret", "비밀번호 칸은 읽지 않습니다.");
     }
-    let t = trim(el.innerText || el.textContent || "", max);
+    const all = 1e7; // 전체 글자 수를 알려면 먼저 다 모은 뒤 자른다
+    let full = trim(el.innerText || el.textContent || "", all);
     if (args.ref == null) { // 페이지 전체를 읽을 때는 같은 출처 iframe의 글도 붙인다
       for (const f of allDocs().docs.slice(1)) {
         const b = f.doc.body;
-        if (b && t.length < max) t += " [프레임 " + f.frame + "] " + trim(b.innerText || b.textContent || "", max - t.length);
+        if (b) full += " [프레임 " + f.frame + "] " + trim(b.innerText || b.textContent || "", all);
       }
     }
-    return { ok: true, text: t, url: location.href };
+    const t = full.slice(offset, offset + max);
+    return { ok: true, text: t, url: location.href, offset, total_chars: full.length, has_more: offset + t.length < full.length };
   }
 
   function need(args, kinds) {

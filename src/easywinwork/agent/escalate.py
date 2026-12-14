@@ -4,15 +4,17 @@
 사용자에게 '정밀 모델로 이어갈까요?'를 묻는다(설정 auto_escalate면 묻지 않고 전환).
 - 입력 뒤 재검증 불일치(verify_failed·verified=false) 2회
 - 같은 도구가 같은 오류 코드로 3회 실패
-- 도구 호출 40회를 넘도록 계획 제안(propose_plan·propose_batch)이 없음
+- 도구 호출 40회를 넘도록 계획 제안(propose_plan·propose_batch)이 없음(계획 도구를 쓸 수 있는 화면 지도 창이 있을 때만)
 요청이 끝나면 기본 모델로 돌아간다. AI 회사 SDK를 쓰지 않는다(전환 자체는 agent/backends/ 안).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-# 승인 절차·사용자 중지와 '검색 결과 없음'(없는 값을 물어본 것일 뿐, 모델을 바꿔도 같다)은 어려움 신호가 아니다
-NOT_FAILURES = {"needs_approval", "user_declined", "stopped", "read_only_window", "no_result"}
+# 승인 절차·사용자 중지와 '검색 결과 없음'(없는 값을 물어본 것일 뿐, 모델을 바꿔도 같다)은 어려움 신호가 아니다.
+# 사용자가 PC를 쓰거나 창을 옮겨서 미뤄진 것(user_busy 등)도 마찬가지다.
+NOT_FAILURES = {"needs_approval", "user_declined", "stopped", "read_only_window", "no_result",
+                "user_busy", "user_interrupted", "needs_foreground", "covered", "window_moved"}
 PLAN_TOOLS = {"propose_plan", "propose_batch"}
 NO_COUNT = {"ask_user", "request_window", "find_rules", "save_rule"}  # 사용자와 대화하는 도구는 호출 수에 넣지 않는다
 
@@ -65,7 +67,7 @@ class EscalationMonitor:
         """사용자가 답했거나(전환·그대로) 자동 전환했다. 같은 요청에서 다시 묻지 않는다."""
         self.done = True
 
-    def observe(self, name: str, res: dict) -> str | None:
+    def observe(self, name: str, res: dict, plan_available: bool = True) -> str | None:
         """도구 결과 하나를 본다. 기준을 처음 넘으면 이유 글을, 아니면 None."""
         if self.done or name in NO_COUNT:
             return None
@@ -84,6 +86,6 @@ class EscalationMonitor:
         for (tool, c), n in self.errors.items():
             if n >= self.th.same_error:
                 return "'%s'이(가) 같은 오류(%s)로 %d번 실패했습니다" % (tool, c, n)
-        if self.calls > self.th.tool_calls and not self.planned:
+        if plan_available and self.calls > self.th.tool_calls and not self.planned:
             return "계획 없이 도구를 %d번 넘게 불렀는데 아직 끝나지 않았습니다" % self.th.tool_calls
         return None

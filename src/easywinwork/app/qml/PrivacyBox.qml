@@ -17,13 +17,14 @@ ColumnLayout {
                    font.family: Theme.fontFamily; font.pixelSize: Theme.fs }
             Text { visible: wizard.privacy.steps !== ""; text: wizard.privacy.steps; Layout.fillWidth: true; wrapMode: Text.Wrap
                    color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs }
-            Text { text: wizard.privacy.note; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall
+            Text { visible: wizard.privacy.note !== ""; text: wizard.privacy.note; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall
                    font.family: Theme.fontFamily }
-            Text { text: wizard.privacy.commercial; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall
+            Text { visible: wizard.privacy.commercial !== ""; text: wizard.privacy.commercial; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall
                    font.family: Theme.fontFamily }
         }
     }
     Flow {
+        visible: !wizard.privacy.corporate
         Layout.fillWidth: true; spacing: 8
         AppButton { objectName: box.prefix + "PrivacyOpen"; text: wizard.privacy.button; primary: !wizard.trainingAcked
                     onClicked: wizard.openPrivacyLink() }
@@ -31,6 +32,7 @@ ColumnLayout {
         AppButton { objectName: box.prefix + "Ack"; text: wizard.trainingAcked ? "✓ 확인했습니다" : "확인했습니다"; enabled: !wizard.trainingAcked
                     onClicked: wizard.ackTraining() }
     }
-    Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+    Text { visible: !wizard.privacy.corporate
+           Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
            text: "앱은 계정 설정을 대신 바꾸지 않습니다. 설정을 마쳤으면 '확인했습니다'를 눌러 주세요(앱이 직접 확인할 수는 없습니다)." }
 }

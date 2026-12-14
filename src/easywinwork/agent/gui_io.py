@@ -11,7 +11,7 @@ import time
 from typing import Any, Callable
 
 from . import events as E
-from .types import Event, PickRequest, PickResponse, PICK_STATUS
+from .types import Event, PickRequest, PickResponse, PICK_STATUS, Rejection
 
 CANCELLED_TEXT = "(사용자가 답하지 않고 중지했습니다)"
 APPROVE_TTL = 600  # 승인 카드 유효 시간(초). 도구 실행층의 사전 승인 유효 시간과 같다.
@@ -89,8 +89,9 @@ class GuiIO:
         state, res = self.broker.open(E.ASK, {"question": question, "options": list(options)})
         return res if state == "answered" else CANCELLED_TEXT
 
-    def approve(self, title: str, lines: list[str]) -> tuple[bool, str]:
-        state, res = self.broker.open(E.APPROVE, {"title": title, "lines": list(lines), "danger": True},
+    def approve(self, title: str, lines: list[str], reject: str = "action") -> tuple[bool, str]:
+        """reject: 카드의 거절 선택지 종류. "action"(고쳐서 다시·건너뛰기·중단) / "plan"(고쳐서 다시·중단) / "rule"(안 함)."""
+        state, res = self.broker.open(E.APPROVE, {"title": title, "lines": list(lines), "danger": True, "reject": reject},
                                       ttl=self.approve_ttl)
         if state == "answered":
             return res
@@ -111,7 +112,7 @@ class GuiIO:
         kb = "%.1fMB" % (size / 1048576) if size >= 1048576 else "%dKB" % max(1, round(size / 1024))
         state, res = self.broker.open(E.APPROVE, {"title": "AI가 만든 파일 '%s'을(를) 저장할까요?" % suggested_name,
                                                   "lines": ["크기: %s" % kb, "승인하면 저장 위치를 고르는 창이 열립니다."],
-                                                  "danger": False}, ttl=self.approve_ttl)
+                                                  "danger": False, "reject": "rule"}, ttl=self.approve_ttl)
         if state != "answered" or not res[0] or self.save_chooser is None:
             return None
         dest = self.save_chooser(suggested_name)
@@ -124,9 +125,13 @@ class GuiIO:
     def answer(self, card_id: str, text: str) -> bool:
         return self.broker.resolve(card_id, str(text), "답: " + str(text)[:80])
 
-    def decide(self, card_id: str, approved: bool, feedback: str = "") -> bool:
-        summary = "승인" if approved else ("거절: " + feedback if feedback else "거절")
-        return self.broker.resolve(card_id, (bool(approved), str(feedback)), summary)
+    def decide(self, card_id: str, approved: bool, feedback: str = "", choice: str = "") -> bool:
+        if approved:
+            return self.broker.resolve(card_id, (True, ""), "승인")
+        why = str(feedback).strip()
+        label = {"fix": "고쳐서 다시", "skip": "이 동작만 건너뜀", "stop": "작업 중단"}.get(choice, "")
+        text = " — ".join(x for x in (label, why) if x)
+        return self.broker.resolve(card_id, (False, Rejection(why, choice)), "거절: " + text if text else "거절")
 
     def pick_result(self, card_id: str, status: str, candidate_id: str | None = None,
                     point: tuple[int, int] | None = None, text: str = "", name: str = "",

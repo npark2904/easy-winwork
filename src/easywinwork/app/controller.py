@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from PySide6.QtCore import (QBuffer, QByteArray, QIODevice, QObject, Property, Qt, QTimer, QUrl, Signal, Slot)
@@ -44,7 +45,8 @@ TOOL_LABEL = {
     "win_state": "창 상태 보기", "win_screenshot": "화면 캡처", "win_controls": "화면 구성 보기", "win_read": "글 읽기",
     "win_windows": "창 목록 보기", "win_use_window": "창 바꾸기", "win_set_text": "글 입력", "win_select": "목록 선택",
     "win_check": "체크 바꾸기", "win_click": "클릭", "win_type": "글자 치기", "win_key": "키 누르기", "win_menu": "메뉴 고르기",
-    "win_scroll": "스크롤", "win_wait": "기다리는 중",
+    "win_scroll": "스크롤", "win_wait": "기다리는 중", "win_uia_tree": "화면 요소 보기", "win_uia_read": "글 읽기",
+    "win_uia_text": "글 전체 읽기", "win_uia_do": "요소 조작", "win_scroll": "스크롤",
     # 웹
     "web_state": "탭 목록 보기", "web_use_tab": "탭 바꾸기", "web_snapshot": "화면 읽기", "web_text": "글 읽기",
     "web_screenshot": "화면 캡처", "web_fill": "칸 입력", "web_insert_rich": "본문 넣기", "web_select": "목록 선택",
@@ -184,7 +186,7 @@ class ChatController(QObject):
         self._progress_done = 0
         self._progress_total = 0
         self.attach = DictModel(["key", "name", "kind", "size", "state", "note"], self)
-        self.use = DictModel(["name", "label", "title", "access", "kind", "alive", "note"], self)  # 지금 AI가 쓰는 창
+        self.use = DictModel(["name", "label", "title", "access", "kind", "alive", "note", "mode"], self)  # 지금 AI가 쓰는 창
         self.openwins = DictModel(["hwnd", "title", "exe", "cls", "elevated", "badges", "mapped", "label"], self)  # 사용 중이 아닌 열린 창
         self.runlog = DictModel(["ts", "label", "name", "ok", "elapsed", "args", "summary", "write", "done"], self)
         self.io = GuiIO(self._emit)
@@ -212,6 +214,9 @@ class ChatController(QObject):
         self._recorder = HistoryRecorder(None, None, enabled=False)
         self._conv_id: str | None = None
         self._busy = False
+        self._esc = None  # 작업 중에만 켜는 Esc 감시(app/panic.py)
+        self._hotkey_seen: dict[int, int] = {}
+        self.busyChanged.connect(self._watch_esc)
         self._precise = False  # 정밀 단추: 켜고 보낸 요청 하나만 상위 모델로 처리하고 자동으로 꺼진다(N3)
         self._read_only = False
         self._target_title = ""
@@ -225,6 +230,7 @@ class ChatController(QObject):
         self._need_seed = False  # 다음 요청에 이전 대화 글을 참고용으로 붙인다(옛 대화 이어가기·AI 재연결 뒤)
         self._started_pump = False
         self._browser_rows: list[dict] = []  # 내 브라우저 연결 상태(설정 안내·마법사가 읽는다)
+        self._web_access: dict[int, str] = {}  # 연결을 기다리는 창 → 연결한 뒤의 권한(없으면 조작)
         self._guide_later: set[str] = set()  # 이번 실행에서 '나중에'를 고른 브라우저(안내를 다시 띄우지 않는다)
         self._my_state, self._my_msg = "", ""  # 내 브라우저 연결 진행: "" | "waiting"(허용 창 기다림) | "error"
         self._browser_status_fn = None  # 브라우저 상태 조회 함수(시험에서 바꿔 끼운다). 기본은 web.mybrowser.status
@@ -238,6 +244,12 @@ class ChatController(QObject):
         self._live = None
         self._focus = None  # FocusMarker(진행 칸 강조)
         self._focus_token = 0
+        # 실제 키보드·마우스 입력 중 "건드리지 마세요" 띠: 워커 상태를 자주 본다
+        self._warning = None
+        self._input_seq: dict[int, int] = {}
+        self._input_until = 0.0
+        self._input_timer = QTimer(self, interval=150, timeout=self._poll_real_input)
+        self._input_timer.start()
 
         self._evt.connect(self._apply)
         self._attReady.connect(self._on_att_ready)
@@ -262,6 +274,7 @@ class ChatController(QObject):
         self._quota_for = ""
         self._quotaDone.connect(self._on_quota_done)
         self._auth_text, self._auth_ok, self._startup_auth = "확인 중…", False, False
+        self._auth_plan = ""  # 로그인 상태가 알려 준 요금제(team·enterprise면 회사 정책 안내)
         self._turnFinished.connect(self._on_turn_finished)
         self._flush_timer = QTimer(self, interval=33, timeout=self._flush)  # 글자 늘어남은 초당 약 30번만 그린다
         self._flush_timer.start()
@@ -376,6 +389,7 @@ class ChatController(QObject):
     @Slot(object)
     def _on_auth_done(self, st) -> None:
         self._auth_ok = bool(st.get("logged_in"))
+        self._auth_plan = str(st.get("plan") or "")
         plan = ("(%s)" % st["plan"]) if st.get("plan") else ""
         if self._startup_auth and not self._auth_ok:
             self._add(kind="notice", level="warn", action="settings_ai",
@@ -590,14 +604,57 @@ class ChatController(QObject):
         model, precise = providers.current_models(s)
         return {"model": model, "effort": s.effort, "model_precise": precise, "auto_escalate": s.auto_escalate, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
-                "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
+                "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "allow_clipboard_paste": s.allow_clipboard_paste, "allow_general_browser": s.allow_general_browser, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "theme": s.theme, "font_scale": s.font_scale,
                 "always_on_top": s.always_on_top, "notify": s.notify, "plan_first": s.plan_first, "usd_krw": self._rate_of(s), "usd_krw_manual": s.usd_krw_manual,
                 "usd_krw_auto": s.usd_krw_auto, "usd_krw_date": s.usd_krw_date}
 
     @Property(str, constant=True)
     def hotkeyText(self):
-        return "비상정지: Ctrl+Alt+Q"
+        return "멈추기: Esc (빠르게 5번이면 즉시)"
+
+    def _watch_esc(self) -> None:
+        """AI가 작업하는 동안에만 Esc를 지켜본다(명세: doc/specs/chat-ui.md)."""
+        if self._busy:
+            if self._esc is None:
+                from .panic import EscStop
+
+                self._esc = EscStop(lambda: self.session.clients, self)
+                self._esc.stopRequested.connect(self.stop)
+            self._hotkey_seen = {}
+            self._esc.start()
+        elif self._esc is not None:
+            self._esc.stop()
+
+    WARNING_LINGER = 1.5  # 입력이 끝난 뒤 띠를 더 두는 시간(초). 이어지는 입력 사이에 깜빡이지 않게
+
+    def _poll_real_input(self) -> None:
+        if not self._busy and self._warning is None:
+            return
+        now = time.monotonic()
+        for client in list(self.session.clients):
+            try:
+                st = client.control("real_input_state")
+            except Exception:  # noqa: BLE001 - 끊긴 워커는 건너뜀
+                continue
+            presses = st.get("hotkey", 0)  # 예비 단축키(Ctrl+Alt+Q)는 워커 하나에만 걸린다: 눌리면 '중지'와 똑같이 전부 멈춘다
+            if presses > self._hotkey_seen.setdefault(id(client), presses):
+                self._hotkey_seen[id(client)] = presses
+                if self._busy:
+                    self.stop()
+            seq = st.get("seq", 0)
+            if st.get("active") or seq != self._input_seq.get(id(client), 0):  # 확인 사이에 짧게 끝난 입력도 알린다
+                self._input_until = now + self.WARNING_LINGER
+            self._input_seq[id(client)] = seq
+        if now < self._input_until:
+            if self._warning is None:
+                from .overlay import InputWarning
+
+                self._warning = InputWarning(self.hotkeyText, self)
+            self._warning.show()
+        elif self._warning is not None:
+            self._warning.hide()
+            self._warning = None
 
     def _set(self, attr: str, value, sig) -> None:
         if getattr(self, attr) != value:
@@ -1025,8 +1082,10 @@ class ChatController(QObject):
         self.io.answer(card_id, text)
 
     @Slot(str, bool, str)
-    def decide(self, card_id: str, approved: bool, feedback: str) -> None:
-        self.io.decide(card_id, approved, feedback)
+    @Slot(str, bool, str, str)
+    def decide(self, card_id: str, approved: bool, feedback: str, choice: str = "") -> None:
+        if self.io.decide(card_id, approved, feedback, choice) and not approved and choice == "stop":
+            self.stop()  # AI를 더 부르지 않는다
 
     @Slot(str, str, str, bool)
     def pickCandidate(self, card_id: str, candidate_id: str, name: str, remember: bool) -> None:
@@ -1159,7 +1218,7 @@ class ChatController(QObject):
         for t in self.session.targets:
             self.use.append({"name": t.name, "label": self.session.execu_label(t), "title": t.title or t.name, "access": t.access,
                              "kind": "excel" if t.excel else "web" if t.web else "generic" if t.generic else "mapped", "alive": True,
-                             "note": t.description})
+                             "note": t.description, "mode": "web" if t.web else "screen" if t.browser else ""})
         names = [t.name for t in self.session.targets]
         self._set("_target_title", ", ".join(names), self.targetChanged)
 
@@ -1188,10 +1247,12 @@ class ChatController(QObject):
     @Slot()
     def _on_use_refresh(self) -> None:
         """AI가 request_window로 창을 더한 경우: 칩을 갱신하고 알린다."""
-        before = {r["name"] for r in self.use.items}
+        before = {r["name"]: r["access"] for r in self.use.items}
         self._refresh_use()
         for t in self.session.targets:
-            if t.name not in before:
+            if before.get(t.name) == "read" and t.access == "write":
+                self._add(kind="notice", level="info", text="'%s' 창을 조작 가능으로 바꿨습니다." % t.name)
+            elif t.name not in before:
                 self._add(kind="notice", level="info",
                           text="AI 요청으로 '%s' 창을 %s로 추가했습니다. 입력창 위의 칩에서 바꾸거나 끝낼 수 있습니다."
                                % (t.name, "참조 전용(읽기만)" if t.access == "read" else "조작 가능"))
@@ -1204,12 +1265,30 @@ class ChatController(QObject):
         if row is None:
             self.toast.emit("그 창은 이미 닫혔거나 목록에 없습니다.")
             return
+        # '창 추가'와 같은 절차: Chrome·Edge를 조작으로 고르면 내 브라우저 연결(허용 창)이나 설정 안내로 간다
+        if access == "write" and self._my_browser_flow(SimpleNamespace(hwnd=hwnd, cls=row["cls"], title=row["title"])):
+            return
         self.attachWindow(hwnd, row["cls"], row["title"], bool(row["elevated"]), access)
 
     @Slot(str, str)
     def setAccess(self, name: str, access: str) -> None:
+        t = self.session.find_target(name)
+        was_read = t is not None and t.access == "read"
+        if access == "write" and self.session.general_browser_blocked(t):  # 웹 모드로 연결해야 조작할 수 있다
+            self._my_browser_flow(SimpleNamespace(hwnd=t.hwnd, cls="", title=t.title), force=True)
+            return
         if self.session.set_access(name, access):
             self._refresh_use()
+            # 읽기로 붙인 Chrome·Edge를 조작으로 올리면 '창 추가'에서 조작으로 고른 것처럼 내 브라우저 연결(웹 모드)까지 잇는다
+            if was_read and access == "write" and t.hwnd and t.generic and not (t.web or t.excel):
+                self._my_browser_flow(SimpleNamespace(hwnd=t.hwnd, cls="", title=t.title))
+
+    @Slot(str)
+    def connectWeb(self, name: str) -> None:
+        """일반 모드로 붙은 Chrome·Edge 창을 웹 모드(내 브라우저 연결)로 바꾼다. 설정이 안 되어 있으면 안내 화면이 뜬다."""
+        t = self.session.find_target(name)
+        if t is not None and t.browser and not t.web and t.hwnd:  # 지금 권한(참조/조작)은 그대로
+            self._my_browser_flow(SimpleNamespace(hwnd=t.hwnd, cls="", title=t.title), force=True, access=t.access)
 
     @Slot(str)
     def releaseWindow(self, name: str) -> None:
@@ -1287,12 +1366,13 @@ class ChatController(QObject):
 
         return (self._browser_status_fn or MB.status)(kind)
 
-    def _my_browser_flow(self, win) -> bool:
+    def _my_browser_flow(self, win, force: bool = False, access: str = "write") -> bool:
         """Chrome/Edge 창을 '조작'으로 고르면: 설정돼 있으면 바로 연결, 아니면 설정 안내를 띄운다. 처리했으면 True.
-        '나중에'를 고른 브라우저는 안내 없이 기존 방식(화면 읽기 위주)으로 더한다."""
+        '나중에'를 고른 브라우저는 안내 없이 화면 읽기로 더한다(사용자가 메뉴에서 직접 고른 force는 다시 안내한다)."""
         kind = browser_kind(win.hwnd)
-        if kind is None or kind in self._guide_later:
+        if kind is None or (kind in self._guide_later and not force):
             return False
+        self._web_access[int(win.hwnd)] = access
         st = self._browser_status_of(kind)
         if st["state"] == "ready":
             self.connectMyBrowser(win.hwnd, win.cls, win.title)
@@ -1361,19 +1441,36 @@ class ChatController(QObject):
 
     @Slot(int, str, str)
     def connectMyBrowser(self, hwnd: int, cls: str, title: str) -> None:
-        """설정이 끝난 내 브라우저의 창을 웹 모드로 연결한다. 브라우저에 허용 창이 뜨고, 사용자가 누를 때까지 기다린다."""
-        self._set_my("waiting", "브라우저에 뜬 허용 창에서 '허용'을 눌러 주세요(최대 90초).")
-        self._add(kind="notice", level="warn", text="브라우저에 뜬 **허용** 창을 눌러 주세요. 브라우저의 보안 장치라 새로 연결할 때마다(브라우저를 다시 켠 뒤에도) 한 번씩 뜹니다.")
-        self._set("_status", "내 브라우저 연결 대기: 허용 창에서 '허용'을 눌러 주세요", self.statusChanged)
+        """설정이 끝난 내 브라우저의 창을 웹 모드로 연결한다. 처음 연결이면 허용 창이 뜨고, 사용자가 누를 때까지 기다린다."""
+        if self.session.browser_open(int(hwnd), self._browser_status_fn):
+            self._set_my("waiting", "허용받은 연결로 창을 붙이는 중…")
+            self._set("_status", "내 브라우저 창 연결 중…", self.statusChanged)
+        else:
+            self._set_my("waiting", "브라우저에 뜬 허용 창에서 '허용'을 눌러 주세요(최대 90초).")
+            self._announce_allow()
+        access = self._web_access.pop(int(hwnd), "write")
+        extra = {} if access == "write" else {"access": access}
 
         def work():
             try:
-                res = self.session.connect_my_browser(int(hwnd), title)
+                res = self.session.connect_my_browser(int(hwnd), title, **extra)
                 self._targetDone.emit(res, "")
             except Exception as e:  # noqa: BLE001
                 self._targetDone.emit(None, str(e) if hasattr(e, "code") else "%s: %s" % (type(e).__name__, e))
 
         threading.Thread(target=work, daemon=True, name="eww-my-browser").start()
+
+    def _announce_allow(self) -> None:
+        self._add(kind="notice", level="warn", text="브라우저에 뜬 **허용** 창을 눌러 주세요. 브라우저의 보안 장치라 앱이나 브라우저를 다시 켠 뒤 처음 연결할 때 한 번 뜹니다.")
+        self._set("_status", "내 브라우저 연결 대기: 허용 창에서 '허용'을 눌러 주세요", self.statusChanged)
+
+    def _read_prompts(self, hwnd: int) -> bool:
+        """참조로 고른 브라우저를 웹 모드로 붙이면서 허용 창이 뜨게 되는가."""
+        kind = browser_kind(hwnd)
+        try:
+            return bool(kind) and self._browser_status_of(kind)["state"] == "ready" and not self.session.browser_open(hwnd, self._browser_status_fn)
+        except Exception:  # noqa: BLE001
+            return False
 
     @Slot(str, int, str, str)
     def browserGuideLater(self, kind: str, hwnd: int, cls: str, title: str) -> None:
@@ -1404,7 +1501,7 @@ class ChatController(QObject):
 
     def providerChanged(self) -> None:
         """AI 제공사를 바꿨을 때: 로그인 상태를 다시 확인하고, 다음 요청부터 새 연결을 쓴다(지금까지의 글은 새 AI에 참고로 전달)."""
-        self._auth_ok, self._auth_text = False, "확인 중…"
+        self._auth_ok, self._auth_text, self._auth_plan = False, "확인 중…", ""
         self.authChanged.emit()
         self.settingsChanged.emit()
         if not self._busy:
@@ -1421,6 +1518,9 @@ class ChatController(QObject):
     def attachWindow(self, hwnd: int, cls: str, title: str, elevated: bool = False, access: str = "write") -> None:
         app = find_app_for_window(cls, title)  # None이면 화면 지도가 없는 프로그램 → 일반 모드
         self._set("_status", "'%s'에 연결하는 중…" % title, self.statusChanged)
+
+        if access == "read" and app is None and not elevated and self._read_prompts(int(hwnd)):
+            self._announce_allow()
 
         def work():
             try:
@@ -1443,16 +1543,23 @@ class ChatController(QObject):
             self._set_my("")
         self._set("_status", "연결됨", self.statusChanged)
         self._refresh_use()
+        limited = ("웹 모드가 아닌 브라우저는 **읽기만** 합니다. 조작하려면 창 메뉴에서 '조작'을 골라 웹 모드로 연결하세요"
+                   "(설정에서 일반 모드 조작을 허용할 수도 있지만 정확도가 낮습니다).")
         if res.get("already"):
-            self.toast.emit("'%s'은(는) 이미 사용 중입니다. 권한만 바꿨습니다." % res.get("name", ""))
+            if res.get("limited"):
+                self._add(kind="notice", level="warn", text=limited)
+            else:
+                self.toast.emit("'%s'은(는) 이미 사용 중입니다. 권한만 바꿨습니다." % res.get("name", ""))
             return
         name, ro = res.get("name", ""), res.get("access") == "read"
         mode = "참조 전용(읽기만)" if ro else "조작 가능"
         if res.get("web") and res.get("adapter", "").startswith("내 브라우저"):
             self._add(kind="notice", level="info",
-                      text="'%s'을(를) 추가했습니다 (내 브라우저, %s). 로그인된 이 브라우저 창의 탭만 AI가 읽고 조작합니다(다른 창의 탭은 보지 않습니다). "
-                           "처음 클릭·입력할 때와 제출·전송·삭제는 승인을 받고, 비밀번호 칸은 읽지 않습니다. "
-                           "브라우저 위쪽의 '자동화 소프트웨어가 제어 중' 띠는 연결이 유지되는 동안 보입니다." % (name, mode))
+                      text="'%s'을(를) 추가했습니다 (내 브라우저, %s). 로그인된 이 브라우저 창의 탭만 AI가 %s(다른 창의 탭은 보지 않습니다). "
+                           "%s비밀번호 칸은 읽지 않습니다. "
+                           "브라우저 위쪽의 '자동화 소프트웨어가 제어 중' 띠는 연결이 유지되는 동안 보입니다."
+                           % (name, mode, "읽기만 합니다" if ro else "읽고 조작합니다",
+                              "" if ro else "처음 클릭·입력할 때와 제출·전송·삭제는 승인을 받고, "))
         elif res.get("web"):
             self._add(kind="notice", level="info",
                       text="'%s'을(를) 추가했습니다 (웹 모드, %s). 이 창에서 사내 시스템에 로그인하고 업무 화면을 연 뒤 요청하세요"
@@ -1470,6 +1577,8 @@ class ChatController(QObject):
             self._add(kind="notice", level="info",
                       text="'%s'을(를) 추가했습니다 (화면 지도 없음 · 일반 모드, %s). 조작 방식: %s. 처음 조작할 때와 전송·삭제 같은 동작은 승인을 받습니다."
                            % (name, mode, res.get("adapter", "")))
+            if res.get("limited"):
+                self._add(kind="notice", level="warn", text=limited)
         else:
             self._add(kind="notice", level="info", text="'%s'을(를) 추가했습니다 (화면 지도 사용, %s)." % (name, mode))
         if res.get("warning"):
@@ -1947,6 +2056,10 @@ class ChatController(QObject):
 
     def shutdown(self) -> None:
         self._win_timer.stop()
+        self._input_timer.stop()
+        if self._warning is not None:
+            self._warning.hide()
+            self._warning = None
         self._finish_live()
         if self._focus is not None:
             self._focus.hide()

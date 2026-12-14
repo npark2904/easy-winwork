@@ -229,7 +229,7 @@ class IO:
     def ask(self, q, options):
         return options[0]
 
-    def approve(self, title, lines):
+    def approve(self, title, lines, reject="action"):
         self.cards.append((title, lines))
         return self.ok, ""
 

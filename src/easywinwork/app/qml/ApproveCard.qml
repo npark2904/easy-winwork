@@ -10,6 +10,9 @@ Item {
     property var payload: ({})
     readonly property bool active: state === "active"
     property int remain: 0
+    readonly property string kind: payload.reject || "action"   // 거절 선택지: action | plan | rule
+    property bool fixing: false
+    function focusReject() { (root.kind === "rule" ? reject : fix).forceActiveFocus() }   // Enter가 승인이 되지 않게
     readonly property string targetName: {   // "대상: X" 줄은 칩으로 보인다
         var ls = payload.lines || []
         for (var i = 0; i < ls.length; i++) if (ls[i].indexOf("대상: ") === 0) return ls[i].substring(4)
@@ -17,8 +20,8 @@ Item {
     }
     readonly property var bodyLines: (payload.lines || []).filter(function (l) { return l.indexOf("대상: ") !== 0 })
     implicitHeight: card.height
-    onActiveChanged: if (active) { reject.forceActiveFocus() }
-    Component.onCompleted: if (active) reject.forceActiveFocus()
+    onActiveChanged: if (active) { root.focusReject() }
+    Component.onCompleted: if (active) root.focusReject()
     Timer {
         interval: 1000; repeat: true; running: root.active && !!root.payload.expires_at; triggeredOnStart: true
         onTriggered: root.remain = Math.max(0, Math.floor(root.payload.expires_at - Date.now() / 1000))
@@ -75,19 +78,32 @@ Item {
                     }
                 }
             }
-            AppTextField {
-                id: why
-                Layout.fillWidth: true; visible: root.active
-                placeholderText: "거절할 때 이유를 적으면 AI가 읽고 고칩니다(선택)"
-                font.family: Theme.fontFamily; font.pixelSize: Theme.fs
+            RowLayout {   // '고쳐서 다시'를 고른 뒤에만: 무엇을 고칠지(선택)
+                visible: root.active && root.fixing; spacing: 8; Layout.fillWidth: true
+                AppTextField {
+                    id: why; objectName: "approveWhy"
+                    Layout.fillWidth: true
+                    placeholderText: "무엇을 고칠까요? (비워 두면 AI가 물어봅니다)"
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.fs
+                    onAccepted: controller.decide(root.cardId, false, why.text, "fix")
+                }
+                AppButton { objectName: "approveSendFix"; text: "보내기"; onClicked: controller.decide(root.cardId, false, why.text, "fix") }
             }
-            RowLayout {
+            Flow {
                 visible: root.active; spacing: 8; Layout.fillWidth: true
-                AppButton { id: reject; text: "거절"; onClicked: controller.decide(root.cardId, false, why.text) }
-                AppButton { text: "승인"; primary: true; iconName: "check"; onClicked: controller.decide(root.cardId, true, "") }
-                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
-                       text: controller.settingsMap.allow_real_input ? "" : "기다리는 동안 마우스·키보드는 계속 쓰셔도 됩니다" }
+                AppButton { id: reject; objectName: "approveNo"; visible: root.kind === "rule"; text: "안 함"
+                            onClicked: controller.decide(root.cardId, false, "", "") }
+                AppButton { id: fix; objectName: "approveFix"; visible: root.kind !== "rule"; text: "고쳐서 다시"
+                            onClicked: { root.fixing = true; why.forceActiveFocus() } }
+                AppButton { objectName: "approveSkip"; visible: root.kind === "action"; text: "이 동작만 건너뛰기"
+                            onClicked: controller.decide(root.cardId, false, "", "skip") }
+                AppButton { objectName: "approveStop"; visible: root.kind !== "rule"; text: "작업 중단"
+                            onClicked: controller.decide(root.cardId, false, "", "stop") }
+                AppButton { objectName: "approveYes"; text: "승인"; primary: true; iconName: "check"; onClicked: controller.decide(root.cardId, true, "") }
             }
+            Text { visible: root.active && !controller.settingsMap.allow_real_input; Layout.fillWidth: true; wrapMode: Text.Wrap
+                   color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
+                   text: "기다리는 동안 마우스·키보드는 계속 쓰셔도 됩니다" }
             Text {
                 visible: !root.active
                 text: (root.state === "answered" ? "✓ " : "– ") + (root.summary || (root.state === "cancelled" ? "취소됨" : "시간이 지나 만료됨"))

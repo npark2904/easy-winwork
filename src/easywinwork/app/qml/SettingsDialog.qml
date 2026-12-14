@@ -153,7 +153,7 @@ Dialog {
                              text: checked ? "묻지 않고 전환" : "카드로 묻기" }
                 }
                 Line {}
-                Head { text: "대화 학습 사용 끄기" }
+                Head { text: wizard.privacy.corporate ? "데이터 보안" : "대화 학습 사용 끄기" }
                 PrivacyBox { prefix: "set"; Layout.fillWidth: true }
             }
 
@@ -182,6 +182,12 @@ Dialog {
                     Label { text: "실제 키보드·마우스 입력" }
                     AppSwitch { objectName: "setRealInput"; checked: dlg.s.allow_real_input; onToggled: controller.setSetting("allow_real_input", checked)
                              text: checked ? "허용(창이 앞으로 나옴)" : "금지(창 메시지만)" }
+                    Label { text: "긴 글은 붙여넣기" }
+                    AppSwitch { objectName: "setClipboardPaste"; checked: dlg.s.allow_clipboard_paste; onToggled: controller.setSetting("allow_clipboard_paste", checked)
+                             text: checked ? "사용(클립보드를 잠깐 쓰고 되돌림)" : "사용 안 함(한 글자씩 입력)" }
+                    Label { text: "일반 모드 브라우저" }
+                    AppSwitch { objectName: "setGeneralBrowser"; checked: dlg.s.allow_general_browser; onToggled: controller.setSetting("allow_general_browser", checked)
+                             text: checked ? "조작 허용(정확도 낮음)" : "읽기만(권장)" }
                     Label { text: "허용 앱(쉼표로 구분)" }
                     AppTextField { objectName: "setAllowedApps"; Layout.fillWidth: true; text: dlg.s.allowed_apps; placeholderText: "비우면 화면 지도가 있는 모든 앱"
                                 onTextEdited: controller.setSetting("allowed_apps", text); font.family: Theme.fontFamily }

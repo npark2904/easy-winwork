@@ -5,16 +5,17 @@
 from __future__ import annotations
 
 import contextlib
+import threading
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from ..automation.client import WorkerClient, WorkerError, launch_worker
+from ..automation.client import BrowserWindowClient, WorkerClient, WorkerError, launch_worker
 from ..automation.screenmap import MAPS_DIR
 from .settings import Settings
 from .toolexec import Target, ToolExecutor
-from .types import UserIO
+from .types import Event, UserIO
 
 
 def known_apps(maps_dir: Path = MAPS_DIR) -> dict[str, dict]:
@@ -34,6 +35,7 @@ def known_apps(maps_dir: Path = MAPS_DIR) -> dict[str, dict]:
 
 
 WEB_WAIT = 3.0  # 브라우저 창을 대상으로 고를 때 확장이 연결되기를 기다리는 시간(초). 호스트는 0.5초마다 브리지를 찾는다
+READ_WEB_WAIT = 30.0  # 참조 창을 웹 모드로 붙일 때 허용 창을 기다리는 시간(초). 누르지 않으면 화면 읽기로
 
 
 def is_browser_window(hwnd: int) -> bool:
@@ -88,6 +90,8 @@ class AgentSession:
         self.settings = settings or Settings()
         self.targets: list[Target] = []
         self.clients: list[WorkerClient] = []
+        self._browsers: dict[str, WorkerClient] = {}  # 브라우저 종류 → 연결을 붙든 워커. 앱이 도는 동안 남긴다
+        self._browser_lock = threading.Lock()  # 창을 잇달아 골라도 연결(허용 창)은 하나만
         self.last_excel_note = ""  # 엑셀 COM 연결이 안 돼 일반 모드로 넘어갔을 때의 이유(GUI 안내용)
         self.rules = None  # RuleStore(GUI·콘솔이 설정). 없으면 규칙 사전 기능을 끈다
         self.conversation_name = ""
@@ -198,11 +202,15 @@ class AgentSession:
             self.execu.remove_target(name)
         return True
 
+    def general_browser_blocked(self, t) -> bool:
+        """웹 모드가 아닌 Chrome·Edge 창은 조작 정확도가 낮아 읽기만 한다(설정에서 예외를 켤 수 있다)."""
+        return t is not None and bool(t.browser) and not t.web and not self.settings.allow_general_browser
+
     def set_access(self, name: str, access: str) -> bool:
         t = self.find_target(name)
         if t is None:
             return False
-        t.access = "read" if access == "read" else "write"
+        t.access = "read" if access == "read" or self.general_browser_blocked(t) else "write"
         if self.execu is not None:
             self.execu.set_access(name, t.access)
         return True
@@ -231,13 +239,49 @@ class AgentSession:
         from ..winpick.wininfo import window_info
 
         w = window_info(int(hwnd))
+        self._announce_prompt(w.hwnd)
         res = self.add_target(w.hwnd, find_app_for_window(w.cls, w.title), bool(w.needs_admin), title_hint=w.title, access=access)
+        t = self.find_target(res.get("name", ""))
+        if access == "write" and t is not None and t.browser and not t.web:  # '창 추가'처럼 내 브라우저 연결까지 잇는다
+            return self.upgrade(t.name)
         if self.on_windows_changed:
             try:
                 self.on_windows_changed()
             except Exception:  # noqa: BLE001
                 pass
-        return {"name": res.get("name", ""), "description": (self.find_target(res.get("name", "")) or Target("", None)).description}
+        t = self.find_target(res.get("name", ""))
+        return {"name": res.get("name", ""), "description": t.description if t else "", "access": t.access if t else access}
+
+    def upgrade(self, name: str) -> dict:
+        """참조 전용 창을 조작으로 바꾼다(사용자가 확인한 뒤에 부른다). 화면 읽기로 붙어 있던 Chrome·Edge 창은
+        내 브라우저 연결(웹 모드)로 바꿔 붙인다. 연결할 수 없으면 읽기 그대로 두고(설정에서 허용했으면 일반 모드로 조작) 이유를 note에 둔다."""
+        t = self.find_target(name)
+        if t is None:
+            raise KeyError("없는 대상입니다: %s" % name)
+        note = ""
+        if t.generic and not (t.web or t.excel) and t.hwnd and (t.browser or browser_kind(t.hwnd)):
+            self._announce_prompt(t.hwnd)
+            try:
+                name = self.connect_my_browser(t.hwnd, t.title).get("name") or name
+                self.set_access(name, "write")
+            except Exception as e:  # noqa: BLE001 - 연결에 실패하면 설정에 따라 일반 모드 조작 또는 읽기
+                self.set_access(name, "write")
+                if t.access == "write":
+                    note = ("브라우저 연결(웹 모드)은 하지 못해 화면 조작(일반 모드)으로 씁니다: %s 설정 → 브라우저 연결을 켜면 "
+                            "마우스를 쓰지 않고 정확히 입력할 수 있다고 사용자에게 안내하세요." % e)
+                else:
+                    note = ("브라우저 연결(웹 모드)을 하지 못해 읽기만 합니다: %s 웹 모드가 아닌 브라우저는 조작하지 않습니다. "
+                            "설정 → 브라우저 연결을 켜면 조작할 수 있다고 사용자에게 안내하세요." % e)
+        else:
+            self.set_access(name, "write")
+        if self.on_windows_changed:
+            with contextlib.suppress(Exception):
+                self.on_windows_changed()
+        found = self.find_target(name)
+        out = {"name": name, "description": found.description if found else "", "access": found.access if found else "write"}
+        if note:
+            out["note"] = note
+        return out
 
     # ------------------------------------------------------------ 대상
     def add_target(self, hwnd: int, app: str | None, elevated: bool = False, name: str | None = None,
@@ -249,7 +293,12 @@ class AgentSession:
         old = next((t for t in self.targets if t.hwnd and t.hwnd == int(hwnd)), None)
         if old is not None:  # 이미 쓰는 창이면 새로 연결하지 않고 권한만 바꾼다
             self.set_access(old.name, access)
-            return {"title": title_hint, "name": old.name, "access": old.access, "already": True}
+            return {"title": title_hint, "name": old.name, "access": old.access, "already": True,
+                    "limited": access == "write" and self.general_browser_blocked(old)}
+        if access == "read" and app is None and not elevated:  # 참조로 고른 Chrome·Edge도 되면 웹 모드로(화면 밖까지 정확히 읽음)
+            res = self._try_reading_web(int(hwnd), title_hint)
+            if res is not None:
+                return res
         program = self.window_name(int(hwnd), app) or app or ""  # 프로그램 이름(화면 지도 앱 id 또는 exe 이름)
         if name is None:  # 창 이름은 '창 제목 — 프로그램'(열린 창 목록에 보이는 글과 같게)
             name = self.display_name(title_hint, program)
@@ -261,7 +310,7 @@ class AgentSession:
                 return res
         browser_win = generic and is_browser_window(hwnd)
         if browser_win and self.settings.use_web_extension:
-            web_client, web_res = self._try_web(hwnd, name, title_hint, elevated)
+            web_client, web_res = self._try_web(hwnd, name, title_hint, elevated, access)
             if web_res is not None:
                 web_res["name"] = self.targets[-1].name
                 return web_res
@@ -278,17 +327,22 @@ class AgentSession:
             client.close()
             raise
         self.clients.append(client)
-        if self.settings.allow_real_input:
-            client.request("set_allow_foreground", allow=True)
+        self._send_input_options(client)
         title = res.get("title", title_hint)
+        limited = False
         if generic:
             desc = "창 '%s' (일반 모드, 화면 지도 없음. 조작 방식: %s)" % (title, res.get("adapter", ""))
             t = self._register(Target(name or "프로그램", client, desc, generic=True, access=access, hwnd=int(hwnd), title=title,
-                                      program=program))
+                                      program=program, browser=(browser_kind(hwnd) or "") if browser_win else ""))
+            if access != "read" and self.general_browser_blocked(t):
+                self.set_access(t.name, "read")
+                limited = True
         else:
             t = self._register(Target(name or app, client, "창 '%s' (화면 지도: %s)" % (title, app), access=access, hwnd=int(hwnd), title=title,
                                       program=program or app))
         res["name"], res["access"] = t.name, t.access
+        if limited:
+            res["limited"] = True
         if generic and is_excel_window(hwnd) and self.last_excel_note:
             res["warning"] = ("엑셀에 직접 붙지 못해 일반 모드(화면 읽기)로 연결했습니다: %s 셀 값을 정확히 읽고 쓰려면 문제를 해결한 뒤 창을 다시 추가하세요."
                               % self.last_excel_note)
@@ -319,7 +373,25 @@ class AgentSession:
         r["name"], r["access"] = t.name, t.access
         return r
 
-    def _try_web(self, hwnd: int, name: str | None, title_hint: str, elevated: bool):
+    def _try_reading_web(self, hwnd: int, title_hint: str):
+        """참조 창: 브라우저 연결이 켜져 있으면 웹 모드(읽기 전용)로 붙인다. 안 되면 None(안내 없이 화면 읽기로 넘어간다)."""
+        if self.settings.use_web_extension or self.settings.allowed_apps or not browser_kind(hwnd):
+            return None
+        try:
+            return self.connect_my_browser(hwnd, title_hint, wait=READ_WEB_WAIT, access="read")
+        except Exception:  # noqa: BLE001 - 설정이 꺼져 있거나 허용하지 않음
+            return None
+
+    def _announce_prompt(self, hwnd: int) -> None:
+        """AI가 요청한 창에서 브라우저의 허용 창이 뜨게 될 때 대화창에 알린다(직접 고른 창은 화면이 알린다)."""
+        from ..web import mybrowser as MB
+
+        kind = browser_kind(hwnd)
+        with contextlib.suppress(Exception):
+            if kind and MB.status(kind)["state"] == "ready" and not self.browser_open(hwnd):
+                self.io.event(Event("notice", {"level": "warn", "text": "브라우저에 **허용** 창이 뜨면 눌러 주세요(앱·브라우저를 켠 뒤 처음 한 번)."}))
+
+    def _try_web(self, hwnd: int, name: str | None, title_hint: str, elevated: bool, access: str = "write"):
         """브라우저 창: 확장이 연결돼 있으면 web 모드로 대상에 넣는다. (워커 클라이언트, 결과 또는 None). 결과가 None이면
         워커는 일반 모드 연결에 그대로 쓴다(확장 없음·연결 실패)."""
         client = launch_worker("admin" if elevated else "normal", "generic")
@@ -330,24 +402,23 @@ class AgentSession:
         if not r.get("connected"):
             return client, None
         self.clients.append(client)
-        if self.settings.allow_real_input:
-            client.request("set_allow_foreground", allow=True)
+        self._send_input_options(client)
         desc = "브라우저 탭 (웹 모드: 확장으로 DOM을 읽고 조작, 화면 지도 없음. 브라우저: %s)" % ((r.get("extension") or {}).get("browser") or "?")
-        self._register(Target(name or "브라우저", client, desc, generic=True, web=True, hwnd=int(hwnd), title="브라우저",
+        self._register(Target(name or "브라우저", client, desc, generic=True, web=True, access=access, hwnd=int(hwnd), title="브라우저",
                               program="브라우저"))
         return client, r
 
-    def connect_my_browser(self, hwnd: int, title_hint: str = "", wait: float = 90.0, status_fn=None) -> dict:
+    def connect_my_browser(self, hwnd: int, title_hint: str = "", wait: float = 90.0, status_fn=None, access: str = "write") -> dict:
         """사용자의 평소 브라우저 창 하나를 로그인 그대로 웹 모드 대상으로 추가한다(고른 창의 탭만).
 
-        브라우저의 허용 스위치가 켜져 있어야 한다(앱이 대신 켜지 않는다). 연결할 때 브라우저가 허용 창을 띄우므로
-        사용자가 누를 때까지 최대 wait초 기다린다. 명세: doc/WEB_BROWSER.md
+        브라우저의 허용 스위치가 켜져 있어야 한다(앱이 대신 켜지 않는다). 브라우저에 처음 연결할 때 허용 창이 뜨므로
+        사용자가 누를 때까지 최대 wait초 기다린다. 같은 브라우저의 다른 창은 그 연결을 함께 쓴다. 명세: doc/WEB_BROWSER.md
         """
         from ..web import mybrowser as MB
 
         old = next((t for t in self.targets if t.hwnd and t.hwnd == int(hwnd)), None)
-        if old is not None:
-            self.set_access(old.name, "write")
+        if old is not None and old.web:
+            self.set_access(old.name, access)
             return {"title": title_hint, "name": old.name, "access": old.access, "already": True}
         kind = browser_kind(hwnd)
         if kind is None:
@@ -356,25 +427,53 @@ class AgentSession:
         if st["state"] != "ready":
             raise WorkerError({"code": "browser_not_ready", "state": st["state"],
                                "message": "%s에서 원격 디버깅 허용을 아직 켜지 않았거나 브라우저가 꺼져 있습니다(상태: %s)." % (st["name"], st["state"])})
-        client = launch_worker("normal", "generic")
-        try:
-            res = client.request("attach_mybrowser", port=st["port"], path=st["path"], hwnd=int(hwnd),
-                                 allow_screenshots=bool(self.settings.allow_screenshots), wait=float(wait))
-            if not res.get("connected"):
-                raise WorkerError({"code": res.get("error") or "browser_unreachable", "message": res.get("adapter", "내 브라우저에 연결하지 못했습니다")})
-        except Exception:
-            client.close()
-            raise
-        self.clients.append(client)
-        if self.settings.allow_real_input:
-            client.request("set_allow_foreground", allow=True)
+        with self._browser_lock:
+            shared, res = self._attach_browser(kind, st, int(hwnd), float(wait))
+        if not res.get("connected"):
+            raise WorkerError({"code": res.get("error") or "browser_unreachable", "message": res.get("adapter", "내 브라우저에 연결하지 못했습니다")})
+        if old is not None:  # 화면 읽기로 붙어 있던 같은 창은 웹 모드 연결로 바꾼다
+            self.remove_target(old.name)
+        if shared not in self.clients:
+            self.clients.append(shared)  # 중지·재개·설정은 이 워커에도 보낸다
+            self._send_input_options(shared)
+        client = BrowserWindowClient(shared, int(hwnd))
         program = st["name"]
         desc = ("내 브라우저 창 (웹 모드: 로그인된 평소 브라우저에서 이 창의 탭만 페이지 요소(DOM)로 읽고 조작, 화면 지도 없음. 브라우저: %s)"
                 % res.get("extension", {}).get("browser", program))
-        t = self._register(Target(self.display_name(title_hint, program), client, desc, generic=True, web=True, access="write",
+        t = self._register(Target(self.display_name(title_hint, program), client, desc, generic=True, web=True, access=access,
                                   hwnd=int(hwnd), title=title_hint, program=program))
         res["name"], res["access"] = t.name, t.access
         return res
+
+    def _attach_browser(self, kind: str, st: dict, hwnd: int, wait: float) -> tuple:
+        """그 브라우저의 연결을 붙든 워커(없거나 죽었으면 새로 띄움)에 창 하나를 붙인다."""
+        for attempt in (0, 1):
+            held = self._browsers.get(kind)
+            worker = held or launch_worker("normal", "generic")
+            self._browsers[kind] = worker  # 창 고르기에 실패해도 허용받은 연결은 둔다
+            try:
+                return worker, worker.request("attach_mybrowser", port=st["port"], path=st["path"], hwnd=hwnd,
+                                              allow_screenshots=bool(self.settings.allow_screenshots), wait=wait)
+            except (OSError, EOFError):  # 워커가 끝나 있었다
+                self._browsers.pop(kind, None)
+                self.clients = [c for c in self.clients if c is not worker]
+                worker.close()
+                if attempt or not held:
+                    raise
+        raise AssertionError("unreachable")
+
+    def browser_open(self, hwnd: int, status_fn=None) -> bool:
+        """이 창의 브라우저에 이미 허용받은 연결이 있는가(있으면 허용 창이 뜨지 않는다)."""
+        from ..web import mybrowser as MB
+
+        held = self._browsers.get(browser_kind(hwnd) or "") if self._browsers else None
+        if held is None or self._browser_lock.locked():
+            return False
+        try:
+            st = (status_fn or MB.status)(browser_kind(hwnd))
+            return st["state"] == "ready" and bool(held.control("browser_state", port=st["port"], path=st["path"])["open"])
+        except Exception:  # noqa: BLE001 - 모르면 안내를 띄우는 쪽
+            return False
 
     def open_web_browser(self, url: str | None = None) -> dict:
         """전용 브라우저(Edge/Chrome, 전용 프로필)를 띄우거나 재사용하고, 그 브라우저를 웹 모드 대상으로 추가한다.
@@ -403,13 +502,26 @@ class AgentSession:
         return res
 
     def clear_targets(self) -> None:
+        kept = list(self._browsers.values())  # 내 브라우저 연결은 남긴다(새 대화에서 허용 창이 다시 뜨지 않게)
+        for t in self.targets:
+            if isinstance(t.client, BrowserWindowClient):
+                t.client.close()
         for c in self.clients:
+            if c in kept:
+                continue
             try:
                 c.close()
             except Exception:  # noqa: BLE001
                 pass
         self.clients, self.targets = [], []
         self.execu = None
+
+    def _send_input_options(self, client) -> None:
+        """새로 띄운 워커에 실제 입력 설정을 알린다(워커 기본값: 실제 입력 금지, 붙여넣기 허용)."""
+        if self.settings.allow_real_input:
+            client.request("set_allow_foreground", allow=True)
+        if not self.settings.allow_clipboard_paste:
+            client.request("set_allow_paste", allow=False)
 
     # ------------------------------------------------------------ AI 연결
     def make_runner(self, stream: bool = True, dynamic: bool = False):
@@ -422,6 +534,7 @@ class AgentSession:
         for c in self.clients:  # 설정이 바뀌었을 수 있다
             try:
                 c.request("set_allow_foreground", allow=bool(self.settings.allow_real_input))
+                c.request("set_allow_paste", allow=bool(self.settings.allow_clipboard_paste))
             except Exception:  # noqa: BLE001
                 pass
         if dynamic:
@@ -434,6 +547,7 @@ class AgentSession:
             execu = ToolExecutor(self.targets, self.io)
         execu.allow_screenshots = self.settings.allow_screenshots
         execu.preapprove_plan = self.settings.preapprove_plan
+        execu.allow_general_browser = self.settings.allow_general_browser
         execu.store = self.attachments()
         execu.runner = self.code_runner
         execu.allow_code = self.settings.allow_attachment_code
@@ -480,3 +594,10 @@ class AgentSession:
 
             shutil.rmtree(self.attach_store.root, ignore_errors=True)
         self.clear_targets()
+        for worker in self._browsers.values():
+            proc = getattr(worker, "proc", None)
+            if self._browser_lock.locked() and proc is not None:  # 허용 창을 기다리는 중이면 90초를 붙잡지 않는다
+                proc.kill()
+            with contextlib.suppress(Exception):
+                worker.close()
+        self._browsers = {}

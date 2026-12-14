@@ -43,7 +43,7 @@ class IO:
         self.asked.append((q, options))
         return self.answer if self.answer in options else options[0]
 
-    def approve(self, title, lines):
+    def approve(self, title, lines, reject="action"):
         return True, ""
 
 
@@ -181,3 +181,128 @@ def test_two_real_windows_at_once_with_real_workers(mock, mock_general):
         assert "error" not in j(ex.run("get_state", {}))
     finally:
         ses.clear_targets()
+
+
+class UpSvc(Svc):
+    def upgrade(self, name):
+        self.ex.set_access(name, "write")
+        self.attached.append((name, "upgrade"))
+        return {"name": name, "description": "d"}
+
+
+def test_request_window_upgrades_read_only_window_after_user_confirms():
+    ex, io = make([Target("문서 A", FW("m"), "y", generic=True, access="read")])
+    ex.windows = UpSvc(ex)
+    r = ex.run("win_click", {"program": "문서 A", "label": "x"})
+    assert "request_window" in j(r)["error"]["message"]
+    io.approve = lambda title, lines: (False, "")
+    out = j(ex.run("request_window", {"reason": "스크롤", "mode": "write", "program": "문서 A"}))
+    assert out["error"]["code"] == "user_declined" and ex.targets["문서 A"].access == "read"
+    io.approve = lambda title, lines: (True, "")
+    out = j(ex.run("request_window", {"reason": "스크롤", "mode": "write", "program": "문서 A"}))
+    assert out["upgraded"] and ex.targets["문서 A"].access == "write" and not io.asked
+
+
+def test_request_window_lists_read_only_window_among_choices():
+    """어느 창인지 못 알아낸 경우에도 보기에 참조 전용 창이 나온다(예전에는 사용 중이라 빠졌다)."""
+    ex, io = make([Target("문서 A", FW("m"), "y", generic=True, access="read")])
+    ex.windows = UpSvc(ex)
+    io.answer = "문서 A (지금 읽기만 → 조작으로 바꿈)"
+    out = j(ex.run("request_window", {"reason": "스크롤", "mode": "write"}))
+    assert io.answer in io.asked[0][1] and out["upgraded"] and ex.targets["문서 A"].access == "write"
+
+
+def test_session_upgrade_of_browser_window_connects_web_mode_or_explains(monkeypatch):
+    import easywinwork.agent.session as S
+
+    ses = AgentSession(IO())
+    ses._register(Target("크롬", FW("c"), "", generic=True, access="read", hwnd=5, title="Jira"))
+    monkeypatch.setattr(S, "browser_kind", lambda h: "chrome")
+    called = []
+    monkeypatch.setattr(ses, "connect_my_browser", lambda h, t: called.append((h, t)) or {"name": "크롬"})
+    assert ses.upgrade("크롬") == {"name": "크롬", "description": "", "access": "write"} and called == [(5, "Jira")]
+
+    def fail(h, t):
+        raise RuntimeError("설정 안 됨.")
+
+    monkeypatch.setattr(ses, "connect_my_browser", fail)
+    ses.find_target("크롬").browser = "chrome"
+    ses.set_access("크롬", "read")
+    out = ses.upgrade("크롬")  # 웹 모드로 못 붙으면 읽기 그대로
+    assert "읽기만" in out["note"] and out["access"] == "read" and ses.find_target("크롬").access == "read"
+    ses.settings.allow_general_browser = True  # 예외를 켜면 화면 조작
+    out = ses.upgrade("크롬")
+    assert "일반 모드" in out["note"] and ses.find_target("크롬").access == "write"
+
+
+def test_window_picked_for_ai_with_write_access_connects_web_mode(monkeypatch):
+    """AI의 request_window로 브라우저 창을 조작으로 받으면 '창 추가'처럼 내 브라우저 연결까지 잇는다. 읽기는 연결하지 않는다."""
+    import easywinwork.agent.session as S
+    import easywinwork.winpick.wininfo as WI
+
+    class Win:
+        hwnd, cls, title, needs_admin = 7, "Chrome_WidgetWin_1", "Jira - Chrome", False
+
+    ses = AgentSession(IO())
+    monkeypatch.setattr(WI, "window_info", lambda h: Win)
+    monkeypatch.setattr(S, "browser_kind", lambda h: "chrome")
+
+    def add(hwnd, app, elevated=False, name=None, title_hint="", access="write"):
+        t = ses._register(Target("크롬", FW("c"), "", generic=True, access=access, hwnd=hwnd, title=title_hint, browser="chrome"))
+        return {"name": t.name}
+
+    called = []
+    monkeypatch.setattr(ses, "add_target", add)
+    monkeypatch.setattr(ses, "connect_my_browser", lambda h, t: called.append(h) or {"name": "크롬"})
+    assert ses.attach(7, "read")["name"] == "크롬" and called == []
+    ses.targets.clear()
+    assert ses.attach(7, "write")["name"] == "크롬" and called == [7]
+
+
+def test_reject_choice_decides_what_happens_next():
+    from easywinwork.agent.types import Rejection
+
+    class AskIO(IO):
+        choice = Rejection("", "skip")
+
+        def approve(self, title, lines, reject="action"):
+            return False, self.choice
+
+    class Danger(FW):
+        def call_tool(self, name, **a):
+            if "approval" not in a:
+                return {"ok": False, "error": {"code": "needs_approval", "action": "win_key:ENTER 키 입력"}}
+            return {"ok": True}
+
+    io = AskIO()
+    ex = ToolExecutor([Target("m", Danger("m"), "", generic=True)], io, catalogs=CAT)
+    for kind, word in (("skip", "나머지 작업은 계속"), ("fix", "고쳐서 다시"), ("", "다시 시도하지 마세요")):
+        io.choice = Rejection("이유", kind)
+        e = j(ex.run("win_key", {"key": "enter"}))["error"]
+        assert e["code"] == "user_declined" and e["choice"] == kind and word in e["message"] and e["feedback"] == "이유"
+    io.choice = Rejection("", "stop")
+    assert "작업 중단" in j(ex.run("win_key", {"key": "enter"}))["error"]["message"]
+    r = ex.run("win_state", {})
+    assert r.is_error and j(r)["error"]["code"] == "stopped"  # 중단한 요청에서는 어떤 도구도 실행하지 않는다
+    ex.begin_request()
+    io.choice = Rejection("", "skip")
+    assert j(ex.run("win_state", {}))["error"]["code"] != "stopped"  # 새 요청에서는 다시 실행한다
+
+
+def test_browser_window_gets_web_mode_hint_once_and_reading_tools_work_read_only():
+    class Shot(FW):
+        def call_tool(self, name, **a):
+            return {"ok": True, "verified": None, "png_base64": "aaaa"} if name == "win_type" else {"ok": True}
+
+    ex = ToolExecutor([Target("크롬", Shot("c"), "", generic=True, browser="chrome")], IO(), catalogs=CAT)
+    assert j(ex.run("win_type", {"text": "x"}))["error"]["code"] == "read_only_window"  # 기본: 일반 모드 브라우저는 읽기만
+    assert not ex.run("win_uia_text", {}).is_error
+    ex.allow_general_browser = True
+    first, second = ex.run("win_type", {"text": "x"}), ex.run("win_key", {"key": "tab"})
+    assert "use_web_mode" in j(first) and first.images and "use_web_mode" not in j(second)
+    ex.allow_screenshots = False  # 화면 전송을 끄면 확인 그림도 보내지 않는다
+    r = ex.run("win_type", {"text": "x"})
+    assert not r.images and "win_uia_text" in j(r)["hint"]
+    ex.targets["크롬"].access = "read"
+    assert not ex.run("win_uia_text", {}).is_error and not ex.run("win_uia_tree", {}).is_error
+    assert j(ex.run("win_type", {"text": "x"}))["error"]["code"] == "read_only_window"

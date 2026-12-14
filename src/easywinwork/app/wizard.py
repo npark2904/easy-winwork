@@ -2,7 +2,7 @@
 
 - 단계는 **목록(STEPS)** 이다: 새 필수 설정이 생기면 여기에 한 줄 더하고 화면(qml/SetupWizard.qml)에 그 단계의 화면을 더한다.
 - 사용자가 끝낸/건너뛴 단계는 설정(`wizard_steps`)에 기록한다. 다음 실행부터는 기록이 없는 필수 단계만 마법사로 띄운다.
-- 이미 된 단계(로그인됨·브라우저 설정됨·학습 끄기 확인함)는 자동으로 통과한다.
+- 이미 된 단계(브라우저 설정됨·학습 끄기 확인함)는 자동으로 통과한다. AI 연결 단계는 로그인돼 있어도 한 번은 보인다(AI를 고르는 자리).
 - 앱이 계정·브라우저 설정을 대신 바꾸지 않는다. 링크만 기본 브라우저로 연다.
 """
 from __future__ import annotations
@@ -61,10 +61,19 @@ PRIVACY = {
                  "④ Esc로 나온 뒤 창을 닫습니다. 다시 켜는 것도 같은 방법입니다.",
         "doc_url": "https://antigravity.google/terms",
         "doc_button": "약관 보기",
-        "note": "끄면 Antigravity의 일부 타사 모델(Claude 고급 모델 등)을 쓸 수 없습니다. 이 앱은 Gemini 모델만 쓰므로 영향이 없습니다.",
+        "note": "끄면 Antigravity의 일부 타사 모델(Claude 고급 모델 등)을 쓸 수 없습니다. 이 앱은 Gemini 모델만 쓰므로 영향이 없습니다. "
+                "Google Cloud 프로젝트·Gemini Enterprise처럼 회사와 계약한 계정은 회사 정책을 따릅니다.",
     },
 }
 COMMERCIAL_NOTE = "회사(기업) 요금제와 API는 기본적으로 대화를 AI 학습에 쓰지 않습니다."
+# 로그인 상태가 알려 주는 요금제 값이 이 중 하나면 회사 요금제로 본다(끄기 안내 대신 회사 정책 안내). 모르는 값은 개인 요금제로 본다.
+CORPORATE_PLANS = ("team", "enterprise")
+CORPORATE_TEXT = ("회사 요금제입니다. 대화는 기본적으로 AI 학습에 쓰이지 않으며, "
+                  "데이터 보관·처리는 회사 계약과 관리자 정책을 따릅니다.")
+
+
+def is_corporate(provider: str, plan: str) -> bool:
+    return provider == "claude_cli" and (plan or "").strip().lower() in CORPORATE_PLANS
 
 
 def provider_list() -> list[dict]:
@@ -77,24 +86,46 @@ def provider_list() -> list[dict]:
     return out
 
 
-def privacy_for(provider: str) -> dict:
-    return {"terminal": False, "steps": "", "doc_button": "공식 도움말", **PRIVACY.get(provider, PRIVACY["claude_cli"]), "commercial": COMMERCIAL_NOTE}
+def privacy_for(provider: str, plan: str = "") -> dict:
+    d = {"terminal": False, "steps": "", "doc_button": "공식 도움말", **PRIVACY.get(provider, PRIVACY["claude_cli"]),
+         "commercial": COMMERCIAL_NOTE, "corporate": is_corporate(provider, plan)}
+    if d["corporate"]:  # 끌 설정이 없다: 안내만 하고 링크·확인 단추를 두지 않는다
+        d.update(text=CORPORATE_TEXT, steps="", note="", commercial="", doc_url="")
+    return d
 
 
 def auto_done(step_id: str, ctx: dict) -> bool:
-    """사용자가 아무것도 하지 않아도 이미 된 단계인가. ctx: auth_ok, provider, training_ack(목록), browser_ready."""
+    """사용자가 아무것도 하지 않아도 이미 된 단계인가. ctx: auth_ok, provider, plan, training_ack·corp_notice(목록), browser_ready."""
     if step_id == "ai":
         return bool(ctx.get("auth_ok"))
     if step_id == "privacy":
-        return ctx.get("provider") in (ctx.get("training_ack") or [])
+        p = ctx.get("provider")
+        if p in (ctx.get("training_ack") or []):
+            return True
+        # 회사 정책 안내를 이미 본 제공사: 지금도 회사 요금제이거나, 로그인 전이라 알 수 없으면 다시 묻지 않는다
+        return p in (ctx.get("corp_notice") or []) and (is_corporate(p, ctx.get("plan", "")) or not ctx.get("auth_ok"))
     if step_id == "browser":
         return bool(ctx.get("browser_ready"))
     return False
 
 
 def pending_ids(recorded: dict, ctx: dict) -> list[str]:
-    """지금 마법사로 보여 줄 필수 단계: 기록이 없고 아직 안 된 것."""
-    return [s.id for s in STEPS if s.required and s.id not in recorded and not auto_done(s.id, ctx)]
+    """지금 마법사로 보여 줄 필수 단계: 기록이 없고 아직 안 된 것.
+    AI 연결은 로그인돼 있어도 기록이 없으면 보인다. 학습 안내를 '완료'한 뒤 제공사·계정이 바뀌면 다시 보인다('나중에'는 다시 묻지 않음)."""
+    out = []
+    for s in STEPS:
+        if not s.required:
+            continue
+        rec = recorded.get(s.id)
+        if s.id == "ai":
+            show = rec is None
+        elif s.id == "privacy":
+            show = not auto_done(s.id, ctx) and (rec is None or (rec == "done" and bool(ctx.get("provider"))))
+        else:
+            show = rec is None and not auto_done(s.id, ctx)
+        if show:
+            out.append(s.id)
+    return out
 
 
 class SetupWizard(QObject):
@@ -129,12 +160,15 @@ class SetupWizard(QObject):
     def _ctx(self) -> dict:
         s = self.c.settings
         return {"auth_ok": self.c._auth_ok, "provider": s.ai_provider, "training_ack": s.training_ack,
+                "plan": self.c._auth_plan, "corp_notice": s.corp_notice,
                 "browser_ready": any(r["state"] == "ready" for r in self.c._browser_rows)}
 
     def _state_of(self, sid: str) -> str:
         if sid == "finish":
             return "todo"
         rec = self._recorded().get(sid)
+        if sid == "privacy" and rec == "done" and not auto_done(sid, self._ctx()):
+            return "todo"  # 다른 제공사·계정에서 끝낸 것
         if rec:
             return rec
         return "done" if auto_done(sid, self._ctx()) else "todo"
@@ -165,7 +199,12 @@ class SetupWizard(QObject):
         out = []
         for i, sid in enumerate(self._ids):
             st = STEP_BY_ID[sid]
-            out.append({"id": sid, "title": st.title, "why": st.why, "state": self._state_of(sid), "current": i == self._idx})
+            title, why = st.title, st.why
+            if sid == "privacy" and self._corporate():
+                title, why = "데이터 보안", "회사 요금제는 따로 끌 설정이 없습니다. 확인하고 다음으로 넘어가세요."
+            elif sid == "ai" and self.c._auth_ok:
+                why = "이미 로그인되어 있습니다. 쓸 AI를 확인하고 '다음'을 누르세요(다른 AI로 바꿀 수 있습니다)."
+            out.append({"id": sid, "title": title, "why": why, "state": self._state_of(sid), "current": i == self._idx})
         return out
 
     @Property("QVariantList", notify=stepsChanged)
@@ -183,9 +222,12 @@ class SetupWizard(QObject):
     def provider(self):
         return self.c.settings.ai_provider
 
+    def _corporate(self) -> bool:
+        return self.c._auth_ok and is_corporate(self.c.settings.ai_provider, self.c._auth_plan)
+
     @Property("QVariantMap", notify=stepsChanged)
     def privacy(self):
-        return privacy_for(self.c.settings.ai_provider)
+        return privacy_for(self.c.settings.ai_provider, self.c._auth_plan if self.c._auth_ok else "")
 
     @Property(bool, notify=stepsChanged)
     def trainingAcked(self):
@@ -301,8 +343,8 @@ class SetupWizard(QObject):
     def _decide_start(self) -> None:
         self._start_pending = False
         ctx = self._ctx()
-        for s in STEPS:  # 이미 된 단계는 기록해 둔다(다시 묻지 않도록)
-            if s.required and s.id not in self._recorded() and auto_done(s.id, ctx):
+        for s in STEPS:  # 이미 된 단계는 기록해 둔다(다시 묻지 않도록). AI 연결은 사용자가 화면을 본 뒤에 기록한다
+            if s.required and s.id != "ai" and s.id not in self._recorded() and auto_done(s.id, ctx):
                 self._recorded()[s.id] = "done"
         todo = pending_ids(self._recorded(), ctx)
         self._save()
@@ -331,7 +373,7 @@ class SetupWizard(QObject):
     def close(self) -> None:
         """마법사를 닫는다(앱은 그대로 쓸 수 있다). 끝내지 않은 필수 단계는 '건너뜀'으로 남는다."""
         for sid in self._ids:
-            if sid != "finish" and sid not in self._recorded():
+            if sid != "finish" and (sid not in self._recorded() or self._state_of(sid) == "todo"):
                 self._record(sid, "done" if self._state_of(sid) == "done" else "skipped")
         self._set_open(False)
 
@@ -354,7 +396,13 @@ class SetupWizard(QObject):
         if sid == "finish":
             self.close()
             return
-        if sid and self._state_of(sid) == "done":
+        if sid == "privacy" and self._corporate():  # 회사 정책 안내는 '다음'이 확인이다(training_ack에는 남기지 않는다)
+            s = self.c.settings
+            if s.ai_provider not in s.corp_notice:
+                s.corp_notice.append(s.ai_provider)
+                self._save()
+            self._record(sid, "done")
+        elif sid and self._state_of(sid) == "done":
             self._record(sid, "done")
         self._advance()
 
@@ -409,15 +457,8 @@ class SetupWizard(QObject):
             self.c.openLink(url)
 
     def _on_state(self) -> None:
-        """로그인·브라우저 상태가 바뀌었을 때: 시작 판단, 그리고 지금 단계가 저절로 끝났으면 넘어간다."""
+        """로그인·브라우저 상태가 바뀌었을 때: 시작 판단, 화면 갱신. 단계는 저절로 넘어가지 않고 '다음' 단추만 켜진다."""
         if self._start_pending and not self.c._auth_text.startswith("확인 중"):
             self._decide_start()
             return
-        if self._open and not self._review:
-            sid = self.current
-            if sid == "ai" and self._state_of(sid) == "done":
-                self._record(sid, "done")
-                self._advance()
-                return
-            # 브라우저 단계는 저절로 넘어가지 않는다: Chrome·Edge를 둘 다 설정할 수 있게 '다음' 단추만 켠다
         self.stepsChanged.emit()

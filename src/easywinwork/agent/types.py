@@ -80,6 +80,18 @@ class PickResponse:
     remember: bool = False  # 화면 지도·규칙 사전에 저장 제안(P5)
 
 
+class Rejection(str):
+    """거절 답: 글(이유, 비어 있을 수 있음)에 사용자가 고른 다음 행동(kind)을 함께 둔다.
+    "fix" 고쳐서 다시 / "skip" 이 동작만 건너뛰기 / "stop" 작업 중단 / "" 선택 없음(중지·시간 초과 등)."""
+
+    kind: str
+
+    def __new__(cls, text: str = "", kind: str = ""):
+        o = super().__new__(cls, text)
+        o.kind = kind
+        return o
+
+
 class UserIO(Protocol):
     """사용자와 주고받기. 콘솔·GUI가 구현한다. 모두 블로킹 호출(별도 스레드에서 불림)."""
 
@@ -89,7 +101,7 @@ class UserIO(Protocol):
         """질문 카드. options가 있으면 그중 하나(또는 사용자가 직접 쓴 답)를 돌려준다."""
         ...
 
-    def approve(self, title: str, lines: list[str]) -> tuple[bool, str]:
+    def approve(self, title: str, lines: list[str], reject: str = "action") -> tuple[bool, str]:
         """승인 카드. (승인 여부, 사용자 의견)"""
         ...
 

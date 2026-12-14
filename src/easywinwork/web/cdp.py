@@ -25,6 +25,16 @@ def _http(port: int, path: str, method: str = "GET", timeout: float = 5.0):
     return json.loads(body) if body.strip().startswith(("{", "[")) else body
 
 
+_INTERNAL_URLS = ("devtools://", "edge://", "chrome://", "chrome-extension://", "chrome-untrusted://")
+_NEW_TAB_URLS = ("chrome://newtab", "chrome://new-tab-page", "edge://newtab")
+NO_TAB_MESSAGE = "조작할 수 있는 탭이 없습니다(설정 같은 브라우저 안내 화면은 조작하지 않습니다). 새 탭이나 웹페이지를 열어 주세요."
+
+
+def is_internal_url(url: str) -> bool:
+    """브라우저 안내·설정 탭(조작 대상이 아님). 새 탭 화면은 주소를 열 수 있는 '빈 탭'이라 조작 대상에 넣는다."""
+    return url.startswith(_INTERNAL_URLS) and not url.startswith(_NEW_TAB_URLS)
+
+
 class Cdp:
     """연결 하나(페이지 또는 브라우저)에 대한 CDP 호출. 이벤트 메시지는 무시한다."""
 
@@ -132,13 +142,12 @@ class CdpBridge:
             items = _http(self.port, "/json/list")
         except Exception:  # noqa: BLE001
             raise BridgeError("extension_disconnected", "%s와 연결이 끊겼습니다(창이 닫혔을 수 있습니다)." % self.LABEL) from None
-        hidden = ("devtools://", "edge://", "chrome://", "chrome-extension://", "chrome-untrusted://")  # 브라우저 안내·설정 탭은 조작 대상이 아님
-        return [t for t in items if t.get("type") == "page" and not str(t.get("url", "")).startswith(hidden)]
+        return [t for t in items if t.get("type") == "page" and not is_internal_url(str(t.get("url", "")))]
 
     def _target_of(self, args: dict) -> tuple[int, dict]:
         tabs = self._targets()
         if not tabs:
-            raise BridgeError("no_tab", "열린 탭이 없습니다.")
+            raise BridgeError("no_tab", NO_TAB_MESSAGE)
         want = args.get("tab")
         if want is not None:
             tid = self._rev.get(int(want))

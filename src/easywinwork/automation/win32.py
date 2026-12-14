@@ -148,12 +148,17 @@ ShowWindow = _f(user32, "ShowWindow", wt.BOOL, HWND, ctypes.c_int)
 SendInput = _f(user32, "SendInput", wt.UINT, wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
 SetCursorPos = _f(user32, "SetCursorPos", wt.BOOL, ctypes.c_int, ctypes.c_int)
 GetCursorPos = _f(user32, "GetCursorPos", wt.BOOL, ctypes.POINTER(POINT))
+GetAsyncKeyState = _f(user32, "GetAsyncKeyState", ctypes.c_short, ctypes.c_int)
 GetSystemMetrics = _f(user32, "GetSystemMetrics", ctypes.c_int, ctypes.c_int)
 VkKeyScanW = _f(user32, "VkKeyScanW", ctypes.c_short, wt.WCHAR)
 MapVirtualKeyW = _f(user32, "MapVirtualKeyW", wt.UINT, wt.UINT, wt.UINT)
 OpenClipboard = _f(user32, "OpenClipboard", wt.BOOL, HWND)
 CloseClipboard = _f(user32, "CloseClipboard", wt.BOOL)
 EmptyClipboard = _f(user32, "EmptyClipboard", wt.BOOL)
+EnumClipboardFormats = _f(user32, "EnumClipboardFormats", wt.UINT, wt.UINT)
+GetClipboardFormatNameW = _f(user32, "GetClipboardFormatNameW", ctypes.c_int, wt.UINT, wt.LPWSTR, ctypes.c_int)
+RegisterClipboardFormatW = _f(user32, "RegisterClipboardFormatW", wt.UINT, wt.LPCWSTR)
+GlobalSize = _f(kernel32, "GlobalSize", ctypes.c_size_t, wt.HGLOBAL)
 GetClipboardData = _f(user32, "GetClipboardData", wt.HANDLE, wt.UINT)
 SetClipboardData = _f(user32, "SetClipboardData", wt.HANDLE, wt.UINT, wt.HANDLE)
 GetClipboardSequenceNumber = _f(user32, "GetClipboardSequenceNumber", wt.DWORD)
@@ -285,6 +290,12 @@ def caption(h) -> str:
 def set_text(h, text: str, timeout_ms=2000) -> bool:
     buf = ctypes.create_unicode_buffer(text)
     return bool(send(h, WM_SETTEXT, 0, ctypes.addressof(buf), timeout_ms))
+
+
+def replace_sel(h, text: str, timeout_ms=2000) -> None:
+    """EM_REPLACESEL: 입력칸의 선택 영역(없으면 커서 자리)에 글을 넣는다. 줄바꿈이 있어도 Enter 키를 누르지 않는다."""
+    buf = ctypes.create_unicode_buffer(text)
+    send(h, 0x00C2, 1, ctypes.addressof(buf), timeout_ms)
 
 
 def rect(h):
@@ -540,9 +551,89 @@ def idle_ms() -> int:
     return (GetTickCount() - last_input_tick()) & 0xFFFFFFFF
 
 
+VK_PACKET = 0xE7  # 우리가 보내는 유니코드 글자(KEYEVENTF_UNICODE)가 이 키로 보인다
+# 한/영·한자 등 입력기 상태 키(0x15~0x1A)는 손을 대지 않아도 '눌림'으로 보인다(한글 입력 상태의 창이 앞에 있을 때). 세지 않는다.
+NOT_HANDS = frozenset({VK_PACKET, *range(0x15, 0x1B)})
+
+
+def cursor_pos() -> tuple[int, int]:
+    p = POINT()
+    GetCursorPos(ctypes.byref(p))
+    return p.x, p.y
+
+
+MOUSE_BUTTONS = frozenset({1, 2, 4, 5, 6})  # 왼쪽·오른쪽·가운데·옆 단추
+
+
+def pressed() -> tuple[bool, bool]:
+    """(키, 마우스 단추)를 누르고 있거나 직전 확인 뒤에 눌렀는가. 마우스 이동·휠은 세지 않는다."""
+    keys = buttons = False
+    for vk in range(1, 255):  # 끝까지 훑어 '직전 확인 뒤 눌림' 표시를 모두 비운다
+        if vk not in NOT_HANDS and GetAsyncKeyState(vk) & 0x8001:
+            if vk in MOUSE_BUTTONS:
+                buttons = True
+            else:
+                keys = True
+    return keys, buttons
+
+
+def hands_down() -> bool:
+    """키나 마우스 단추를 썼는가."""
+    return any(pressed())
+
+
+def cursor_over_program(h) -> bool:
+    """마우스 커서가 h와 같은 프로그램의 창 위에 있는가."""
+    under = WindowFromPoint(POINT(*cursor_pos()))
+    return bool(under) and pid_of(under) == pid_of(h)
+
+
+class InputWatch:
+    """사용자가 '손을 댔는지' 본다.
+
+    target(실제 입력 중인 창)을 주면: 키를 누르거나 **그 프로그램 안을** 클릭한 것만 방해다. 마우스 이동·휠·바깥 클릭은
+    글자가 가는 곳을 바꾸지 않는다(다른 창으로 넘어가면 맨 앞 창 검사 fg_guard가 따로 멈춘다).
+    target이 없으면(입력을 시작하기 전 쉬는지 볼 때): 마우스를 움직이기만 한 것 말고는 모두 쓰는 중으로 본다.
+    """
+
+    def __init__(self, target=0):
+        self.target = target
+        hands_down()
+        self.mark()
+
+    def mark(self):
+        """여기까지의 입력(우리가 보낸 것 포함)은 확인한 것으로 한다."""
+        self.tick, self.pos = last_input_tick(), cursor_pos()
+
+    def interrupted(self) -> bool:
+        if self.target:
+            keys, buttons = pressed()
+            return keys or (buttons and cursor_over_program(self.target))
+        if hands_down():
+            return True
+        if last_input_tick() == self.tick:
+            return False
+        moved = cursor_pos() != self.pos
+        self.mark()
+        return not moved
+
+
 def wait_user_idle(idle=0.5, timeout=5.0) -> bool:
-    """사용자가 idle초 동안 입력하지 않을 때까지 기다린다. timeout 안에 조용해지지 않으면 False."""
-    return bool(wait(lambda: idle_ms() >= idle * 1000, timeout, 0.05))
+    """사용자가 idle초 동안 키보드·마우스 단추를 쓰지 않을 때까지 기다린다(마우스 이동은 괜찮다). timeout 안에 조용해지지 않으면 False."""
+    if idle_ms() >= idle * 1000:
+        return True
+    watch = InputWatch()
+    quiet = time.monotonic()
+    end = quiet + timeout
+    while True:
+        time.sleep(0.05)
+        now = time.monotonic()
+        if watch.interrupted():
+            quiet = now
+        if now - quiet >= idle:
+            return True
+        if now >= end:
+            return False
 
 
 # ---------------------------------------------------------------- 최소화된 창 잠깐 펼치기
@@ -684,6 +775,31 @@ def restored_hidden(h):
 # ---------------------------------------------------------------- SendInput (실제 키보드/마우스)
 _guard = threading.local()
 
+# 실제 입력 알림: 앱이 이 상태를 읽어 "건드리지 마세요" 띠를 띄운다(automation/worker.py m_real_input_state)
+ANNOUNCE_DELAY = 0.4  # 띠가 뜬 뒤에 첫 입력이 나가도록 기다리는 시간(초). 앱은 0.15초마다 본다
+_announce = {"depth": 0, "seq": 0}
+_announce_lock = threading.Lock()
+
+
+@contextmanager
+def announce_real_input():
+    """실제 입력 구간을 알린다. 이 안에서는 사용자가 키보드·마우스를 건드리지 않아야 한다."""
+    with _announce_lock:
+        _announce["depth"] += 1
+        _announce["seq"] += 1
+    try:
+        time.sleep(ANNOUNCE_DELAY)
+        yield
+    finally:
+        with _announce_lock:
+            _announce["depth"] -= 1
+
+
+def real_input_state() -> dict:
+    """{"active": 지금 실제 입력 중인가, "seq": 구간 번호(확인 사이에 짧게 지나간 입력도 알 수 있게)}"""
+    with _announce_lock:
+        return {"active": _announce["depth"] > 0, "seq": _announce["seq"]}
+
 
 @contextmanager
 def fg_guard(h):
@@ -818,6 +934,91 @@ def set_clipboard_text(text: str | None) -> bool:
         return bool(SetClipboardData(CF_UNICODETEXT, hmem))
     finally:
         CloseClipboard()
+
+
+# 붙여넣기 뒤에 **그대로 되돌릴 수 있는** 형식(글자와 서식 있는 글). 그림·파일·엑셀 셀 등이 섞여 있으면 붙여넣기를 쓰지 않는다
+_CLIP_TEXT_IDS = {1, 7, CF_UNICODETEXT, 16}  # CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE
+_CLIP_TEXT_NAMES = {"HTML Format", "Rich Text Format", "text/html", "text/_moz_htmlcontext", "text/_moz_htmlinfo",
+                    "text/x-moz-url-priv", "msSourceUrl", "Chromium internal source URL",
+                    "Chromium internal source RFH token", "Chromium Web Custom MIME Data Format"}
+_CLIP_SKIP_NAMES = {"DataObject", "Ole Private Data"}  # 복사한 프로그램의 내부 표시. 없어도 글은 붙는다
+# Windows 클립보드 기록(Win+V)·클라우드 동기화·감시 프로그램에 남기지 말라는 표시
+_CLIP_HIDE = ("ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard")
+_CLIP_MAX = 8 * 1024 * 1024
+
+
+def _open_clipboard() -> bool:
+    for _ in range(10):
+        if OpenClipboard(None):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _clip_name(fmt: int) -> str:
+    buf = ctypes.create_unicode_buffer(128)
+    return buf.value if GetClipboardFormatNameW(fmt, buf, 128) else ""
+
+
+def clipboard_snapshot() -> list[tuple[int, bytes]] | None:
+    """클립보드가 비었거나 글자(서식 있는 글 포함)뿐이면 [(형식, 내용)], 그 밖의 것이 있거나 읽지 못하면 None."""
+    if not _open_clipboard():
+        return None
+    try:
+        out, total, fmt = [], 0, 0
+        while True:
+            fmt = EnumClipboardFormats(fmt)
+            if not fmt:
+                return out
+            if fmt not in _CLIP_TEXT_IDS:
+                name = _clip_name(fmt)
+                if name in _CLIP_SKIP_NAMES or name in _CLIP_HIDE:
+                    continue
+                if name not in _CLIP_TEXT_NAMES:
+                    return None
+            hmem = GetClipboardData(fmt)
+            size = GlobalSize(hmem) if hmem else 0
+            total += size
+            if not size or total > _CLIP_MAX:
+                return None
+            p = GlobalLock(hmem)
+            if not p:
+                return None
+            try:
+                out.append((fmt, ctypes.string_at(p, size)))
+            finally:
+                GlobalUnlock(hmem)
+    finally:
+        CloseClipboard()
+
+
+def _clip_put(fmt: int, data: bytes) -> bool:
+    hmem = GlobalAlloc(2, len(data))
+    p = GlobalLock(hmem)
+    if not p:
+        return False
+    ctypes.memmove(p, data, len(data))
+    GlobalUnlock(hmem)
+    return bool(SetClipboardData(fmt, hmem))
+
+
+def clipboard_put(items: list[tuple[int, bytes]]) -> bool:
+    """클립보드를 items로 바꾼다(비어 있으면 비우기만). 기록·클라우드에 남기지 말라는 표시를 함께 넣는다."""
+    if not _open_clipboard():
+        return False
+    try:
+        EmptyClipboard()
+        ok = all([_clip_put(fmt, data) for fmt, data in items])
+        if items:
+            for name in _CLIP_HIDE:
+                _clip_put(RegisterClipboardFormatW(name), (0).to_bytes(4, "little"))
+        return ok
+    finally:
+        CloseClipboard()
+
+
+def clipboard_put_text(text: str) -> bool:
+    return clipboard_put([(CF_UNICODETEXT, (text + "\0").encode("utf-16-le"))])
 
 
 # ---------------------------------------------------------------- 캡처 (PrintWindow → PNG)

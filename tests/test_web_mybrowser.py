@@ -258,8 +258,157 @@ def test_session_connect_my_browser_with_real_worker(running):
         assert st["ok"] and st["extension"]["mode"] == "attached" and len(st["tabs"]) == 1
         again = ses.connect_my_browser(hwnd, title, status_fn=lambda k: M.status(k, prof))
         assert again["already"] and len(ses.targets) == 1
+
+        # 같은 브라우저의 다른 창을 더하거나 뺐다가 다시 더해도 허용 창은 다시 뜨지 않는다
+        clicks = clicker.clicks
+        subprocess.Popen([dict(BROWSERS)[kind], "--user-data-dir=" + str(prof), "--new-window",
+                          "data:text/html,<meta charset=utf-8><title>둘째 창 시험</title>x"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(40):
+            second = [w for w in _window_titles(prof) if "둘째 창 시험" in w[1]]
+            if second:
+                break
+            time.sleep(0.3)
+        assert second
+        h2, title2 = second[0]
+        r2 = ses.connect_my_browser(h2, title2, wait=20, status_fn=lambda k: M.status(k, prof))
+        t2 = ses.find_target(r2["name"])
+        st2 = t2.client.call_tool("web_state")
+        assert st2["ok"] and [x["title"] for x in st2["tabs"]] == ["둘째 창 시험"], st2
+        assert [x["title"] for x in t.client.call_tool("web_state")["tabs"]] != ["둘째 창 시험"]
+        assert ses.remove_target(t.name) and t2.client.call_tool("web_state")["ok"]
+        ses.clear_targets()  # 새 대화를 시작해도 연결은 남는다
+        r3 = ses.connect_my_browser(hwnd, title, wait=20, status_fn=lambda k: M.status(k, prof))
+        assert ses.find_target(r3["name"]).client.call_tool("web_state")["ok"]
+        assert clicker.clicks == clicks, "허용 창이 다시 떴다"
     finally:
-        ses.clear_targets()
+        ses.close()
+
+
+class FakeRoot:
+    """허용 창 없이 연결 횟수만 세는 가짜 브라우저 연결."""
+
+    def __init__(self):
+        self.ws = type("W", (), {"closed": False})()
+        self.stop_event = None
+
+    def call(self, method, params=None, timeout=20.0, session=None):
+        return {}
+
+    def close(self):
+        self.ws.closed = True
+
+
+def test_worker_opens_one_browser_connection_for_all_windows(monkeypatch):
+    """허용 창은 연결할 때마다 뜨므로, 같은 브라우저의 창을 여러 개 붙여도 연결은 한 번만 연다."""
+    from easywinwork.automation.worker import Worker
+
+    opened = []
+
+    def open_(self, wait=90.0):
+        self._root = FakeRoot()
+        opened.append(self._root)
+
+    monkeypatch.setattr(M.MyBrowserBridge, "open", open_)
+    monkeypatch.setattr(M.MyBrowserBridge, "_select_window", lambda self: None)
+    monkeypatch.setattr(M.MyBrowserBridge, "_version", lambda self: {"Browser": "Chrome/150"})
+    wk = Worker("generic", log_dir=None, hotkey=False)
+    for h in (11, 22):
+        assert wk.m_attach_mybrowser(1, "/devtools/browser/a", h)["connected"]
+    assert len(opened) == 1 and wk.m_browser_state(1, "/devtools/browser/a")["open"]
+    wk.m_stop()  # 앞서 누른 중지가 창 추가를 막지 않는다
+    assert wk.m_attach_mybrowser(1, "/devtools/browser/a", 33)["connected"] and len(opened) == 1
+    wk.m_detach_window(11)
+    assert wk.m_call_tool("web_state", {}, window=11)["error"]["code"] == "no_window"
+    assert not opened[0].ws.closed  # 창을 빼도 연결은 둔다
+    assert wk.m_attach_mybrowser(1, "/devtools/browser/b", 44)["connected"] and len(opened) == 2  # 브라우저를 다시 켠 경우
+    assert opened[0].ws.closed
+    wk.m_shutdown()
+    assert opened[1].ws.closed
+
+
+def test_session_shares_one_browser_worker(monkeypatch):
+    from easywinwork.agent import session as S
+    from easywinwork.agent.settings import Settings
+
+    class NullIO:
+        def event(self, e): ...
+
+    launched = []
+
+    class Fake:
+        def __init__(self):
+            self.log, self.closed = [], False
+
+        def request(self, method, **kw):
+            self.log.append((method, kw))
+            return {"connected": True, "extension": {"browser": "chrome"}} if method == "attach_mybrowser" else {}
+
+        control = request
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(S, "browser_kind", lambda h: "chrome")
+    monkeypatch.setattr(S, "launch_worker", lambda *a, **k: launched.append(Fake()) or launched[-1])
+    ready = lambda k: {"state": "ready", "port": 1, "path": "/p", "name": "Chrome"}  # noqa: E731
+    ses = S.AgentSession(NullIO(), Settings())
+    a = ses.connect_my_browser(11, "가", status_fn=ready)
+    b = ses.connect_my_browser(22, "나", status_fn=ready)
+    assert len(launched) == 1 and len(ses.targets) == 2 and ses.clients == [launched[0]]
+    ses.find_target(a["name"]).client.call_tool("web_state")
+    assert launched[0].log[-1] == ("call_tool", {"name": "web_state", "args": {}, "window": 11})
+    ses.remove_target(b["name"])
+    assert launched[0].log[-1] == ("detach_window", {"window": 22}) and not launched[0].closed
+    ses.clear_targets()
+    assert not launched[0].closed
+    ses.connect_my_browser(11, "가", status_fn=ready)
+    assert len(launched) == 1 and ses.clients == [launched[0]]
+    ses.close()
+    assert launched[0].closed
+
+
+def test_reference_browser_uses_web_mode_and_general_mode_is_read_only(monkeypatch):
+    from easywinwork.agent import session as S
+    from easywinwork.agent.settings import Settings
+
+    class NullIO:
+        def event(self, e): ...
+
+    class Fake:
+        elevated = False
+
+        def request(self, method, **kw):
+            if method == "attach_mybrowser":
+                return {"connected": True, "extension": {"browser": "chrome"}}
+            return {"title": "Jira", "adapter": "가짜"} if method == "attach_generic" else {}
+
+        control = request
+
+        def close(self): ...
+
+    state = {"state": "ready", "port": 1, "path": "/p", "name": "Chrome"}
+    monkeypatch.setattr(S, "browser_kind", lambda h: "chrome")
+    monkeypatch.setattr(S, "is_browser_window", lambda h: True)
+    monkeypatch.setattr(S, "is_excel_window", lambda h: False)
+    monkeypatch.setattr(S, "launch_worker", lambda *a, **k: Fake())
+    monkeypatch.setattr(M, "status", lambda kind, user_dir=None: state)
+    ses = S.AgentSession(NullIO(), Settings())
+    monkeypatch.setattr(ses, "window_name", lambda h, app: "Chrome")
+    r = ses.add_target(11, None, title_hint="가", access="read")  # 참조: 설정이 켜져 있으면 웹 모드(읽기 전용)
+    t = ses.find_target(r["name"])
+    assert t.web and t.access == "read" and r["access"] == "read"
+
+    state["state"] = "need_setup"  # 꺼져 있으면 안내 없이 화면 읽기
+    r = ses.add_target(22, None, title_hint="나", access="read")
+    assert not ses.find_target(r["name"]).web and "limited" not in r
+
+    r = ses.add_target(33, None, title_hint="다", access="write")  # 일반 모드 브라우저의 조작 요청은 읽기로
+    t = ses.find_target(r["name"])
+    assert r["limited"] and r["access"] == "read" and t.access == "read"
+    assert ses.set_access(t.name, "write") and t.access == "read"
+    ses.settings.allow_general_browser = True
+    assert ses.set_access(t.name, "write") and t.access == "write"
 
 
 def test_session_refuses_when_switch_is_off(tmp_path, monkeypatch):
@@ -279,3 +428,46 @@ def test_session_refuses_when_switch_is_off(tmp_path, monkeypatch):
     with pytest.raises(WorkerError) as ei:
         ses.connect_my_browser(123457, "창")
     assert ei.value.code == "not_chrome_edge"
+
+
+def test_window_showing_new_tab_page_connects(running):
+    """새 탭 화면(chrome://newtab, edge://newtab)만 보이는 창도 연결되고, 그 탭에서 주소를 열 수 있다.
+    설정 같은 다른 안내 탭만 있는 창은 연결은 되지만 조작할 탭이 없다."""
+    import win32gui
+
+    kind, prof, clicker = running
+    port, path = M.live_endpoint(prof)
+    scheme = "edge" if kind == "edge" else "chrome"
+    clicker.start()
+    for url, operable in ((scheme + "://newtab/", True), (scheme + "://version/", False)):
+        bridge = M.MyBrowserBridge(port, path)
+        ap = Approvals()
+        tb = WebToolbox(bridge, approvals=ap, stop=StopSwitch())
+        try:
+            bridge._root = M.Cdp("ws://127.0.0.1:%d%s" % (port, path), tb.stop.event, connect_timeout=60)
+            before = {h for h, _ in _window_titles(prof)}
+            bridge._root.call("Target.createTarget", {"url": url, "newWindow": True})
+            new = []
+            for _ in range(40):
+                time.sleep(0.3)
+                new = [w for w in _window_titles(prof) if w[0] not in before]
+                if new:
+                    break
+            assert new, _window_titles(prof)
+            time.sleep(1.0)
+            hwnd = new[0][0]
+            bridge.title_fn = lambda h=hwnd: win32gui.GetWindowText(h)
+            bridge._select_window()  # 예전에는 여기서 '탭을 찾지 못했습니다'
+            st = tb.call("web_state")
+            assert st["ok"]
+            if not operable:
+                assert st["tabs"] == []
+                err = tb.call("web_snapshot")
+                assert err["error"]["code"] == "no_tab" and "안내 화면" in err["error"]["message"]
+                continue
+            assert len(st["tabs"]) == 1, st["tabs"]
+            assert tb.call("web_snapshot")["ok"]
+            need = tb.call("web_navigate", {"url": "https://example.invalid/"})
+            assert need["error"]["code"] == "needs_approval", need
+        finally:
+            bridge.close()

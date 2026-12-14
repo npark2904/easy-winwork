@@ -165,7 +165,7 @@ class _IO:
     def ask(self, q, options):
         return options[0] if options else ""
 
-    def approve(self, title, lines):
+    def approve(self, title, lines, reject="action"):
         self.approvals.append((title, lines))
         return self._ok, "" if self._ok else "하지 마세요"
 
@@ -203,8 +203,10 @@ def test_executor_generic_end_to_end(mock):
         # 거절
         io2 = _IO(approve=False)
         ex2 = ToolExecutor([Target("프로그램", client, "일반 모드", generic=True)], io2)
-        # 이미 세션 승인이 있으므로 Enter만 거절 대상
+        # 이미 세션 승인이 있으므로 Enter만 거절 대상(번호로 지정한 표준 입력칸의 Delete는 승인 없음)
         r = json.loads(ex2.run("win_key", {"key": "delete", "control": ed["n"]}).text)
+        assert r["ok"] and not io2.approvals
+        r = json.loads(ex2.run("win_key", {"key": "enter", "control": ed["n"]}).text)
         assert r["ok"] is False and r["error"]["code"] == "user_declined"
         # 화면 지도 도구는 일반 모드 대상에서 쓸 수 없다
         out = ex.run("get_state", {})

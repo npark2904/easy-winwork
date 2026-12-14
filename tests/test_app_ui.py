@@ -32,6 +32,10 @@ def test_stop_cancels_open_cards():
     run("stop")
 
 
+def test_approve_card_reject_choices_and_new_content_button():
+    run("approve_choices")
+
+
 def test_attachments_flow():
     run("attach")
 
@@ -59,6 +63,14 @@ def test_focus_marker_real_window_is_click_through_and_not_self_occluding():
 
 
 @pytest.mark.mockapp
+def test_browser_chips_show_web_or_screen_mode():
+    run("window_mode")
+
+
+def test_real_input_warning_bar_does_not_take_clicks_or_focus():
+    run("input_warning")
+
+
 def test_live_overlay_highlight_click_does_not_leak():
     run("overlay", 240)
 
@@ -81,6 +93,10 @@ def test_web_open_dialog_and_attach_notice():
 
 def test_browser_guide_connect_my_browser_flow():
     run("browser_guide")
+
+
+def test_esc_stops_only_while_ai_is_working():
+    run("esc_stop")
 
 
 def test_setup_wizard_first_run_skip_and_new_required_step():
