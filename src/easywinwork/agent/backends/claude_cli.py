@@ -181,6 +181,7 @@ class ClaudeCliRunner:
         self._prev_mu: dict[str, dict] = {}  # 직전 요청까지의 모델별 누적(CLI는 요청마다가 아니라 연결 전체의 누적 값을 준다)
         self._prev_cost = 0.0
         execu.escalate_cb = self.escalate_now
+        execu.result_budget = 0  # Gemini 방식이 줄여 둔 결과 크기를 되돌린다(같은 실행층을 이어 쓸 때)
         execu.precise_model = precise_model
         self.total = Usage()
         self._open_block: str | None = None  # 지금 글자가 늘어나는 중인 말(블록) id

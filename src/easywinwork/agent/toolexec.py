@@ -139,11 +139,11 @@ RULE_SPECS = [
              "그것을 먼저 따르고, 모르는 표현이 나왔을 때 사용자에게 묻기 전에 먼저 찾아본다.",
              {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}),
     ToolSpec("save_rule",
-             "사용자가 알려 준 말·값을 규칙 사전에 저장하자고 제안한다(사용자가 승인 카드에서 확인해야 저장됨). 사용자가 답해서 "
-             "알게 된 동의어나 값 변환처럼 **다음에도 같은 질문을 하지 않게** 할 때 쓴다. kind: synonym(여러 표현 → 정식 값), "
-             "value(칸별 값 변환, field 필수), note(예외 메모). match는 이런 말이 나오면 이 규칙을 보라는 표현들.",
+             "규칙 사전 저장을 제안한다(승인 카드에서 사용자가 확인해야 저장). 사용자 답으로 알게 된 동의어·값 변환을 저장해 "
+             "**같은 질문을 반복하지 않게** 한다. kind: synonym(여러 표현 → 정식 값), "
+             "value(칸별 값 변환, field 필수), note(예외 메모), howto(작업 요령). match는 이런 말이 나오면 이 규칙을 보라는 표현들.",
              {"type": "object", "properties": {
-                 "kind": {"type": "string", "enum": ["synonym", "value", "note"]},
+                 "kind": {"type": "string", "enum": ["synonym", "value", "note", "howto"]},
                  "match": {"type": "array", "items": {"type": "string"}},
                  "to": {"type": "string"}, "field": {"type": "string"}, "note": {"type": "string"},
                  "program": {"type": "string"}},
@@ -178,6 +178,9 @@ ATTACH_TOOLS = {"run_python", "view_attachment", "export_file"}
 XL_BACKUP_TOOLS = {"xl_write", "xl_run"}  # 실행 전에 사본을 뜨는 엑셀 도구: 사본 폴더는 실행층이 정한다(AI 인자는 무시)
 # 값을 첨부 결과 파일에서 직접 가져와 입력하는 도구(value 대신 ref). 값이 AI를 거치지 않아 옮겨 적다 틀리지 않는다.
 REF_TOOLS = {"set_field", "set_fields", "set_dialog_field", "propose_plan"}
+# set_field 말고 칸 값을 바꾸는 도구 → 값이 든 인자. 일괄 승인 대조에 넣는다(값이 승인된 행과 같아야 통과)
+OTHER_WRITES = {"select_option": "option", "toggle": "on", "set_date": "date", "lookup": "keyword"}
+MANUAL = ("manual",)  # ref가 아닌 도구로 바꾼 칸의 표시
 REF_PROP = {"type": "object", "description": "value 대신 쓴다. run_python이 out/에 만든 JSON·txt 파일의 값을 도구가 직접 가져온다. "
             "path의 숫자는 0부터 시작하는 순번(예: 4번째 행의 '수량' → [3, \"수량\"]). 값이 하나로 정해지게 끝까지 내려간다.",
             "properties": {"file": {"type": "string", "description": "예: out/rows.json"},
@@ -204,6 +207,11 @@ class ToolExecutor:
         self._pre: dict | None = None  # 계획 승인으로 미리 허락된 위험 동작
         self._confirmed: set[str] = set()  # 이번 요청에서 입력해도 된다고 확인한 창(조작 창이 여럿일 때)
         self._web_hinted: set[str] = set()
+        self._howto_sent: set[str] = set()  # 이 AI 연결에 이미 실은 작업 요령(id). 새 연결이면 비운다(session.make_runner)
+        self._howto_hinted: set[str] = set()  # 요령 저장 제안 안내를 붙인 프로그램(요청마다 비움)
+        self._howto_proposed: set[str] = set()  # 이번 요청에서 요령 저장을 이미 제안한 프로그램(요청당 한 번)
+        self._calls: dict[str, int] = {}  # 이번 요청에서 창별 도구 호출 수(요령 저장 제안 기준)
+        self._versions: dict[str, str] = {}  # 창 이름 → 프로그램 제품 버전
         self._batch: dict | None = None  # 일괄 승인: {target, action, file, rows(승인 당시 사본), fields, consumed, until}
         self.result_budget = 0  # 도구 결과를 한 번에 받을 수 있는 바이트 수(0이면 제한 없음). AI 방식이 정한다
         self.allow_screenshots = True  # 설정: 화면 캡처를 AI에게 보내도 되는가
@@ -257,6 +265,13 @@ class ToolExecutor:
         self.target_tools.pop(name, None)
         if self.default == name:
             self.default = next(iter(self.targets), "")
+        # 이 창에 대해 받은 승인·기록은 버린다: 같은 이름으로 다른 창이 들어와도 물려받지 않게
+        if self._pre is not None and self._pre.get("target") == name:
+            self._pre = None
+        if self._batch is not None and self._batch.get("target") == name:
+            self._batch = None
+        self._src.pop(name, None)
+        self._confirmed.discard(name)
 
     def set_access(self, name: str, access: str) -> None:
         if name in self.targets:
@@ -325,7 +340,7 @@ class ToolExecutor:
             new = self.store.items[self._announced:]
             self._announced = len(self.store.items)
             text = text + "\n\n" + self.store.manifest(new)
-        self._confirmed.update(n for n in self.targets if "@" + n in text)  # 사용자가 @로 지정한 창은 다시 묻지 않는다
+        self._confirmed.update(mentioned(text, list(self.targets)))  # 사용자가 @로 지정한 창은 다시 묻지 않는다
         if self.dynamic:
             brief = self.window_brief()
             if brief != self._brief_sig:
@@ -336,9 +351,61 @@ class ToolExecutor:
         try:
             from ..knowledge.rules import render_block
 
+            text = self._howto_block() + text
             return text + render_block(self.rules.relevant(text, sorted({t.program or t.name for t in self.targets.values()})))
         except Exception:  # noqa: BLE001 - 규칙 사전 문제로 요청이 막히면 안 된다
             return text
+
+    # ------------------------------------------------------------ 작업 요령(규칙 사전 howto)
+    def _howto_targets(self) -> list[Target]:
+        """작업 요령을 쓰는 창: 화면 지도 없는 데스크톱 창(일반 모드). 웹·엑셀 모드는 아직 아님."""
+        return [t for t in self.targets.values() if t.generic and not t.web and not t.excel and (t.program or "").strip()]
+
+    def _version_of(self, t: Target) -> str:
+        if t.name not in self._versions:
+            v = ""
+            if t.hwnd:
+                try:
+                    from ..winpick.wininfo import window_version
+
+                    v = window_version(t.hwnd)
+                except Exception:  # noqa: BLE001
+                    v = ""
+            self._versions[t.name] = v
+        return self._versions[t.name]
+
+    def _howto_block(self) -> str:
+        """쓰는 프로그램의 작업 요령을 요청 앞에 싣는다. 이 AI 연결에 이미 실은 것은 다시 싣지 않는다(대화에 남아 있음)."""
+        from ..knowledge.rules import render_howtos
+
+        items, now = [], {}
+        for t in self._howto_targets():
+            ver = self._version_of(t)
+            now[t.program] = ver
+            for r, stale in self.rules.howtos(t.program, ver):
+                if r.id not in self._howto_sent and all(r.id != x.id for x, _ in items):
+                    items.append((r, stale))
+        if not items:
+            return ""
+        self._howto_sent.update(r.id for r, _ in items)
+        self.rules.mark_used([r.id for r, _ in items])
+        return render_howtos(items, now)
+
+    HOWTO_HINT_CALLS = 15  # 한 요청에서 한 창에 도구를 이만큼 넘게 쓰면, 성공했을 때 요령 저장을 제안하라고 한 번 알린다
+    # 자동 제안은 기본으로 끈다(2026-12-14 측정: AI가 혼자 쓴 요령은 성공·비용을 뚜렷이 좋게 하지 못했고, 승인 카드만 늘었다.
+    # 사람이 정리한 요령은 효과가 컸다 → 요령은 사용자가 쓰거나 "이 방법 기억해"라고 할 때 저장). 측정 스크립트가 켤 수 있다
+    suggest_howto = False
+
+    def _howto_hint(self, target: Target) -> str:
+        if not self.suggest_howto or self.rules is None or target not in self._howto_targets() or target.program in self._howto_hinted:
+            return ""
+        n = self._calls[target.name] = self._calls.get(target.name, 0) + 1
+        if n <= self.HOWTO_HINT_CALLS:
+            return ""
+        self._howto_hinted.add(target.program)
+        return ("일반 모드 지시 10번 안내입니다: 요청을 성공했고 [작업 메모]에 이번 작업 종류의 줄이 없으면, 마지막 보고 전에 "
+                "save_rule(kind='howto', program='%s', note='- (작업 이름): 되는 방법 → 확인 방법')을 한 번 부르세요(이번 줄만, 앱이 기존 "
+                "메모에 합침). 이미 같은 종류 줄이 있었거나 실패했으면 부르지 마세요." % target.name)
 
     def describe_targets(self) -> str:
         if self.dynamic:
@@ -367,6 +434,9 @@ class ToolExecutor:
         self.escalation.begin(precise)
         self._confirmed.clear()
         self._web_hinted.clear()
+        self._howto_hinted.clear()
+        self._howto_proposed.clear()
+        self._calls.clear()
         self.halted = False
 
     def _maybe_escalate(self, name: str, out: ToolOutput) -> None:
@@ -482,11 +552,18 @@ class ToolExecutor:
                 break
         if name in ("set_field", "set_fields"):
             self._record_sources(target, name, args, res, labels, keys)
+        elif name in OTHER_WRITES and args.get("field"):
+            # 칸 값을 바꾸는 다른 도구도 기록한다: 일괄 승인은 승인된 행과 값이 같을 때만 묻지 않는다(ref가 아니므로 출처 없음)
+            val = res.get("value", args.get(OTHER_WRITES[name])) if name != "lookup" else res.get("value")
+            self._src.setdefault(target.name, {})[str(args["field"])] = (val, None, MANUAL)
         if not self.allow_screenshots and res.pop("png_base64", None) and res.get("verified") is None:
             res["hint"] = "입력칸을 읽을 수 없는 대상이라 확인하지 못했습니다. win_uia_text로 확인하거나 사용자에게 확인을 부탁하세요."
         if target.browser and name in ("win_click", "win_type", "win_key") and target.name not in self._web_hinted:
             self._web_hinted.add(target.name)
             res["use_web_mode"] = WEB_MODE_HINT
+        hint = self._howto_hint(target)
+        if hint and isinstance(res, dict):
+            res["save_howto"] = hint
         return _to_output(res)
 
     # ------------------------------------------------------------ ref(첨부 결과 파일에서 값 가져오기)
@@ -769,21 +846,62 @@ class ToolExecutor:
             return _ok_out({"rules": [{"kind": r.kind, "match": r.match, "to": r.to, "field": r.field, "note": r.note}
                                       for r in found], "count": len(found)})
         kind = str(args.get("kind") or "")
-        app = args.get(PROGRAM) or (self.default if len(self.targets) > 1 else "")
+        app = version = ""
+        t = self.targets.get(str(args.get(PROGRAM) or "")) or self.targets.get(self.default)
+        if kind == "howto":  # 작업 요령은 늘 프로그램(과 버전)에 묶는다
+            if t is None or t not in self._howto_targets():
+                return _err_out("bad_rule", "작업 요령은 화면 지도 없는 데스크톱 프로그램 창(win_* 도구)에만 저장합니다. program에 그 창 이름을 주세요.")
+            app, version = t.program, self._version_of(t)
+            if app in self._howto_proposed:
+                return _err_out("already_proposed", "이번 요청에서 이 프로그램의 작업 요령 저장은 이미 제안했습니다. 다시 부르지 말고 보고를 마치세요.")
+            args["match"] = []
+        elif len(self.targets) > 1:  # 창 이름이 아니라 프로그램 이름으로 저장한다(요청 앞에 실을 때 프로그램 이름으로 거른다)
+            app = (t.program or t.name) if t else ""
         try:
             from ..knowledge.rules import Rule, _clean
 
             d = _clean(kind, args.get("match"), args.get("to"), args.get("field"), app, args.get("note"))
         except RuleError as e:
             return _err_out("bad_rule", str(e))
-        preview = Rule(id="-", **d)
-        lines = ["종류: %s" % KIND_LABEL[kind], "내용: %s" % preview.summary(),
-                 "저장하면 비슷한 요청을 할 때 AI가 이 규칙을 먼저 참고합니다. [설정 > 규칙 사전]에서 고치거나 지울 수 있습니다."]
-        ok, feedback = self.io.approve("이 규칙을 규칙 사전에 저장할까요?", lines, reject="rule")
+        preview = Rule(id="-", version=version, **d)
+        old = None
+        if kind == "howto":  # AI가 저장한 같은 프로그램·주 버전의 요령은 하나로 합쳐 둔다(바꾼다). 사용자가 직접 쓴 것은 건드리지 않는다
+            major = version.split(".")[0]
+            old = next((r for r in sorted(self.rules.all(), key=lambda r: r.source.get("when", ""), reverse=True)
+                        if r.kind == "howto" and r.app == app and r.source.get("by") == "ai_approved"
+                        and (r.version.split(".")[0] if r.version else "") == major), None)
+            from ..knowledge.rules import _howto_items, merge_howto
+
+            items = _howto_items(d["note"])
+            if not all(t.lstrip().startswith("- ") and ":" in t.split("\n")[0] for _, t in items):
+                return _err_out("bad_rule", "작업 요령은 '- (작업 이름): 되는 방법 → 확인 방법' 모양의 줄로만 씁니다.")
+            if any(k in ("작업 종류", "작업 이름", "(작업 이름)") for k, _ in items):
+                return _err_out("bad_rule", "줄 앞에는 '모두 바꾸기', '새 파일 만들기'처럼 실제 작업 이름을 씁니다.")
+            if old is not None:  # 이번 줄만 받고 기존 요령에 코드가 합친다(같은 작업 종류 줄은 바꿈)
+                try:
+                    d = _clean("howto", [], "", "", app, merge_howto(old.note, d["note"]))
+                except RuleError as e:
+                    return _err_out("bad_rule", "기존 요령과 합치면 규칙에 맞지 않습니다: %s 이번 줄을 줄이세요." % e)
+            lines = ["프로그램: %s%s" % (app, (" (버전 %s)" % version) if version else ""),
+                     "새로 더하거나 바꾸는 줄:", *str(args.get("note") or "").strip().splitlines()]
+            if old is not None:
+                lines += ["저장 후 이 프로그램의 요령 전체:", *d["note"].splitlines()]
+            lines.append("저장하면 이 프로그램 창을 쓸 때 AI가 이 요령을 힌트로 먼저 봅니다(화면은 매번 다시 읽음). [설정 > 규칙 사전]에서 고치거나 지울 수 있습니다.")
+            title = "이 작업 요령을 저장할까요?" if old is None else "이 프로그램의 작업 요령을 바꿀까요?"
+            self._howto_proposed.add(app)  # 검사를 통과해 카드를 띄울 때만 센다(잘못 써서 거절된 것은 고쳐 다시 낼 수 있게)
+        else:
+            lines = ["종류: %s" % KIND_LABEL[kind], "내용: %s" % preview.summary(),
+                     "저장하면 비슷한 요청을 할 때 AI가 이 규칙을 먼저 참고합니다. [설정 > 규칙 사전]에서 고치거나 지울 수 있습니다."]
+            title = "이 규칙을 규칙 사전에 저장할까요?"
+        ok, feedback = self.io.approve(title, lines, reject="rule")
         if not ok:
             return _ok_out({"saved": False, "feedback": feedback, "message": "사용자가 저장하지 않기로 했습니다. 다시 제안하지 마세요."})
         try:
-            r = self.rules.add(by="ai_approved", conversation=self.conversation, **d)
+            if old is not None:
+                r = self.rules.update(old.id, "howto", [], note=d["note"], app=app)
+                r = self.rules.set_version(r.id, version)
+            else:
+                r = self.rules.add(by="ai_approved", conversation=self.conversation, version=version, **d)
         except RuleError as e:
             return _err_out("bad_rule", str(e))
         self.io.event(Event("notice", {"text": "규칙을 저장했습니다: %s" % r.summary()}))
@@ -806,9 +924,13 @@ class ToolExecutor:
             return None, "입력된 칸 기록이 없습니다."
         idx = set()
         for f, (val, lab, key) in book.items():
+            if key == MANUAL:
+                continue  # 아래에서 승인된 행의 값과 같은지 본다
             if key is None or key[0] != b["file"] or len(key[1]) != 2 or not isinstance(key[1][0], int) or key[1][1] != f:
                 return None, "'%s' 칸이 승인된 파일의 같은 이름 칸(ref)에서 온 값이 아닙니다." % f
             idx.add(key[1][0] % len(b["rows"]) if key[1][0] < 0 else key[1][0])
+        if not idx:
+            return None, "승인된 파일(ref)에서 가져온 칸이 없습니다."
         if len(idx) != 1:
             return None, "칸마다 다른 행에서 값을 가져왔습니다."
         i = idx.pop()
@@ -821,7 +943,7 @@ class ToolExecutor:
         if set(book) != want:
             return None, "입력된 칸(%s)이 승인된 행의 칸(%s)과 다릅니다." % (", ".join(book), ", ".join(sorted(want)))
         for f, (val, lab, key) in book.items():
-            if val != row[f]:
+            if (val != row[f]) if key != MANUAL else (val is None or not _same(str(val), str(row[f]))):
                 return None, "'%s' 값이 승인된 값과 다릅니다." % f
             try:
                 r = target.client.call_tool("read_field", field=f)
@@ -1048,6 +1170,19 @@ def _short(args: dict) -> dict:
 
 def _ok_out(d: dict) -> ToolOutput:
     return ToolOutput(json.dumps({"ok": True, **d}, ensure_ascii=False))
+
+
+def mentioned(text: str, names: list[str]) -> set[str]:
+    """요청 글에서 '@이름'으로 가리킨 창. 한 '@' 자리에는 가장 길게 맞는 이름 하나만('@창 2'가 '@창'까지 가리키지 않게)."""
+    out: set[str] = set()
+    i = text.find("@")
+    while i >= 0:
+        rest = text[i + 1:]
+        hits = [n for n in names if n and rest.startswith(n)]
+        if hits:
+            out.add(max(hits, key=len))
+        i = text.find("@", i + 1)
+    return out
 
 
 def _err_out(code: str, message: str) -> ToolOutput:

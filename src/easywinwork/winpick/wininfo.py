@@ -394,3 +394,34 @@ def run_as_admin(exe: str, args: list[str], cwd: str | None = None, owner: int =
     sei.nShow = 1
     ok = bool(ShellExecuteExW(ctypes.byref(sei)))
     return ok, (0 if ok else ctypes.get_last_error())
+
+
+def file_version(path: str) -> str:
+    """실행 파일의 제품 버전('1.98.2' 같은 글). 알 수 없으면 빈 글자. 작업 요령을 (프로그램, 주 버전)별로 나누는 데 쓴다."""
+    if not path or not os.path.isfile(path):
+        return ''
+    try:
+        ver = ctypes.WinDLL('version')
+        size = ver.GetFileVersionInfoSizeW(path, None)
+        if not size:
+            return ''
+        buf = ctypes.create_string_buffer(size)
+        if not ver.GetFileVersionInfoW(path, 0, size, buf):
+            return ''
+        p = ctypes.c_void_p()
+        n = wt.UINT()
+        if not ver.VerQueryValueW(buf, '\\', ctypes.byref(p), ctypes.byref(n)) or n.value < 52:
+            return ''
+        d = (wt.DWORD * 13).from_address(p.value)  # VS_FIXEDFILEINFO: [4] ProductVersionMS, [5] ProductVersionLS
+        ms, ls = d[4], d[5]
+        return '%d.%d.%d' % (ms >> 16, ms & 0xFFFF, ls >> 16)
+    except Exception:  # noqa: BLE001
+        return ''
+
+
+def window_version(h: int) -> str:
+    """창을 띄운 프로그램의 제품 버전. 모르면 빈 글자."""
+    try:
+        return file_version(window_info(h).exe_path)
+    except Exception:  # noqa: BLE001
+        return ''

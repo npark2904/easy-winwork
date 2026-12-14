@@ -37,7 +37,9 @@ ERRORS = {-2146826281: "#DIV/0!", -2146826246: "#N/A", -2146826259: "#NAME?", -2
 BLOCKED = re.compile(
     r"(?i)(\b(import|exec|eval|compile|open|globals|locals|vars|getattr|setattr|delattr|breakpoint|input|__\w+__)\b"
     r"|\.\s*(Save|SaveAs|SaveAs2|SaveCopyAs|Close|Quit|Run|ExecuteExcel4Macro|VBProject|OnTime|SendKeys|Shell|DisplayAlerts|FollowHyperlink)\b"
-    r"|\bWorkbooks\s*\.\s*(Open|Add|Close|OpenText)|\bFileDialog\b|\bDialogs\b|\bCreateObject\b|\bShellExecute\b)")
+    r"|\bWorkbooks\s*\.\s*(Open|Add|Close|OpenText)|\bFileDialog\b|\bDialogs\b|\bCreateObject\b|\bShellExecute\b"
+    # 모든 예외를 삼키는 except는 중지·시간 초과까지 삼키므로 막는다(except Exception은 된다)
+    r"|\bexcept\s*:|\bBaseException\b|\bGeneratorExit\b|\bKeyboardInterrupt\b|\bSystemExit\b)")
 
 
 def _s(d: dict, **kw):
@@ -58,6 +60,10 @@ def _unwrap(values):
         if isinstance(out, (str, list)):
             return out
     return values
+
+
+class _Halt(BaseException):
+    """xl_run 중지·시간 초과. AI 코드의 `except Exception`이 삼키지 못하게 BaseException에서 나온다."""
 
 
 class _Bad(Exception):
@@ -387,12 +393,16 @@ class ExcelToolbox:
               "sheet": lambda n: self._sheet(n), "Range": lambda a: ws.Range(a),
               "print": lambda *a, **k: print(*a, **{**k, "file": out})}
         end = time.time() + RUN_SECONDS
+        halted: list[dict] = []
 
         def tracer(frame, event, arg):  # 중지·시간 초과를 코드 줄 단위로 확인한다(COM 호출 하나가 오래 걸리면 못 끊는다)
-            if self.stop.stopped:
-                raise _Bad(_err("stopped", "사용자가 중지했습니다. 일부만 실행됐을 수 있으니 사본과 비교하세요.", backup=bk))
-            if time.time() > end:
-                raise _Bad(_err("timeout", "코드가 %d초 안에 끝나지 않아 중단했습니다. 일부만 실행됐을 수 있습니다." % RUN_SECONDS, backup=bk))
+            if not halted:
+                if self.stop.stopped:
+                    halted.append(_err("stopped", "사용자가 중지했습니다. 일부만 실행됐을 수 있으니 사본과 비교하세요.", backup=bk))
+                elif time.time() > end:
+                    halted.append(_err("timeout", "코드가 %d초 안에 끝나지 않아 중단했습니다. 일부만 실행됐을 수 있습니다." % RUN_SECONDS, backup=bk))
+            if halted:
+                raise _Halt()
             return tracer
 
         old = sys.gettrace()
@@ -400,12 +410,16 @@ class ExcelToolbox:
         try:
             sys.settrace(tracer)
             exec(compile(code, "<xl_run>", "exec"), ns)  # noqa: S102 - 사용자 승인을 받은 코드
+        except _Halt:
+            pass
         except _Bad:
             raise
         except Exception as e:  # noqa: BLE001
             return {**self._map_exc(e), "backup": bk, "output": out.getvalue()[-2000:]}
         finally:
             sys.settrace(old)
+        if halted:  # 코드가 중단 신호를 삼켰더라도 중지·시간 초과로 알린다
+            raise _Bad(halted[0])
         res = ns.get("result")
         text = out.getvalue()
         return {"output": text[-8000:], "result": _jsonable(res), "backup": bk, "elapsed": round(time.time() - t0, 2),

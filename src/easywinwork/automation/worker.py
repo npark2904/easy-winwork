@@ -367,8 +367,8 @@ class Worker:
 
     def m_issue_approval(self, action, screen=None):
         """사용자 승인 후 GUI/콘솔이 부르는 특권 메서드. 에이전트 도구 목록에는 없다."""
-        if self.mode in ("generic", "web", "excel"):
-            screen = ""
+        if self.mode in ("generic", "web", "excel") or str(action).startswith("dialog:"):
+            screen = ""  # 팝업 버튼은 화면에 묶지 않는다(answer_dialog는 팝업 제목·버튼 이름으로 검사)
         if screen is None:
             try:
                 screen = self.tools.s.current()[1].screen

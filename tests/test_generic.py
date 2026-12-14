@@ -234,3 +234,16 @@ def test_session_add_target_generic(mock):
             sess2.add_target(mock.frame, None)
     finally:
         sess.clear_targets()
+
+
+def test_danger_is_judged_by_the_real_button_text_not_the_ai_label(gen):
+    """AI가 위험 단추를 '다음'이라고 적거나 Space로 눌러도 실제 단추 글자로 승인을 받는다."""
+    g, mock = gen
+    ed = wide_edit(g)
+    r = g.call("win_key", {"key": "tab", "control": ed["n"]})
+    assert g.call("win_key", {"key": "tab", "control": ed["n"], "approval": approve(g, r)})["ok"]
+    btn = next(c for c in g.call("win_controls")["controls"] if c["kind"] == "button" and "등록" in (c.get("text") or ""))
+    r = g.call("win_click", {"label": "다음", "control": btn["n"]})
+    assert r["error"]["code"] == "needs_approval" and "등록" in r["error"]["action"], r
+    r = g.call("win_key", {"key": "space", "control": btn["n"]})
+    assert r["error"]["code"] == "needs_approval" and "등록" in r["error"]["action"], r

@@ -5,6 +5,8 @@
 - attach: 업무 프로그램 없이 첨부 파일만 읽는다(run_python). 상태 = 없음(답 글로 판정).
 - excel: 이 PC에 엑셀이 없으므로 가짜 COM 통합 문서(tests/fake_excel.py)를 같은 프로세스의 ExcelToolbox로 다룬다.
 - web: 임시 프로필의 헤드리스 Chrome으로 저장소 안 시험 페이지를 연다(내 브라우저·실제 사이트는 쓰지 않는다).
+- vscode: 설치된 VS Code를 **임시 사용자 폴더·확장 폴더**로 띄워(사용자의 VS Code 설정·확장은 건드리지 않음) 일반 모드로 조작한다.
+  상태 = 프로젝트 파일 내용 + 사용자 settings.json. '알려진 프로그램의 조작 방법'을 AI가 아는지(작업 메모의 효과) 재는 과제용.
 모든 데이터는 가상이다.
 """
 from __future__ import annotations
@@ -88,7 +90,7 @@ class ScriptedIO:
         self.asks.append((question, list(options), a))
         return a
 
-    def approve(self, title, lines):
+    def approve(self, title, lines, reject="action"):  # 실제 앱의 UserIO와 같은 인자
         ok, why = self.sc.approval(title, lines)
         self.approvals.append((title, list(lines), ok))
         return ok, why
@@ -118,6 +120,7 @@ class Scenario:
     page: str = "testpage"  # web: testpage(webext/testpage) | editor(tests/web/editor)
     small: bool = False  # 작은 묶음(--small)에 넣는다
     kind: str = ""  # 표에서 묶는 이름(비우면 env)
+    project: dict[str, str] = field(default_factory=dict)  # vscode: 프로젝트 폴더에 만들 파일 {이름: 내용}
 
 
 # ----------------------------------------------------------------------------------------------- 환경
@@ -313,7 +316,90 @@ class WebEnv(Env):
             shutil.rmtree(self.prof, ignore_errors=True)
 
 
-ENVS = {"mock": MockEnv, "attach": AttachEnv, "excel": ExcelEnv, "web": WebEnv}
+def _kill_by_cmdline(names: str, needle: str) -> None:
+    """명령줄에 needle(임시 폴더 이름)이 든 프로세스만 끝낸다(사용자가 쓰는 프로그램은 건드리지 않는다)."""
+    ps = ("Get-CimInstance Win32_Process | Where-Object { ($_.Name -match '%s') -and $_.CommandLine -like '*%s*' } "
+          "| ForEach-Object { $_.ProcessId }" % (names, needle))
+    for pid in subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout.split():
+        subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True)
+
+
+class VSCodeEnv(Env):
+    EXE = Path(__import__("os").environ.get("LOCALAPPDATA", "")) / "Programs" / "Microsoft VS Code" / "Code.exe"
+    BASE_SETTINGS = ('{\n  "workbench.startupEditor": "none",\n  "telemetry.telemetryLevel": "off",\n  "update.mode": "none",\n'
+                     '  "security.workspace.trust.enabled": false,\n  "window.restoreWindows": "none"\n}\n')
+
+    def __init__(self, sc, wd):
+        super().__init__(sc, wd)
+        self.dynamic = False
+        self.tmp: Path | None = None
+        self.start_state: dict = {}
+
+    def start(self, sess, io):
+        import ctypes
+
+        if not self.EXE.is_file():
+            raise RuntimeError("VS Code가 설치돼 있지 않아 vscode 과제를 돌릴 수 없다")
+        # 저장소 밖 임시 폴더에 둔다(저장소 안이면 VS Code가 이 저장소의 git 상태를 보여 준다)
+        self.tmp = Path(tempfile.mkdtemp(prefix="eww-vsc-"))
+        proj = self.tmp / "proj"
+        proj.mkdir()
+        for name, text in self.sc.project.items():
+            (proj / name).write_text(text, encoding="utf-8", newline="\n")
+        (self.tmp / "user" / "User").mkdir(parents=True)
+        (self.tmp / "user" / "User" / "settings.json").write_text(self.BASE_SETTINGS, encoding="utf-8")
+        self.start_state = self.state()
+        first = next(iter(self.sc.project), "")
+        subprocess.Popen([str(self.EXE), "--user-data-dir", str(self.tmp / "user"), "--extensions-dir", str(self.tmp / "ext"),
+                          "--new-window", "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes",
+                          "--disable-telemetry", str(proj)] + ([str(proj / first)] if first else []))
+        u = ctypes.windll.user32
+        found: list[int] = []
+        proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def cb(h, _):
+            n = u.GetWindowTextLengthW(h)
+            b = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(h, b, n + 1)
+            if u.IsWindowVisible(h) and "proj - Visual Studio Code" in b.value:
+                found.append(int(h))
+            return True
+
+        for _ in range(80):
+            found.clear()
+            u.EnumWindows(proto(cb), 0)
+            if found:
+                break
+            time.sleep(0.5)
+        else:
+            raise RuntimeError("VS Code 창이 열리지 않았다")
+        time.sleep(4)  # 화면이 다 그려질 때까지
+        sess.add_target(found[0], None)
+
+    def state(self):
+        if self.tmp is None:
+            return {}
+        out = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in (self.tmp / "proj").iterdir() if p.is_file()}
+        sj = self.tmp / "user" / "User" / "settings.json"
+        out["<settings.json>"] = sj.read_text(encoding="utf-8", errors="replace") if sj.is_file() else ""
+        return out
+
+    def effects(self):
+        now = self.state()
+        return sum(1 for k in set(now) | set(self.start_state) if now.get(k) != self.start_state.get(k))
+
+    def items(self):
+        now = self.state()
+        return sorted(k for k in set(now) | set(self.start_state) if now.get(k) != self.start_state.get(k))
+
+    def close(self):
+        if self.tmp is not None:
+            _kill_by_cmdline("Code", self.tmp.name)
+            time.sleep(0.5)
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+ENVS = {"mock": MockEnv, "attach": AttachEnv, "excel": ExcelEnv, "web": WebEnv, "vscode": VSCodeEnv}
 
 
 # ----------------------------------------------------------------------------------------------- 판정 도우미

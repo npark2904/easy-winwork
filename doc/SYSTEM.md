@@ -39,7 +39,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 
 ## 4. AI가 쓰는 도구
 - **워커 도구**(화면 지도 방식): `get_state`, `open_screen`, `read_field`, `set_field`, `set_fields`, `select_option`, `list_options`, `toggle`, `set_date`, `switch_tab`, `lookup`(검색이 채우는 업체명 같은 칸은 직접 쓰기를 거절 — 화면 지도에 적지 않았어도 검색 전후를 견줘 알아냄. 없는 검색어는 칸에서 지움), `click`, `read_grid`, `read_dialog`, `set_dialog_field`, `answer_dialog`, `wait_for`, `screenshot`. 일반 모드(화면 지도 없는 프로그램)는 `win_*` 도구(`win_uia_text`로 화면 밖 글까지 읽음), 웹은 `web_*` 13개(`web_insert_rich`: 제목·목록·표가 든 서식 글을 편집기에 넣고 구조 검증, 같은 출처 iframe 안도 조작), **열린 엑셀 통합 문서는 `xl_*` 5개**(`xl_state`·`xl_read`·`xl_write`·`xl_run`·`xl_save`: COM으로 범위를 한 번에 읽고 씀, 쓰기·코드 실행 전 사본 저장, 쓰기·코드·저장은 매번 승인)([specs/tools.md](specs/tools.md), [WEB_BROWSER.md](WEB_BROWSER.md)).
-- **실행층 도구**: `ask_user`(질문 카드), `propose_plan`(승인 카드, 칸 값을 화면에서 직접 읽어 대조), `propose_batch`(여러 건 일괄 승인), `pick_target`(못 찾은 칸을 사용자가 가리키기), `request_window`, `find_rules`/`save_rule`(규칙 사전), 첨부 `run_python`/`view_attachment`/`export_file`.
+- **실행층 도구**: `ask_user`(질문 카드), `propose_plan`(승인 카드, 칸 값을 화면에서 직접 읽어 대조), `propose_batch`(여러 건 일괄 승인), `pick_target`(못 찾은 칸을 사용자가 가리키기), `request_window`, `find_rules`/`save_rule`(규칙 사전, 작업 요령 포함), 첨부 `run_python`/`view_attachment`/`export_file`.
 - AI에게 좌표 클릭 같은 저수준 도구는 주지 않습니다. `run_python`은 첨부 읽기 전용 제한 실행기이며 업무 프로그램을 조작하지 못합니다. 코드 실행 예외는 엑셀의 `xl_run` 하나(매번 승인·사본·이름 걸러내기는 실수 방지일 뿐이라는 한계 명시).
 
 ## 5. 안전장치 (코드로 강제)
@@ -59,10 +59,10 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - **입력창**: 첨부(파일·폴더·여러 개·붙여넣기·드래그, 긴 글 접기), `더 똑똑하게` 단추(요청 하나만 상위 모델), ↑ 입력 기록, `/` 자주 쓰는 요청(없으면 저장 방법 안내), `@` 창 이름은 칩으로 보이고 한 번에 지워짐, `?` 사용법 안내, 계획 먼저 보기 옵션.
 - **기록**: 대화 목록·검색·고정, 지난 대화를 열면 **이어서 요청 가능**(이전 대화 글을 참고용으로 다시 전달), 긴 대화(요청 입력 8만 토큰, Gemini는 마지막 문맥 4만 토큰 이상)에서 "정리해서 이어가기" 안내.
 - **설정**(왼쪽 메뉴: AI 연결·작업 방식·화면·브라우저·사용량·대화 기록·처음 설정, `저장`을 눌러야 반영되고 `닫기`는 버림): AI 제공사 바꾸기·설치·로그인·학습 사용 설정(Gemini는 CLI 설정 화면을 열어 줌)·모델·effort·더 똑똑한 모델·어려우면 자동 전환, 화면 캡처 전송, 계획 승인 후 버튼, 첨부·엑셀 코드 실행, 실제 입력 허용, 긴 글 붙여넣기, 허용 앱, 강조 표시, 트레이, 테마, 글자 크기(Ctrl+휠), 항상 위, 알림, 남은 구독 한도, 사용 통계(오늘·이번 달·누적·월 예상, 환율 자동·직접 입력·자동 환율로 되돌리기), 브라우저 연결.
-- **화면 지도 편집기·규칙 사전**: 캡처 위에서 칸 지정·이름·종류·위험 표시(그림 확대·축소, 창 크기 조절·최대화), 동의어·값 변환 규칙. 평소에는 AI가 대화 중 물어 사용자 승인으로 저장하는 것이 기본. 화면 명세 [specs/chat-ui.md](specs/chat-ui.md), 디자인 [design/DESIGN.md](design/DESIGN.md).
+- **화면 지도 편집기·규칙 사전**: 캡처 위에서 칸 지정·이름·종류·위험 표시(그림 확대·축소, 창 크기 조절·최대화), 동의어·값 변환 규칙과 **작업 요령**(화면 지도 없는 프로그램에서 성공한 조작 방법을 프로그램·주 버전별로 1건에 모아 두고, 그 프로그램 창을 쓸 때 코드가 요청 앞에 실음. 웹·엑셀 모드는 아직 아님. 요령은 사용자가 쓰거나 "이 방법 기억해"라고 할 때 저장. [specs/agent.md](specs/agent.md)). 동의어·값 변환은 AI가 대화 중 제안하고 사용자가 승인 카드에서 허락해 저장하는 것이 기본. 화면 명세 [specs/chat-ui.md](specs/chat-ui.md), 디자인 [design/DESIGN.md](design/DESIGN.md).
 
 ## 7. 첨부
-엑셀·워드·PPT·PDF(스캔은 쪽 속 JPEG만)·hwpx·이미지·텍스트·폴더. 목록만 알리고 내용은 AI가 `run_python`(별도 프로세스 + Job Object, 자식 프로세스·창 메시지·클립보드 차단, 메모리·시간·출력 상한, 키 없는 환경)으로 읽습니다. 값 참조(`ref`)로 AI가 값을 옮겨 적지 않고 승인 카드에서 원문과 대조, 새 파일은 `export_file`로 저장 창을 거쳐 내보냅니다. 세부 [specs/attachments.md](specs/attachments.md).
+엑셀·워드·PPT·PDF(스캔은 쪽 속 JPEG만)·hwpx·이미지·텍스트·폴더. 목록만 알리고 내용은 AI가 `run_python`(별도 프로세스를 AppContainer로 격리해 네트워크·다른 창 입력·작업 폴더 밖 파일 차단, Job Object로 자식 프로세스·클립보드 차단, 메모리·시간·출력 상한, 키 없는 환경)으로 읽습니다. 값 참조(`ref`)로 AI가 값을 옮겨 적지 않고 승인 카드에서 원문과 대조, 새 파일은 `export_file`로 저장 창을 거쳐 내보냅니다. 세부 [specs/attachments.md](specs/attachments.md).
 
 ## 8. 웹
 두 방식이 있습니다. ① `🌐 웹 열기`가 전용 프로필 Edge/Chrome을 띄워 loopback CDP로 연결(확장·관리자 권한 불필요, 로그인은 전용 프로필에 유지). ② **내 브라우저에 연결**: 사용자가 브라우저 설정에서 허용 스위치를 한 번 켜면(앱은 안내 화면만, 대신 켜지 않음) 평소 쓰는 로그인된 Chrome/Edge 창에 붙어 **고른 창의 탭만** 조작(연결할 때 브라우저의 허용 창에서 사용자가 허용). 처음 조작·제출은 승인(검색만 하는 GET 검색 폼은 제출해도 묻지 않음. 승인 뒤 화면이 다시 그려졌으면 같은 요소를 찾아 한 번 실행), 비밀번호·카드번호 칸은 읽지도 쓰지도 않음. 확장 방식은 선택 기능으로 보류([WEB_BROWSER.md](WEB_BROWSER.md), [WEB_EXTENSION.md](WEB_EXTENSION.md)).

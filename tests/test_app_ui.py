@@ -32,6 +32,14 @@ def test_stop_cancels_open_cards():
     run("stop")
 
 
+def test_stop_while_connecting_does_not_send():
+    run("stop_while_connecting")
+
+
+def test_settings_saved_during_work_apply_after_it():
+    run("settings_during_work")
+
+
 def test_approve_card_reject_choices_and_new_content_button():
     run("approve_choices")
 

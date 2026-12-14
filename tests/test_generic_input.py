@@ -153,3 +153,13 @@ def test_real_multiline_typing_without_paste_needs_approval_then_uses_shift_ente
     assert r["error"]["code"] == "needs_approval" and "Shift+Enter" in "".join(r["error"]["detail"]), r
     r = g.call("win_type", dict(args, approval=g.approvals.issue(r["error"]["action"], "")))
     assert r["ok"] and "pasted" not in r and r["verified"] is True, r
+
+
+def test_winforms_password_box_is_recognized():
+    from unittest import mock
+
+    from easywinwork.automation import win32 as w
+
+    with mock.patch.object(w, "class_name", return_value="WindowsForms10.EDIT.app.0.141b42a_r9_ad1"), \
+            mock.patch.object(w, "style", return_value=w.ES_PASSWORD):
+        assert w.is_password(1)

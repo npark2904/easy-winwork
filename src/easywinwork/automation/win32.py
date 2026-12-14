@@ -1121,8 +1121,8 @@ def menu_items(hmenu) -> list[tuple[str, bool]]:
 
 def is_password(h) -> bool:
     """비밀번호 칸(ES_PASSWORD)은 읽지 않는다."""
-    c = class_name(h)
-    return ("Edit" in c or "TextBox" in c) and bool(style(h) & ES_PASSWORD)
+    c = class_name(h).casefold()  # WinForms는 'WindowsForms10.EDIT.app…'처럼 대문자
+    return ("edit" in c or "textbox" in c) and bool(style(h) & ES_PASSWORD)
 
 
 def owner(h) -> int:

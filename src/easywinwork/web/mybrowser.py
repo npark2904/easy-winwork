@@ -350,8 +350,8 @@ class MyBrowserBridge(CdpBridge):
             out.append({"id": i["targetId"], "title": i.get("title", ""), "url": url})
         return out
 
-    def _window_of(self, tid: str) -> int | None:
-        if tid not in self._win_of:
+    def _window_of(self, tid: str, fresh: bool = False) -> int | None:
+        if fresh or tid not in self._win_of:
             try:
                 r = self._root.call("Browser.getWindowForTarget", {"targetId": tid})
                 self._win_of[tid] = r["windowId"]
@@ -364,7 +364,8 @@ class MyBrowserBridge(CdpBridge):
         """고른 창의 탭만(활성 탭이 맨 앞). 다른 창의 탭은 목록에도 나오지 않는다."""
         if self._root is None or self._root.ws.closed:
             raise BridgeError("extension_disconnected", "%s와 연결이 끊겼습니다. 다시 연결하려면 브라우저의 허용 창에서 '허용'을 눌러야 합니다." % self.LABEL)
-        pages = [t for t in self._all_pages() if self._window_of(t["id"]) == self.window_id]
+        # 탭은 다른 창으로 끌어 옮길 수 있으므로 매번 다시 확인한다(고른 창의 탭만 다루게)
+        pages = [t for t in self._all_pages() if self._window_of(t["id"], fresh=True) == self.window_id]
         want = _title_candidates(self.title_fn()) if self.title_fn else []
         act = next((t for t in pages if _norm(t["title"]) in want), None)
         if act:

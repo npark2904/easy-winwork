@@ -291,8 +291,11 @@ class WebToolbox:
         shown = (label or "") + " " + (e.get("label") or "")
         approved = False
         if is_web_danger(shown) or (e.get("submit") and not e.get("search")):  # 검색만 하는 폼의 단추는 묻지 않는다
-            self._need(approval, "web_click:%s" % (label or e.get("label") or "버튼"),
-                       "'%s'은(는) 전송·변경을 일으킬 수 있어 사용자 승인이 필요합니다." % (label or e.get("label")))
+            # 승인 카드에는 페이지의 실제 이름을 보인다(AI가 적은 이름이 다르면 함께)
+            ai, real = " ".join(str(label or "").split()), " ".join(str(e.get("label") or "").split())[:60]
+            name = real if not ai or ai == real else ("%s(실제 단추: %s)" % (ai, real) if real else ai)
+            name = name.replace(":", " ") or "버튼"
+            self._need(approval, "web_click:%s" % name, "'%s'은(는) 전송·변경을 일으킬 수 있어 사용자 승인이 필요합니다." % name)
             approved = True
         try:
             res = self._ext("click", ref=int(ref))
@@ -318,9 +321,9 @@ class WebToolbox:
 
     def t_press(self, key, ref=None, approval=None):
         search_enter = key == "Enter" and ref is not None and bool((self.elems.get(int(ref)) or {}).get("search"))
+        self._session_gate(approval)  # 조작 시작 승인이 먼저(순서가 바뀌면 두 승인이 서로의 토큰을 써 버려 끝없이 묻는다)
         if key in KEY_NEEDS_APPROVAL and not search_enter:  # 검색 전용 폼의 검색칸에서 Enter는 묻지 않는다
             self._need(approval, "web_press:%s 키" % key, "%s 키는 제출·삭제를 일으킬 수 있어 사용자 승인이 필요합니다." % key)
-        self._session_gate(approval)
         args: dict = {"key": str(key)}
         if ref is not None:
             self._elem(ref, ["edit", "button", "link", "select", "checkbox", "radio"])

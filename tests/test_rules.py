@@ -132,3 +132,32 @@ def test_rules_are_not_sent_without_relevance_token_budget(store):
         store.add("value", ["동의어%03d" % i], to="값")
     ex, _ = _ex(store)
     assert ex.augment_request("규칙과 상관없는 일반 요청입니다") == "규칙과 상관없는 일반 요청입니다"
+
+
+def test_howto_kind_rules(tmp_path):
+    from easywinwork.knowledge.rules import RuleError, RuleStore, render_howtos
+
+    st = RuleStore(tmp_path / "r.json")
+    with pytest.raises(RuleError):
+        st.add("howto", [], note="메뉴로 연다")  # 프로그램 없음
+    a = st.add("howto", [], app="Code", note="방법 A", version="1.2.0")
+    b = st.add("howto", [], app="Code", note="방법 B", version="1.3.0")
+    c = st.add("howto", [], app="Code", note="방법 C", version="2.0.0")
+    st.add("howto", [], app="notepad", note="방법 D")
+    st.mark_used([a.id])
+    got = st.howtos("code", "1.9.0")
+    assert [r.note for r, _ in got] == ["방법 A", "방법 B"]  # 같은 주 버전 먼저, 많이 쓴 것 먼저, 프로그램당 2건
+    assert not any(stale for _, stale in got)
+    assert [(r.note, s) for r, s in st.howtos("Code", "3.0")][0][1] is True
+    assert st.relevant("방법 A 방법 B", ["Code"]) == []  # 말 일치 규칙과 섞이지 않는다
+    edited = st.update(c.id, "howto", [], note="방법 C2")  # 화면에서 고칠 때 프로그램은 그대로
+    assert edited.app == "Code" and edited.note == "방법 C2"
+    assert "[/작업 메모]" in render_howtos(got)
+
+
+def test_merge_howto_keeps_other_lines():
+    from easywinwork.knowledge.rules import merge_howto
+
+    old = "- 줄 읽기: pagedown\n  이어지는 설명\n- 바꾸기: Edit > Replace"
+    assert merge_howto(old, "- 바꾸기 : Replace All → No results 확인") == "- 줄 읽기: pagedown\n  이어지는 설명\n- 바꾸기 : Replace All → No results 확인"
+    assert merge_howto(old, "- 새 파일: File > New") == old + "\n- 새 파일: File > New"

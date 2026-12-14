@@ -26,10 +26,10 @@ BY = {s.name: s for s in T.SCENARIOS}
 
 def test_registry_is_well_formed():
     names = [s.name for s in T.SCENARIOS]
-    assert len(names) == len(set(names)) and 20 <= len(names) <= 30
+    assert len(names) == len(set(names)) and 20 <= len(names) <= 40
     assert {s.env for s in T.SCENARIOS} == set(C.ENVS)
     assert len([s for s in T.SCENARIOS if s.small]) == 5
-    assert {R.kind_of(s) for s in T.SCENARIOS} == {"접수", "첨부", "엑셀", "웹"}
+    assert {R.kind_of(s) for s in T.SCENARIOS} == {"접수", "첨부", "엑셀", "웹", "VS Code"}
     assert all(s.expect and s.request for s in T.SCENARIOS)
     assert all(s.page in C.WebEnv.PAGES for s in T.SCENARIOS if s.env == "web")
 
@@ -157,3 +157,21 @@ def test_web_env_opens_page_and_cleans_up():
     ps = ("Get-CimInstance Win32_Process | Where-Object { ($_.Name -match 'chrome|msedge') -and $_.CommandLine -like '*%s*' } | ForEach-Object { $_.ProcessId }" % prof)
     left = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout.split()
     assert not left, "임시 프로필 브라우저 프로세스가 남음: %s" % left
+
+
+def test_vscode_checks_tell_right_from_wrong():
+    """VS Code 과제의 판정 함수: 맞는 결과만 통과(파일·설정 상태 기준)."""
+    base = dict(T.VSC_FILES, **{"<settings.json>": "{}"})
+    io = C.ScriptedIO(BY["vsc_line"])
+    io.texts = ["137번째 줄은 item 137: code R%04d 입니다" % (137 * 7919 % 10000)]
+    assert T.check_vsc_line(base, io)[0]
+    assert not T.check_vsc_line(dict(base, **{"app.py": "x"}), io)[0]  # 고치면 실패
+    io.texts = ["TODO는 모두 9곳"]
+    assert T.check_vsc_todo(base, io)[0]
+    assert T.check_vsc_tabsize(dict(base, **{"<settings.json>": '{"editor.tabSize": 2}'}), io)[0]
+    assert not T.check_vsc_tabsize(dict(base, **{"<settings.json>": '{"editor.tabSize": 20}'}), io)[0]
+    good = dict(base, **{"notes.txt": T.VSC_FILES["notes.txt"].replace("colour", "color")})
+    assert T.check_vsc_replace(good, io)[0] and not T.check_vsc_replace(base, io)[0]
+    assert T.check_vsc_newfile(dict(base, **{"todo.md": "# 할 일\n"}), io)[0]
+    assert not T.check_vsc_newfile(base, io)[0]
+    assert T.VSC_FILES["notes.txt"].count("colour") == 12

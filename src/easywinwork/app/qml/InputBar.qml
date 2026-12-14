@@ -11,7 +11,7 @@ Item {
         if (controller.busy || controller.readOnly) return
         var t = input.text.trim()
         if (t.length === 0 && attachModel.count === 0) return
-        controller.send(t)
+        if (!controller.send(t)) return   // 보내지 못했으면(첨부 읽는 중 등) 쓴 글을 남긴다
         input.clear()
         mentioned = []
     }

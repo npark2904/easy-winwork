@@ -471,3 +471,22 @@ def test_window_showing_new_tab_page_connects(running):
             assert need["error"]["code"] == "needs_approval", need
         finally:
             bridge.close()
+
+
+def test_tab_dragged_to_another_window_leaves_the_chosen_window():
+    """고른 창의 탭을 다른 창으로 끌어내면 그 탭은 더 이상 대상이 아니고, 끌어온 탭은 대상이 된다."""
+    where = {"A": 1, "B": 1, "C": 2}
+
+    class Root(FakeRoot):
+        def call(self, method, params=None, timeout=20.0, session=None):
+            if method == "Target.getTargets":
+                return {"targetInfos": [{"targetId": t, "type": "page", "title": t, "url": "https://example.test/" + t} for t in where]}
+            if method == "Browser.getWindowForTarget":
+                return {"windowId": where[params["targetId"]], "bounds": {}}
+            return {}
+
+    b = M.MyBrowserBridge(1, "/devtools/browser/a", window_id=1)
+    b._root = Root()
+    assert {t["id"] for t in b._targets()} == {"A", "B"}
+    where["B"], where["C"] = 2, 1  # B를 다른 창으로, C를 고른 창으로
+    assert {t["id"] for t in b._targets()} == {"A", "C"}

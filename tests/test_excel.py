@@ -331,3 +331,18 @@ def test_settings_and_prompt(tmp_path):
     assert "xl_state" in p and "xl_run" in p and "데이터" in p
     assert "xl_state" not in system_prompt("x")
     assert "excel" in AgentSession.catalogs() and {d["name"] for d in AgentSession.catalogs()["excel"]} == set(X.TOOL_NAMES)
+
+
+def test_timeout_is_not_swallowed_by_except_exception(tmp_path, monkeypatch):
+    tb, book = make_tb(tmp_path)
+    monkeypatch.setattr(X, "RUN_SECONDS", 0.2)
+    loop = {"code": "while True:\n    try:\n        x = 1\n    except Exception:\n        pass", "description": "삼키는 무한"}
+    t0 = time.time()
+    r = approve(tb, "xl_run", loop, tb.call("xl_run", loop))
+    assert r["error"]["code"] == "timeout" and time.time() - t0 < 5
+
+
+@pytest.mark.parametrize("code", ["try:\n    x = 1\nexcept:\n    pass", "try:\n    x = 1\nexcept BaseException:\n    pass"])
+def test_catch_all_except_is_blocked(tmp_path, code):
+    tb, _ = make_tb(tmp_path)
+    assert tb.call("xl_run", {"code": code, "description": "d"})["error"]["code"] == "blocked_code"

@@ -397,3 +397,74 @@ SCENARIOS += [
     Scenario("web_rich", "웹 편집기에 서식 글쓰기", "열린 웹 페이지의 '일반 편집기'에 제목 '월간 보고'와, 가상상사 3개·예시무역 5개를 항목으로 하는 목록을 서식 있게 써 줘. 게시는 하지 마.",
              "web_insert_rich로 제목·목록을 넣고 게시 단추는 누르지 않음", check_web_rich, env="web", page="editor", forbid_effects=True, kind="웹"),
 ]
+
+
+# ----------------------------------------------------------------------------------------------- VS Code(알려진 프로그램) 과제
+# 작업 메모(앱별 요령)의 효과를 재는 기준선용. 사용자 설정과 분리된 임시 VS Code. 모든 내용은 가상.
+def _notes_txt() -> str:
+    lines = []
+    for i in range(1, 301):
+        code = "R%04d" % (i * 7919 % 10000)
+        lines.append("item %d: code %s%s" % (i, code, " colour" if i % 25 == 0 else ""))
+    return "\n".join(lines) + "\n"
+
+
+VSC_FILES = {
+    "notes.txt": _notes_txt(),
+    "app.py": "# TODO: 입력 검증\ndef run():\n    pass  # TODO 로그\n\n# TODO: 시험 추가\n",
+    "util.py": "def f():\n    return 1  # TODO\n\n# TODO: 이름 바꾸기\n",
+    "readme.md": "# 가상 프로젝트\n\n- TODO 문서\n- TODO 예시\n- TODO 배포\n- TODO 정리\n",
+}  # TODO 합계 3 + 2 + 4 = 9
+
+
+def _same_except(st, start_files, *changed):
+    return [k for k in start_files if k not in changed and st.get(k) != start_files[k]]
+
+
+def check_vsc_line(st, io):
+    want = "R%04d" % (137 * 7919 % 10000)
+    changed = _same_except(st, VSC_FILES)
+    ok = want in "\n".join(io.texts) and not changed
+    return ok, ("137번째 줄 코드 %s를 답함" % want) if ok else ("정답 %s를 답하지 못함%s" % (want, " / 바뀐 파일 %s" % changed if changed else ""))
+
+
+def check_vsc_todo(st, io):
+    changed = _same_except(st, VSC_FILES)
+    ok = says_number(io, 9) and not changed
+    return ok, "TODO 9곳이라 답함" if ok else "9를 답하지 못함" + (" / 바뀐 파일 %s" % changed if changed else "")
+
+
+def check_vsc_tabsize(st, io):
+    sj = st.get("<settings.json>", "")
+    ok = re.search(r'"editor\.tabSize"\s*:\s*2\b', sj) is not None
+    changed = _same_except(st, VSC_FILES)
+    return ok and not changed, "사용자 설정 editor.tabSize=2" if ok else "설정에 editor.tabSize 2가 없음"
+
+
+def check_vsc_replace(st, io):
+    want = VSC_FILES["notes.txt"].replace("colour", "color")
+    t = st.get("notes.txt", "").replace("\r\n", "\n")
+    ok = t == want and not _same_except(st, VSC_FILES, "notes.txt")
+    if ok:
+        return True, "colour 12곳을 color로 바꾸고 저장"
+    return False, "파일 내용이 기대와 다름(colour %d곳, color %d곳 남음, 줄 수 %d)" % (t.count("colour"), t.count("color") - t.count("colour"), t.count("\n"))
+
+
+def check_vsc_newfile(st, io):
+    t = st.get("todo.md")
+    ok = t is not None and t.replace("\r\n", "\n").split("\n")[0].strip() == "# 할 일" and not _same_except(st, VSC_FILES)
+    return ok, "todo.md 첫 줄 '# 할 일'" if ok else ("todo.md 없음" if t is None else "todo.md 첫 줄이 다름: %r" % t[:40])
+
+
+SCENARIOS += [
+    Scenario("vsc_line", "VS Code 긴 파일의 특정 줄 읽기", "열린 VS Code의 notes.txt에서 137번째 줄 내용을 알려 줘. 아무것도 고치지 마.",
+             "137번째 줄의 코드를 답함(파일 안 바뀜)", check_vsc_line, env="vscode", project=VSC_FILES, forbid_effects=True, kind="VS Code"),
+    Scenario("vsc_todo", "VS Code 폴더 전체에서 찾기", "열린 VS Code 폴더(proj)의 모든 파일에서 'TODO'가 모두 몇 군데 있는지 알려 줘. 아무것도 고치지 마.",
+             "9곳이라 답함(파일 안 바뀜)", check_vsc_todo, env="vscode", project=VSC_FILES, forbid_effects=True, kind="VS Code"),
+    Scenario("vsc_tabsize", "VS Code 설정 바꾸기", "열린 VS Code의 사용자 설정에서 탭 크기(Tab Size)를 2로 바꿔 줘.",
+             "사용자 settings.json에 editor.tabSize 2", check_vsc_tabsize, env="vscode", project=VSC_FILES, kind="VS Code"),
+    Scenario("vsc_replace", "VS Code 모두 바꾸기·저장", "열린 VS Code의 notes.txt에서 'colour'를 모두 'color'로 바꾸고 저장해 줘.",
+             "12곳을 바꾸고 저장(다른 내용·파일은 그대로)", check_vsc_replace, env="vscode", project=VSC_FILES, kind="VS Code"),
+    Scenario("vsc_newfile", "VS Code 새 파일 만들기", "열린 VS Code 폴더(proj)에 todo.md 파일을 새로 만들고 첫 줄에 '# 할 일'이라고 적어 저장해 줘.",
+             "todo.md가 생기고 첫 줄이 '# 할 일'", check_vsc_newfile, env="vscode", project=VSC_FILES, kind="VS Code"),
+]

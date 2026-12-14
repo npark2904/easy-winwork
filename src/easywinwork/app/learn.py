@@ -11,7 +11,7 @@ import base64
 import threading
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from ..knowledge.rules import KIND_LABEL, RuleError, RuleStore
 from .models import DictModel
@@ -39,10 +39,15 @@ class LearnController(QObject):
         super().__init__(ctl)
         self.ctl = ctl
         self.store = rules
-        self.model = DictModel(RULE_ROLES, self)
+        self._model = DictModel(RULE_ROLES, self)
         self._editorData.connect(self._on_editor_data)
         self._busy = False
         self.refreshRules("")
+
+    def _get_model(self):
+        return self._model
+
+    model = Property(QObject, _get_model, constant=True)  # QML(RulesDialog)에서 learn.model로 쓴다
 
     # ------------------------------------------------------------------ 규칙 사전
     @Slot(str)
@@ -61,6 +66,14 @@ class LearnController(QObject):
         try:
             if rid:
                 self.store.update(rid, kind, match, to, field, "", note)
+            elif kind == "howto":  # 새 작업 요령: 지금 쓰는 일반 모드 창의 프로그램(과 버전)으로 저장
+                t = next((x for x in self.ctl.session.targets if x.generic and not x.web and not x.excel and x.program), None)
+                if t is None:
+                    return "작업 요령은 그 프로그램 창을 연결한 뒤에 저장할 수 있습니다(일반 모드 창)."
+                from ..winpick.wininfo import window_version
+
+                self.store.add(kind, [], note=note, app=t.program, by="user", conversation=self.ctl._title,
+                               version=window_version(t.hwnd) if t.hwnd else "")
             else:
                 self.store.add(kind, match, to=to, field=field, note=note, by="user", conversation=self.ctl._title)
         except RuleError as e:
@@ -75,7 +88,7 @@ class LearnController(QObject):
 
     @Slot(result="QVariantList")
     def ruleKinds(self):
-        return [{"label": KIND_LABEL[k], "kind": k} for k in ("synonym", "value", "note")]
+        return [{"label": KIND_LABEL[k], "kind": k} for k in ("synonym", "value", "note", "howto")]
 
     @Slot(result="QVariantList")
     def fieldKinds(self):

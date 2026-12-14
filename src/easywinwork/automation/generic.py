@@ -126,6 +126,26 @@ def _norm_class(cls: str) -> str:
     return cls
 
 
+def _caption_of(h) -> str:
+    """단추·체크 같은 컨트롤의 글자(창 메시지로 읽음). 못 읽으면 빈 글자."""
+    try:
+        if _kind(w.class_name(h), h) in ("button", "checkbox", "radio"):
+            return (w.caption(h) or "").replace("&", "").strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _danger_label(label: str, actual: str) -> str:
+    """위험 동작이면 승인 카드에 보일 이름(실제 글자가 있으면 그것을 앞에), 아니면 빈 글자."""
+    label, actual = (label or "").strip(), (actual or "").strip()
+    if not (is_danger_text(label) or (actual and is_danger_text(actual))):
+        return ""
+    if actual and actual != label:
+        return "%s(실제 단추: %s)" % (label, actual) if label else actual
+    return label or actual
+
+
 def _kind(cls: str, h: int) -> str:
     c = _norm_class(cls)
     if c.startswith(("Edit", "RICHEDIT", "RichEdit")) or "TextBox" in c:
@@ -179,6 +199,7 @@ class GenericToolbox:
         self.frame = self.cur = hwnd
         self.pid = w.pid_of(hwnd)
         self.shot, self.ctrls, self.wins, self.last_point = None, {}, {}, None
+        self.uia.elems = {}  # 이전 창의 UIA 요소 번호는 버린다(다른 창의 요소를 누르지 않게)
         self.grant_until = 0.0
         self._adapter = detect_adapter(hwnd)
         res = {"frame": hwnd, "title": w.caption(hwnd), "pid": self.pid, "adapter": self._adapter["summary"],
@@ -438,6 +459,7 @@ class GenericToolbox:
             return _err("not_found", "그 번호의 창이 없습니다. win_windows로 다시 확인하세요.")
         self.cur = h
         self.shot, self.ctrls, self.last_point = None, {}, None
+        self.uia.elems = {}  # 이전 창의 UIA 요소 번호는 버린다
         return {"window": w.caption(h)}
 
     # ------------------------------------------------------------ 화면
@@ -582,13 +604,14 @@ class GenericToolbox:
         gate = self._session_gate(approval)
         if gate:
             return gate
-        if is_danger_text(label):
-            action = "win_click:'%s' 클릭" % label.replace(":", " ")
-            need = self._need(approval, action, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % label)
+        h, cx, cy = self._point_target(sx, sy)
+        shown = _danger_label(label, _caption_of(h))  # AI가 적은 이름이 아니라 실제 컨트롤 글자도 본다
+        if shown:
+            action = "win_click:'%s' 클릭" % shown.replace(":", " ")
+            need = self._need(approval, action, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % shown)
             if need:
                 return need
         before = set(self._other_windows())
-        h, cx, cy = self._point_target(sx, sy)
         if real:
             self._real_click_at(sx, sy, double)  # 허용·휴지 확인은 안에서(사용자가 쉴 때까지 기다림)
         else:
@@ -728,6 +751,12 @@ class GenericToolbox:
             return gate
         # 번호로 지정한 표준 입력칸의 Delete는 글자를 지울 뿐이다(목록·좌표·실제 키 입력은 그대로 승인)
         edit_delete = k == "delete" and control is not None and not real and _kind(w.class_name(h), h) == "edit"
+        pressed = _danger_label("", _caption_of(h)) if k == "space" else ""  # 포커스된 단추를 Space로 누르는 경우
+        if pressed:
+            action = "win_key:SPACE '%s' 누르기" % pressed.replace(":", " ")
+            need = self._need(approval, action, "Space 키가 '%s' 단추를 누릅니다. 되돌릴 수 없는 동작일 수 있어 승인이 필요합니다." % pressed)
+            if need:
+                return need
         if k in KEY_NEEDS_APPROVAL and not edit_delete:
             action = "win_key:%s 키 입력" % k.upper()
             need = self._need(approval, action, "%s 키는 전송·확정·삭제가 될 수 있어 그때마다 승인이 필요합니다." % k.upper())
@@ -821,15 +850,20 @@ class GenericToolbox:
         if action == "set" and isinstance(text, str) and ("\n" in text or "\r" in text):
             return _err("bad_args", "줄바꿈은 넣을 수 없습니다.")
         try:
-            self.uia.get(element)
+            elem = self.uia.get(element)
         except UiaError as e:
             return _err("not_found", str(e))
         gate = self._session_gate(approval)
         if gate:
             return gate
-        if is_danger_text(label):
-            act = "win_uia_do:'%s' %s" % (label.replace(":", " "), action)
-            need = self._need(approval, act, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % label)
+        try:
+            real_name = str(getattr(elem, "CurrentName", "") or "")  # AI가 적은 이름이 아니라 요소의 실제 이름도 본다
+        except Exception:  # noqa: BLE001
+            real_name = ""
+        shown = _danger_label(label, real_name)
+        if shown:
+            act = "win_uia_do:'%s' %s" % (shown.replace(":", " "), action)
+            need = self._need(approval, act, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % shown)
             if need:
                 return need
         before = set(self._other_windows())

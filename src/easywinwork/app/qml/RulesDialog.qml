@@ -68,7 +68,7 @@ Dialog {
             Text { text: "정식 값"; color: Theme.text; font.family: Theme.fontFamily }
             AppTextField { id: toF; Layout.fillWidth: true; placeholderText: "(동의어·값 변환)"; font.family: Theme.fontFamily }
             Text { text: "메모"; color: Theme.text; font.family: Theme.fontFamily }
-            AppTextField { id: noteF; objectName: "ruleNote"; Layout.fillWidth: true; placeholderText: "(예외·설명)"; font.family: Theme.fontFamily }
+            AppTextField { id: noteF; objectName: "ruleNote"; Layout.fillWidth: true; placeholderText: "(예외·설명. 작업 요령은 600자까지)"; font.family: Theme.fontFamily }
         }
         Text { visible: dlg.error !== ""; text: dlg.error; color: Theme.danger; wrapMode: Text.Wrap; Layout.fillWidth: true
                font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }

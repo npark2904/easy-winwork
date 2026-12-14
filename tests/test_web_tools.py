@@ -270,3 +270,25 @@ def test_worker_attach_web_fallback_then_connected(tmp_path, monkeypatch):
         stop.set()
         wk.handle({"id": 99, "method": "shutdown"})
         wk.stop.close()
+
+
+def test_press_enter_on_a_fresh_tab_finishes_within_the_approval_retries():
+    """조작 시작 승인이 없는 탭에서 Enter: 실행층처럼 needs_approval마다 승인해 주면 재시도 3번 안에 눌려야 한다."""
+    page, ap, tb = make()
+    tb.call("web_snapshot")
+    tok = None
+    for _ in range(4):
+        r = tb.call("web_press", key="Enter", ref=1, approval=tok)
+        if r.get("ok", True):
+            break
+        assert r["error"]["code"] == "needs_approval"
+        tok = ap.issue(r["error"]["action"])
+    assert r.get("submitted") is True, r
+
+
+def test_danger_click_card_shows_the_real_element_name():
+    page, ap, tb = make()
+    tb.call("web_snapshot")
+    tb.grant_until = time.time() + 100
+    r = tb.call("web_click", ref=9, label="다음")
+    assert r["error"]["code"] == "needs_approval" and "삭제" in r["error"]["action"] and "다음" in r["error"]["action"], r

@@ -324,6 +324,59 @@ def s_stop(tmp):
     ctl.shutdown()
 
 
+def s_stop_while_connecting(tmp):
+    """AI에 연결하는 사이(보내기 직후) 중지하면 요청을 보내지 않는다."""
+    gui, ctl = make_gui(tmp)
+
+    async def script(r, text, images): ...
+
+    runner = FakeRunner(script)
+
+    async def slow_start():
+        await asyncio.sleep(0.8)
+
+    runner.start = slow_start
+    install(ctl, runner)
+    ctl.send("등록해줘")
+    ctl.stop()
+    pump(lambda: not ctl.busy, what="중지 후 종료")
+    assert runner.seen == [], runner.seen
+    ctl.send("다시 해줘")  # 다음 요청은 정상으로 간다
+    pump(lambda: not ctl.busy and runner.seen, what="다음 요청")
+    assert [t for t, _ in runner.seen][-1].endswith("다시 해줘")
+    ctl.shutdown()
+
+
+def s_settings_during_work(tmp):
+    """작업 중에 저장한 설정은 끝난 뒤 새 AI 연결에 반영되고, 작업 중인 대화는 지울 수 없다."""
+    import threading as _t
+
+    gui, ctl = make_gui(tmp)
+    gate = _t.Event()
+
+    async def script(r, text, images):
+        await asyncio.to_thread(gate.wait, 10)
+
+    made = []
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    ctl.session.make_runner = lambda stream=True, **kw: made.append(1) or runner
+    ctl.send("첫 요청")
+    pump(lambda: ctl.busy and made, what="작업 시작")
+    ctl.applySettings()
+    toasts = []
+    ctl.toast.connect(toasts.append)
+    conv = ctl._conv_id
+    ctl.deleteConversation(conv)
+    assert ctl._conv_id == conv and any("지울 수 없습니다" in t for t in toasts)
+    gate.set()
+    pump(lambda: not ctl.busy, what="끝")
+    ctl.send("둘째 요청")
+    pump(lambda: not ctl.busy and len(runner.seen) == 2, what="둘째 요청")
+    assert len(made) == 2  # 끝난 뒤 연결을 새로 만들었다
+    ctl.shutdown()
+
+
 def _find_item(item, name):
     """화면 항목 트리에서 objectName이 같은 첫 항목(목록 안 카드는 findChild로 안 찾힌다)."""
     if item.objectName() == name:
@@ -911,8 +964,10 @@ def s_rules_ui(tmp):
     learn.refreshRules("없는말")
     assert learn.model.rowCount() == 0
     learn.refreshRules("")
-    _open_dialog(gui, "rulesDlg")
+    dlg = _open_dialog(gui, "rulesDlg")
     shot(gui, "rules")
+    lv = find_item(dlg.property("contentItem"), "ruleList") or gui.window.findChild(QObject, "ruleList")
+    assert lv is not None and lv.property("count") == 2, "규칙 사전 창 목록이 비어 보임"
     learn.deleteRule(learn.model.items[0]["id"])
     assert learn.model.rowCount() == 1
     # 저장 파일에 남고, 새 컨트롤러가 다시 읽는다
@@ -1049,7 +1104,13 @@ def s_esc_stop(tmp):
     pump_for(2.2)  # 앞서 누른 것은 잊는다
     tap()
     prompt.stop_button.click()
-    assert stops == [1] and not prompt.isVisible() and not ctl._esc.timer.isActive()
+    assert stops == [1] and not prompt.isVisible() and ctl._esc.timer.isActive()  # 중지가 안 먹으면 다시 누를 수 있게 계속 본다
+
+    ctl._live = object()  # 화면 찍기 중: Esc는 '찍기 취소'라 세지 않는다
+    for _ in range(5):
+        tap()
+    assert stops == [1] and (ctl._esc.prompt is None or not ctl._esc.prompt.isVisible())
+    ctl._live = None
 
     ctl._set("_busy", False, ctl.busyChanged)
     ctl._set("_busy", True, ctl.busyChanged)

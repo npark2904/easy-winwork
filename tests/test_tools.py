@@ -404,3 +404,19 @@ def test_lookup_watches_filled_fields_when_map_is_silent(mock: MockApp):
         assert d.call("read_field", {"field": "신청업체"})["value"] == ""
     finally:
         f.lookup.fills = saved
+
+
+def test_worker_popup_danger_button_runs_after_approval(mock: MockApp):
+    """팝업의 위험 버튼: 실행층과 같은 방법(issue_approval)으로 받은 승인이 실제로 통과해야 한다."""
+    c = launch_worker("normal", hotkey=False)
+    try:
+        c.request("attach", hwnd=mock.frame)
+        assert c.call_tool("click", button="QR")["ok"]
+        r = c.call_tool("answer_dialog", button="저장")
+        assert r["error"]["code"] == "needs_approval", r
+        tok = c.request("issue_approval", action=r["error"]["action"])["token"]
+        assert c.call_tool("answer_dialog", button="저장", approval=tok)["ok"]
+        c.call_tool("answer_dialog", button="확인")
+    finally:
+        c.close()
+    assert mock.dump()["qr_settings"]["saves"] == 1

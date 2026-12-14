@@ -344,7 +344,8 @@ def test_real_instructions_are_compact():
 
     ex = ToolExecutor([], IO(), catalogs=AgentSession.catalogs())
     specs = ex.specs() + [A.IMAGES_TOOL]
-    for fam, limit in (([], 5000), (["mapped"], 8000), (["generic"], 8500), (["web"], 8500), (["excel"], 7000)):
+    # 일반 모드 8800: 작업 요령 규칙(약 50토큰)을 더함. 요령 하나가 도구 호출을 몇 번만 줄여도 그보다 훨씬 많이 아낀다(SCENARIOS.md)
+    for fam, limit in (([], 5000), (["mapped"], 8000), (["generic"], 8800), (["web"], 8500), (["excel"], 7000)):
         text = A._guides(ex, specs, set(fam), False)
         assert len(text) < limit, (fam, len(text))
         assert ("win_click" in text) == ("generic" in fam) and ("web_fill" in text) == ("web" in fam)
@@ -354,3 +355,51 @@ def test_real_instructions_are_compact():
     for s in specs:  # 줄인 표기에도 모든 인자 이름이 남아 있어야 한다
         line = A.tool_line(s)
         assert all(k in line for k in (s.input_schema.get("properties") or {}) if k != "program"), line
+
+
+def test_howto_saved_and_sent_through_antigravity_like_claude(tmp_path):
+    """작업 요령은 두 AI 연결이 함께 쓰는 실행층에 있다: Antigravity에서도 save_rule(howto)이 MCP로 불려 승인 뒤 저장되고,
+    다음 요청 글 앞에 [작업 메모]가 실려 CLI로 넘어간다(Claude CLI와 같은 augment_request)."""
+    from easywinwork.agent.toolexec import Target, ToolExecutor
+    from easywinwork.automation.tools import TOOL_SPECS
+    from easywinwork.knowledge.rules import RuleStore
+
+    class W:
+        def request(self, method, **p):
+            return [{"name": n, "description": d, "input_schema": s} for n, d, s in TOOL_SPECS]
+
+        def call_tool(self, name, **a):
+            return {"ok": True}
+
+    class UIO(IO):
+        def __init__(self):
+            super().__init__()
+            self.approvals = []
+
+        def approve(self, title, lines, reject="action"):
+            self.approvals.append(title)
+            return True, ""
+
+        def ask(self, q, options):
+            return options[0] if options else ""
+
+    io = UIO()
+    ex = ToolExecutor([Target("notes.txt — Code", W(), generic=True, program="Code")], io)
+    ex._versions["notes.txt — Code"] = "1.150.0"
+    ex.rules = RuleStore(tmp_path / "r.json")
+    ex, r = make(tmp_path, ex=ex)
+    sent = lambda: next((tmp_path / "home").rglob("transcript.jsonl")).read_text(encoding="utf-8")
+    tip = "- 모두 바꾸기: Edit > Replace 클릭 후 Replace All"
+
+    async def go():
+        await r.start()
+        await r.send("CALL save_rule " + json.dumps({"kind": "howto", "note": tip, "match": []}, ensure_ascii=False))
+        await r.send("ECHO 다음 요청")
+        log = sent()  # 닫으면 대화 기록이 지워진다
+        await r.close()
+        return log
+
+    log = run(go())
+    assert io.approvals == ["이 작업 요령을 저장할까요?"]
+    assert [x.note for x in ex.rules.all()] == [tip]
+    assert "[작업 메모" in log and tip in log and log.index("[작업 메모") < log.index("ECHO 다음 요청")

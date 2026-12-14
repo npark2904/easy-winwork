@@ -39,6 +39,7 @@ class WebSocket:
         if b" 101 " not in status + b" ":
             raise WsError("웹소켓 접속 거절: %s" % status.decode("latin1", "replace"))
         self._buf = head.split(b"\r\n\r\n", 1)[1]
+        self._frag = b""  # 여러 프레임으로 나뉜 메시지의 앞부분
         self.closed = False
 
     def settimeout(self, t: float | None) -> None:
@@ -61,20 +62,33 @@ class WebSocket:
         masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if n < 4096 else _mask_big(data, mask)
         self.sock.sendall(bytes(hdr) + masked)
 
-    def _read(self, n: int) -> bytes:
+    def _fill(self, n: int) -> None:
+        """버퍼에 n바이트가 모일 때까지 받는다. 시간이 다 되면 socket.timeout(이미 받은 바이트는 버퍼에 남는다)."""
         while len(self._buf) < n:
             chunk = self.sock.recv(65536)
             if not chunk:
                 self.closed = True
                 raise WsError("연결이 끊겼습니다")
             self._buf += chunk
-        out, self._buf = self._buf[:n], self._buf[n:]
-        return out
+
+    def _frame(self) -> tuple[int, bytes]:
+        """프레임 하나를 통째로 꺼낸다. 다 오기 전에 시간이 다 되면 아무것도 꺼내지 않는다(다음 recv가 이어 받음)."""
+        self._fill(2)
+        n, head = self._buf[1] & 0x7F, 2
+        if n == 126:
+            self._fill(4)
+            n, head = struct.unpack(">H", self._buf[2:4])[0], 4
+        elif n == 127:
+            self._fill(10)
+            n, head = struct.unpack(">Q", self._buf[2:10])[0], 10
+        self._fill(head + n)  # 서버→클라이언트는 마스크 없음
+        b1, payload = self._buf[0], bytes(self._buf[head:head + n])
+        self._buf = self._buf[head + n:]
+        return b1, payload
 
     def recv(self, timeout: float | None = None) -> str | None:
-        """텍스트 메시지 하나. timeout 안에 아무것도 안 오면 None(연결은 유지)."""
+        """텍스트 메시지 하나. timeout 안에 아무것도 안 오면 None(연결은 유지, 받다 만 프레임은 다음에 이어 받음)."""
         end = None if timeout is None else time.time() + timeout
-        msg = b""
         while True:
             if end is not None:
                 left = end - time.time()
@@ -82,13 +96,7 @@ class WebSocket:
                     return None
                 self.sock.settimeout(max(left, 0.01))
             try:
-                b1, b2 = self._read(2)
-                n = b2 & 0x7F
-                if n == 126:
-                    n = struct.unpack(">H", self._read(2))[0]
-                elif n == 127:
-                    n = struct.unpack(">Q", self._read(8))[0]
-                payload = self._read(n)  # 서버→클라이언트는 마스크 없음
+                b1, payload = self._frame()
             except socket.timeout:
                 return None
             op, fin = b1 & 0x0F, bool(b1 & 0x80)
@@ -100,8 +108,9 @@ class WebSocket:
                 continue
             if op == 0xA:
                 continue
-            msg += payload
+            self._frag += payload
             if fin:
+                msg, self._frag = self._frag, b""
                 return msg.decode("utf-8")
 
     def _pong(self, payload: bytes) -> None:

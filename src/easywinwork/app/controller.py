@@ -225,6 +225,8 @@ class ChatController(QObject):
         self._panel_open = False
         self._picking = False
         self._runner = None
+        self._stop_turn = False  # 지금 요청에 중지를 눌렀는가(_pump가 보내기 전에 본다)
+        self._reset_pending = False  # 작업 중에 바뀐 설정·AI: 끝나면 연결을 새로 만든다
         self._ctx_long = False  # 대화가 길어졌다는 안내 띠를 보일지
         self._ctx_dismissed = False  # 이 대화에서 사용자가 안내를 닫았는지
         self._need_seed = False  # 다음 요청에 이전 대화 글을 참고용으로 붙인다(옛 대화 이어가기·AI 재연결 뒤)
@@ -619,7 +621,7 @@ class ChatController(QObject):
             if self._esc is None:
                 from .panic import EscStop
 
-                self._esc = EscStop(lambda: self.session.clients, self)
+                self._esc = EscStop(lambda: self.session.clients, self, paused_fn=lambda: self._live is not None)  # 화면 찍기의 Esc는 취소용
                 self._esc.stopRequested.connect(self.stop)
             self._hotkey_seen = {}
             self._esc.start()
@@ -931,17 +933,18 @@ class ChatController(QObject):
                     break
 
     # ----------------------------------------------------------------- QML이 부르는 것: 보내기·중지
-    @Slot(str)
-    def send(self, text: str) -> None:
+    @Slot(str, result=bool)
+    def send(self, text: str) -> bool:
+        """보냈으면 True(입력창을 비운다). 보내지 못했으면 False라 쓴 글이 입력창에 남는다."""
         text = text.strip()
         if self._busy or self._read_only:
-            return
+            return False
         ready = [self._prepared[a["key"]] for a in self.attach.items if a["key"] in self._prepared]
         if any(a["state"] == "읽는 중" for a in self.attach.items):
             self.toast.emit("첨부 파일을 읽는 중입니다. 잠시 후 다시 보내세요.")
-            return
+            return False
         if not text and not ready:
-            return
+            return False
         self._ensure_conversation()  # 사용 중인 창이 없어도 보낸다: AI가 request_window로 어느 창인지 묻는다
         seed = self._recap() if self._need_seed else ""  # 이번 요청 앞까지의 대화(TURN_START 전에 만든다)
         self._need_seed = False
@@ -957,7 +960,7 @@ class ChatController(QObject):
                 store.add(p.att, p.meta)
         except OSError as e:
             self.toast.emit("첨부 파일을 작업 폴더로 복사하지 못했습니다: %s" % e)
-            return
+            return False
         if text and (not self._sent or self._sent[-1] != text):
             self._sent.append(text)
             del self._sent[:-100]
@@ -976,8 +979,10 @@ class ChatController(QObject):
         precise, self._precise = self._precise, False
         if precise:
             self.preciseChanged.emit()
+        self._stop_turn = False  # 이 요청에 대한 중지 표시(연결 중에 눌러도 보내지 않게)
         self.core.put(("turn", req, imgs, seed, precise))
         self._refresh_convs()
+        return True
 
     RECAP_MAX_CHARS = 6000  # 이어가기 때 AI에 다시 전달하는 이전 대화 글의 상한(토큰 절약: 최근 것부터 채운다)
 
@@ -991,7 +996,7 @@ class ChatController(QObject):
                 lines.append("사용자: " + str(it.get("text", ""))[:600] + (" (첨부했던 파일: %s)" % ", ".join(att) if att else ""))
             elif k == "ai" and str(it.get("text", "")).strip():
                 lines.append("AI: " + str(it.get("text", ""))[:800])
-            elif k in ("ask", "plan", "pick") and it.get("summary"):
+            elif k in ("ask", "approve", "pick") and it.get("summary"):
                 lines.append("(카드 결과: %s)" % str(it.get("summary"))[:120])
         out, used = [], 0
         for ln in reversed(lines):  # 최근 것부터 채우고, 넘치면 오래된 것을 버린다
@@ -1028,6 +1033,8 @@ class ChatController(QObject):
                     if self._runner is None:
                         self._runner = self.session.make_runner(stream=True, dynamic=True)
                         await self._runner.start()
+                    if self._stop_turn:  # AI에 연결하는 사이 사용자가 중지했다: 보내지 않는다(워커도 멈춘 채로 둔다)
+                        continue
                     await asyncio.to_thread(self.session.resume_workers)
                     seed = cmd[3] if len(cmd) > 3 else ""
                     body = (seed + cmd[1]) if seed else cmd[1]
@@ -1063,10 +1070,15 @@ class ChatController(QObject):
         self._end_progress()
         self._set_progress(0, 0)
         self._set("_busy", False, self.busyChanged)
+        if self._reset_pending:  # 작업 중에 바꾼 설정·AI를 다음 요청부터 쓴다(지금까지의 글은 새 연결에 참고로 전달)
+            self._reset_pending = False
+            self.core.put(("reset",))
+            self._need_seed = bool(self.chat.items)
         self._attention("EasyWinWork", "요청 처리가 끝났습니다.")
 
     @Slot()
     def stop(self) -> None:
+        self._stop_turn = True
         self._focus_token += 1
         self._hide_focus()
         self.io.stop()  # 열린 카드는 취소로 풀린다
@@ -1507,6 +1519,8 @@ class ChatController(QObject):
         if not self._busy:
             self.core.put(("reset",))
             self._need_seed = bool(self.chat.items)
+        else:
+            self._reset_pending = True  # 작업이 끝난 뒤 새 AI로 연결한다
         self.refreshAuth()
 
     def applySettings_quiet(self) -> None:
@@ -1669,6 +1683,9 @@ class ChatController(QObject):
     def deleteConversation(self, cid: str) -> None:
         if self._store is None:
             return
+        if cid == self._conv_id and self._busy:  # 지우면 그 뒤 기록이 지운 대화 이름으로 계속 쌓인다
+            self.toast.emit("AI가 작업 중인 대화는 지울 수 없습니다. 끝나거나 중지한 뒤 지우세요.")
+            return
         self._store.delete(cid)
         if cid == self._conv_id:
             self.newChat()
@@ -1676,6 +1693,9 @@ class ChatController(QObject):
 
     @Slot()
     def deleteAllHistory(self) -> None:
+        if self._busy:
+            self.toast.emit("AI가 작업 중일 때는 대화 기록을 지울 수 없습니다. 끝나거나 중지한 뒤 지우세요.")
+            return
         if self._store is not None:
             self._store.delete_all()
         if self._conv_id not in (None, "memory"):
@@ -1783,7 +1803,8 @@ class ChatController(QObject):
             if not img.isNull():
                 if self._clip_dir is None:
                     self._clip_dir = tempfile.mkdtemp(prefix="eww-clip-")
-                p = os.path.join(self._clip_dir, "붙여넣은_이미지_%d.png" % int(time.time()))
+                self._clip_n = getattr(self, "_clip_n", 0) + 1  # 같은 초에 두 번 붙여도 덮어쓰지 않게
+                p = os.path.join(self._clip_dir, "붙여넣은_이미지_%d_%d.png" % (int(time.time()), self._clip_n))
                 img.save(p, "PNG")
                 self._add_file(p)
 
@@ -2032,6 +2053,8 @@ class ChatController(QObject):
         self.session.settings = self.settings
         if not self._busy:
             self.core.put(("reset",))  # 모델·옵션이 바뀌었을 수 있으니 AI 연결을 새로 만든다
+        else:
+            self._reset_pending = True  # 작업 중이면 끝난 뒤에 새로 만든다
         if not self.settings.history_enabled:
             self._recorder = HistoryRecorder(None, None, enabled=False)
         elif self._store is None:

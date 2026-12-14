@@ -189,7 +189,7 @@ Dialog {
                     AppSwitch { objectName: "setGeneralBrowser"; checked: dlg.s.allow_general_browser; onToggled: controller.setSetting("allow_general_browser", checked)
                              text: checked ? "조작 허용(정확도 낮음)" : "읽기만(권장)" }
                     Label { text: "허용 앱(쉼표로 구분)" }
-                    AppTextField { objectName: "setAllowedApps"; Layout.fillWidth: true; text: dlg.s.allowed_apps; placeholderText: "비우면 화면 지도가 있는 모든 앱"
+                    AppTextField { objectName: "setAllowedApps"; Layout.fillWidth: true; text: dlg.s.allowed_apps; placeholderText: "비우면 모든 앱. 적으면 그 앱만(엑셀은 excel, 웹 모드는 web)"
                                 onTextEdited: controller.setSetting("allowed_apps", text); font.family: Theme.fontFamily }
                     Label { text: "조작 중인 칸 강조" }
                     AppSwitch { checked: dlg.s.highlight_active; onToggled: controller.setSetting("highlight_active", checked)

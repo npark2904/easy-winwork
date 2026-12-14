@@ -1,14 +1,16 @@
 """제한 실행기: AI가 쓴 파이썬 코드를 첨부 작업 폴더에서 실행한다(doc/specs/attachments.md 4장).
 
 AI는 CLI의 Bash가 아니라 이 실행기(`run_python` 도구)로만 코드를 돌린다. 프롬프트가 아니라 **OS와 코드가 강제**하는 제한:
-- 별도 프로세스 + Windows **Job Object**: 자식 프로세스 만들기 금지(ActiveProcessLimit=1), 메모리 상한, 닫으면 전부 종료,
-  UI 제한(다른 프로그램 창의 USER 핸들 사용 금지 → 대상 창에 메시지를 보내 저장·삭제를 누를 수 없음, 클립보드·시스템 설정 차단)
+- **AppContainer**(Windows 앱 격리): 네트워크 권한 없음, 낮은 무결성이라 다른 프로그램 창에 키·마우스 입력(SendInput)과
+  창 메시지를 보낼 수 없음(UIPI), 파일은 허락한 곳(파이썬·허용 패키지 폴더 읽기, 첨부 작업 폴더 읽기·쓰기)만.
+  가져오기 차단을 코드가 풀어도 이 경계는 OS가 지킨다(2026-12-14 실측: 차단을 풀고 접속하면 실패).
+- Windows **Job Object**: 자식 프로세스 만들기 금지(ActiveProcessLimit=1), 메모리 상한, 닫으면 전부 종료,
+  UI 제한(다른 프로그램 창의 USER 핸들 사용 금지, 클립보드·시스템 설정 차단)
 - 환경변수 최소화(API 키·토큰 없음), 작업 폴더(cwd)는 이 대화의 첨부 복사본 + out/
 - 시간 제한과 중지(취소) 지원, 출력 길이 상한
 - **속도 방해물**(경계가 아님): 네트워크·ctypes·subprocess 등 가져오기 차단, 허용 목록 밖의 설치 패키지(PySide6, keyring 등) 차단,
-  os.system 등 차단. 우회할 수 있으므로 진짜 경계는 Job Object다.
-- 남는 위험(허용하기로 한 것): 코드가 이 PC의 다른 파일을 읽고 그 내용을 출력으로 돌려줄 수 있다.
-  실제 업무 프로그램에 연결하기 전에 모듈을 뺀 전용 파이썬과 읽기 범위 제한을 더하는 것이 남은 일(PLAN 첨부 개편 0c).
+  os.system 등 차단. 코드 한 줄로 풀 수 있으므로 경계는 위의 둘이다.
+- 격리를 못 걸면 실행하지 않는다(안전 우선). 처음 실행 때 파이썬·패키지·작업 폴더에 이 격리 SID의 권한을 더한다(한 번만, 기록해 둠).
 """
 from __future__ import annotations
 
@@ -202,6 +204,219 @@ def _resume(proc_handle: int) -> None:
     nt.NtResumeProcess(proc_handle)
 
 
+CONTAINER = "EasyWinWork.AttachmentCode"
+ACL_RECORD = Path(__file__).resolve().parents[3] / "data" / "sandbox_acl.json"  # 권한을 더한 폴더 기록(다시 하지 않게)
+
+
+class SandboxError(OSError):
+    pass
+
+
+class _Sandbox:
+    """AppContainer 프로필과 권한(한 번 만들고 기록). 실행은 spawn()."""
+
+    _lock = threading.Lock()
+    _sid: str | None = None
+    _psid = None
+
+    @classmethod
+    def sid(cls):
+        import ctypes
+
+        with cls._lock:
+            if cls._psid is None:
+                ue = ctypes.WinDLL("userenv")
+                adv = ctypes.WinDLL("advapi32")
+                psid = ctypes.c_void_p()
+                hr = ue.CreateAppContainerProfile(ctypes.c_wchar_p(CONTAINER), ctypes.c_wchar_p(CONTAINER),
+                                                  ctypes.c_wchar_p("EasyWinWork attachment code"), None, 0, ctypes.byref(psid))
+                if hr & 0xFFFFFFFF == 0x800700B7:  # 이미 있음
+                    hr = ue.DeriveAppContainerSidFromAppContainerName(ctypes.c_wchar_p(CONTAINER), ctypes.byref(psid))
+                if hr != 0 or not psid.value:
+                    raise SandboxError("격리 프로필을 만들지 못했습니다(0x%08X)" % (hr & 0xFFFFFFFF))
+                text = ctypes.c_wchar_p()
+                if not adv.ConvertSidToStringSidW(psid, ctypes.byref(text)):
+                    raise SandboxError("격리 SID를 읽지 못했습니다")
+                cls._psid, cls._sid = psid, text.value
+            return cls._psid, cls._sid
+
+    @classmethod
+    def ensure_access(cls, paths: list[tuple[str, str]], record: Path, fresh: list[str] = ()) -> None:
+        """(폴더, "RX"|"M") 목록에 격리 SID 권한을 더한다. 이미 더한 것은 record 파일로 건너뛴다.
+
+        fresh의 폴더(대화 작업 폴더)는 기록하지 않고 매번 안의 파일까지(/T) 다시 준다: 권한을 더하기 전에 있던 파일이나
+        다른 곳에서 옮겨 온 파일은 폴더의 상속 권한을 받지 않기 때문이다. 작업 폴더의 **부모**에 주지 않는다(부모가 임시 폴더 전체일 수 있음)."""
+        import json
+
+        _, sid = cls.sid()
+        try:
+            done = json.loads(record.read_text(encoding="utf-8")) if record.exists() else {}
+        except (OSError, ValueError):
+            done = {}
+        changed = False
+        for path, perm in paths:
+            real = os.path.realpath(path)  # 연결(junction)이면 실제 폴더에 줘야 한다
+            key = "%s|%s|%s" % (sid, perm, real.casefold())
+            if done.get(key):
+                continue
+            r = subprocess.run(["icacls", real, "/grant", "*%s:(OI)(CI)%s" % (sid, perm), "/Q"], capture_output=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=300)
+            if r.returncode != 0:
+                raise SandboxError("격리 실행에 필요한 권한을 '%s'에 더하지 못했습니다" % real)
+            done[key] = True
+            changed = True
+        for path in fresh:
+            r = subprocess.run(["icacls", os.path.realpath(path), "/grant", "*%s:(OI)(CI)M" % sid, "/T", "/Q"], capture_output=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=300)
+            if r.returncode != 0:
+                raise SandboxError("격리 실행에 필요한 권한을 작업 폴더 '%s'에 더하지 못했습니다" % path)
+        if changed:
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps(done, ensure_ascii=False, indent=0), encoding="utf-8")
+
+    @classmethod
+    def spawn(cls, cmd: list[str], cwd: str, env: dict[str, str]):
+        """격리해서 멈춘 상태로 띄운다. (프로세스 핸들, 스레드 핸들, stdout 읽기, stderr 읽기)를 돌려준다."""
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes as W
+
+        psid, _ = cls.sid()
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class SA(ctypes.Structure):
+            _fields_ = [("nLength", W.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", W.BOOL)]
+
+        class CAP(ctypes.Structure):
+            _fields_ = [("AppContainerSid", ctypes.c_void_p), ("Capabilities", ctypes.c_void_p),
+                        ("CapabilityCount", W.DWORD), ("Reserved", W.DWORD)]
+
+        class SI(ctypes.Structure):
+            _fields_ = [("cb", W.DWORD), ("lpReserved", W.LPWSTR), ("lpDesktop", W.LPWSTR), ("lpTitle", W.LPWSTR),
+                        ("dwX", W.DWORD), ("dwY", W.DWORD), ("dwXSize", W.DWORD), ("dwYSize", W.DWORD),
+                        ("dwXCountChars", W.DWORD), ("dwYCountChars", W.DWORD), ("dwFillAttribute", W.DWORD),
+                        ("dwFlags", W.DWORD), ("wShowWindow", W.WORD), ("cbReserved2", W.WORD), ("lpReserved2", ctypes.c_void_p),
+                        ("hStdInput", W.HANDLE), ("hStdOutput", W.HANDLE), ("hStdError", W.HANDLE)]
+
+        class SIEX(ctypes.Structure):
+            _fields_ = [("StartupInfo", SI), ("lpAttributeList", ctypes.c_void_p)]
+
+        class PI(ctypes.Structure):
+            _fields_ = [("hProcess", W.HANDLE), ("hThread", W.HANDLE), ("dwProcessId", W.DWORD), ("dwThreadId", W.DWORD)]
+
+        k.CreatePipe.argtypes = [ctypes.POINTER(W.HANDLE), ctypes.POINTER(W.HANDLE), ctypes.c_void_p, W.DWORD]
+        k.SetHandleInformation.argtypes = [W.HANDLE, W.DWORD, W.DWORD]
+        k.CreateFileW.restype = W.HANDLE
+        k.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, ctypes.c_void_p, W.DWORD, W.DWORD, W.HANDLE]
+        k.CloseHandle.argtypes = [W.HANDLE]
+        k.InitializeProcThreadAttributeList.argtypes = [ctypes.c_void_p, W.DWORD, W.DWORD, ctypes.POINTER(ctypes.c_size_t)]
+        k.UpdateProcThreadAttribute.argtypes = [ctypes.c_void_p, W.DWORD, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                                                ctypes.c_void_p, ctypes.c_void_p]
+        k.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+        k.CreateProcessW.argtypes = [W.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, W.BOOL, W.DWORD,
+                                     ctypes.c_void_p, W.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p]
+        sa = SA(ctypes.sizeof(SA), None, True)
+        pipes = []
+        made: list = []
+        try:
+            for _ in range(2):
+                r, w = W.HANDLE(), W.HANDLE()
+                if not k.CreatePipe(ctypes.byref(r), ctypes.byref(w), ctypes.byref(sa), 0):
+                    raise SandboxError("파이프를 만들지 못했습니다(%d)" % ctypes.get_last_error())
+                made += [r.value, w.value]
+                k.SetHandleInformation(r, 1, 0)  # 읽는 쪽은 자식에게 넘기지 않는다
+                pipes.append((r, w))
+            nul = k.CreateFileW("NUL", 0x80000000, 3, ctypes.byref(sa), 3, 0, None)
+            if not nul or nul == W.HANDLE(-1).value:
+                raise SandboxError("NUL을 열지 못했습니다")
+            made.append(nul)
+            size = ctypes.c_size_t()
+            k.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
+            alist = ctypes.create_string_buffer(size.value)
+            if not k.InitializeProcThreadAttributeList(alist, 2, 0, ctypes.byref(size)):
+                raise SandboxError("속성 목록을 만들지 못했습니다(%d)" % ctypes.get_last_error())
+            try:
+                cap = CAP(psid, None, 0, 0)  # 능력(capability) 없음: 네트워크·문서 폴더 등 아무것도 주지 않는다
+                if not k.UpdateProcThreadAttribute(alist, 0, 0x20009, ctypes.byref(cap), ctypes.sizeof(cap), None, None):
+                    raise SandboxError("격리 속성을 걸지 못했습니다(%d)" % ctypes.get_last_error())
+                handles = (W.HANDLE * 3)(nul, pipes[0][1], pipes[1][1])
+                if not k.UpdateProcThreadAttribute(alist, 0, 0x20002, handles, ctypes.sizeof(handles), None, None):
+                    raise SandboxError("넘길 핸들을 정하지 못했습니다(%d)" % ctypes.get_last_error())
+                si = SIEX()
+                si.StartupInfo.cb = ctypes.sizeof(SIEX)
+                si.StartupInfo.dwFlags = 0x100  # STARTF_USESTDHANDLES
+                si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError = nul, pipes[0][1], pipes[1][1]
+                si.lpAttributeList = ctypes.addressof(alist)
+                block = "".join("%s=%s\0" % kv for kv in sorted(env.items())) + "\0"
+                pi = PI()
+                # EXTENDED_STARTUPINFO | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED
+                ok = k.CreateProcessW(None, ctypes.create_unicode_buffer(subprocess.list2cmdline(cmd)), None, None, True,
+                                      0x00080000 | 0x08000000 | 0x400 | 0x4, ctypes.create_unicode_buffer(block, len(block)),
+                                      cwd, ctypes.byref(si), ctypes.byref(pi))
+                if not ok:
+                    raise SandboxError("격리 실행을 시작하지 못했습니다(%d)" % ctypes.get_last_error())
+            finally:
+                k.DeleteProcThreadAttributeList(alist)
+            for h in (pipes[0][1].value, pipes[1][1].value, nul):  # 자식에게 넘긴 쪽은 닫는다(안 닫으면 끝을 못 읽음)
+                k.CloseHandle(h)
+                made.remove(h)
+            out = os.fdopen(msvcrt.open_osfhandle(pipes[0][0].value, os.O_RDONLY), "rb")
+            made.remove(pipes[0][0].value)
+            err = os.fdopen(msvcrt.open_osfhandle(pipes[1][0].value, os.O_RDONLY), "rb")
+            made.remove(pipes[1][0].value)
+            return pi.hProcess, pi.hThread, out, err
+        finally:
+            for h in made:
+                k.CloseHandle(h)
+
+
+class _Proc:
+    """격리 실행한 프로세스(Popen과 같은 쓰임새만)."""
+
+    def __init__(self, hp, ht, out, err):
+        import ctypes
+        from ctypes import wintypes as W
+
+        self.k = ctypes.WinDLL("kernel32")
+        self.k.WaitForSingleObject.argtypes = [W.HANDLE, W.DWORD]
+        self.k.GetExitCodeProcess.argtypes = [W.HANDLE, ctypes.POINTER(W.DWORD)]
+        self.k.TerminateProcess.argtypes = [W.HANDLE, W.UINT]
+        self.k.ResumeThread.argtypes = [W.HANDLE]
+        self.k.CloseHandle.argtypes = [W.HANDLE]
+        self._W = W
+        self.hp, self.ht, self.stdout, self.stderr = hp, ht, out, err
+        self.returncode = None
+
+    def resume(self) -> None:
+        if self.k.ResumeThread(self.ht) == 0xFFFFFFFF:
+            raise OSError("프로세스를 시작하지 못했습니다")
+
+    def poll(self):
+        if self.returncode is None and self.k.WaitForSingleObject(self.hp, 0) == 0:
+            import ctypes
+
+            code = self._W.DWORD()
+            self.k.GetExitCodeProcess(self.hp, ctypes.byref(code))
+            self.returncode = int(code.value)
+        return self.returncode
+
+    def wait(self, timeout=None):
+        self.k.WaitForSingleObject(self.hp, 0xFFFFFFFF if timeout is None else int(timeout * 1000))
+        if self.poll() is None:
+            raise subprocess.TimeoutExpired("python", timeout)
+        return self.returncode
+
+    def kill(self) -> None:
+        if self.poll() is None:
+            self.k.TerminateProcess(self.hp, 1)
+
+    def close(self) -> None:
+        for h in (self.hp, self.ht):
+            if h:
+                self.k.CloseHandle(h)
+        self.hp = self.ht = None
+
+
 def _snapshot(root: Path) -> dict[str, tuple[int, float]]:
     snap: dict[str, tuple[int, float]] = {}
     try:
@@ -228,9 +443,12 @@ class PythonRunner:
     def cancel(self) -> None:
         self._cancel.set()
 
+    def resume(self) -> None:
+        """중지를 풀어 다음 실행을 허락한다(새 요청이 시작될 때)."""
+        self._cancel.clear()
+
     def run(self, code: str, timeout: float = DEFAULT_TIMEOUT) -> PyResult:
         timeout = max(1.0, min(float(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
-        self._cancel.clear()
         self.workdir.mkdir(parents=True, exist_ok=True)
         (self.workdir / "out").mkdir(exist_ok=True)
         tmp = self.workdir / "_tmp"
@@ -242,30 +460,34 @@ class PythonRunner:
         env = {"SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"), "TEMP": str(tmp), "TMP": str(tmp),
                "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"}
         cmd = [interpreter(), "-I", "-X", "utf8", "-c", _BOOT, str(script), ";".join(package_dirs()), ",".join(ALLOWED_PACKAGES)]
-        flags = subprocess.CREATE_NO_WINDOW | (0x4 if self.restrict else 0)  # CREATE_SUSPENDED
         job = None
         t0 = time.time()
-        try:
-            if self.restrict:
+        if self._cancel.is_set():  # 시작 전에 중지됐으면 돌리지 않는다
+            return PyResult(False, None, cancelled=True, error="사용자가 중지해 실행하지 않았습니다")
+        if not self.restrict:
+            try:
+                proc = subprocess.Popen(cmd, cwd=str(self.workdir), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+            except Exception as e:  # noqa: BLE001
+                return PyResult(False, None, error="실행기를 시작하지 못했습니다: %s: %s" % (type(e).__name__, e))
+        else:
+            proc = None
+            try:
                 job = _Job(self.memory_mb)
-            proc = subprocess.Popen(cmd, cwd=str(self.workdir), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, creationflags=flags)
-        except Exception as e:  # noqa: BLE001
-            if job:
-                job.close()
-            return PyResult(False, None, error="실행기를 시작하지 못했습니다: %s: %s" % (type(e).__name__, e))
+                env = {**env, "USERPROFILE": os.environ.get("USERPROFILE", ""), "LOCALAPPDATA": os.environ.get("LOCALAPPDATA", "")}
+                _Sandbox.ensure_access([(str(Path(interpreter()).parent), "RX")] + [(d, "RX") for d in package_dirs()],
+                                       ACL_RECORD, fresh=[str(self.workdir)])
+                proc = _Proc(*_Sandbox.spawn(cmd, str(self.workdir), env))
+                job.assign(int(proc.hp))
+                proc.resume()
+            except Exception as e:  # noqa: BLE001 - 격리를 못 걸면 실행하지 않는다(안전 우선)
+                if proc is not None:
+                    proc.kill()
+                    proc.close()
+                if job:
+                    job.close()
+                return PyResult(False, None, error="실행기 격리를 적용하지 못해 실행하지 않았습니다: %s" % e)
         self._proc = proc
-        try:
-            if job:
-                h = int(proc._handle)  # noqa: SLF001
-                job.assign(h)
-                _resume(h)
-        except Exception as e:  # noqa: BLE001 - 제한을 못 걸면 실행하지 않는다(안전 우선)
-            proc.kill()
-            proc.wait()
-            if job:
-                job.close()
-            return PyResult(False, None, error="실행기 제한을 적용하지 못해 실행하지 않았습니다: %s" % e)
         bufs: dict[str, bytearray] = {"out": bytearray(), "err": bytearray()}
         over = {"out": False, "err": False}
 
@@ -305,6 +527,9 @@ class PythonRunner:
             t.join(timeout=2)
         if job:
             job.close()
+        code_ = proc.poll() if isinstance(proc, _Proc) else proc.returncode
+        if isinstance(proc, _Proc):
+            proc.close()
         self._proc = None
         out = bytes(bufs["out"]).decode("utf-8", "replace")
         err = bytes(bufs["err"]).decode("utf-8", "replace")
@@ -317,7 +542,6 @@ class PythonRunner:
             err = "…" + err[-MAX_STDERR:]
         after = _snapshot(self.workdir)
         new = [{"path": k, "size": v[0]} for k, v in sorted(after.items()) if before.get(k) != v][:30]
-        code_ = proc.returncode
         return PyResult(ok=(code_ == 0 and not timed_out and not cancelled), exit_code=code_, stdout=out, stderr=err,
                         timed_out=timed_out, cancelled=cancelled, truncated=truncated, seconds=round(time.time() - t0, 2),
                         new_files=new)

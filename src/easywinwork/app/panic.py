@@ -98,10 +98,11 @@ class StopPrompt(QWidget):
 class EscStop(QObject):
     stopRequested = Signal()
 
-    def __init__(self, clients_fn=lambda: [], parent: QObject | None = None, down_fn=local_esc_down):
+    def __init__(self, clients_fn=lambda: [], parent: QObject | None = None, down_fn=local_esc_down, paused_fn=lambda: False):
         super().__init__(parent)
         self.clients_fn = clients_fn  # 지금 연결된 워커들
         self.down_fn = down_fn
+        self.paused_fn = paused_fn  # 참이면 Esc를 세지 않는다(화면 찍기처럼 Esc가 '취소'인 동안)
         self.taps = EscTaps()
         self.prompt: StopPrompt | None = None
         self.timer = QTimer(self, interval=POLL_MS, timeout=self.poll)
@@ -128,6 +129,9 @@ class EscStop(QObject):
             self.prompt.hide()
 
     def poll(self) -> None:
+        if self.paused_fn():
+            self.taps.reset(self._down())
+            return
         what = self.taps.feed(self._down(), time.monotonic())
         if what == "stop":
             self._request()
@@ -138,5 +142,8 @@ class EscStop(QObject):
             self.prompt.ask()
 
     def _request(self) -> None:
-        self.stop()
+        # 감시는 계속한다: 중지가 먹지 않고 작업이 이어지면 다시 누를 수 있어야 한다(작업이 끝나면 컨트롤러가 끈다)
+        if self.prompt is not None:
+            self.prompt.hide()
+        self.taps.reset(self._down())
         self.stopRequested.emit()

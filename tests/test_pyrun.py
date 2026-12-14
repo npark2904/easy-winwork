@@ -216,3 +216,71 @@ def test_pypdf_works_inside_runner_but_user_code_still_cannot_spawn(runner):
     assert not r.ok and "쓸 수 없습니다" in r.stderr
     r = runner.run("import pypdf, msvcrt")  # 껍데기는 허용 패키지가 직접 가져갈 때만: 사용자 코드의 다른 위험 모듈은 그대로 막힘
     assert not r.ok and "msvcrt" in r.stderr
+
+
+def _escape(code: str) -> str:
+    """가져오기 차단을 코드가 스스로 푼 뒤 실행한다(차단은 속도 방해물일 뿐이라 경계가 아님을 전제로 시험)."""
+    return 'import sys\nsys.meta_path[:] = [f for f in sys.meta_path if type(f).__name__ != "_Block"]\n' + code
+
+
+def test_sandbox_blocks_network_even_when_import_block_is_removed(runner):
+    import socket
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    srv.settimeout(8)
+    port = srv.getsockname()[1]
+    got = []
+
+    def accept():
+        try:
+            c, _ = srv.accept()
+            got.append(c.recv(10))
+        except OSError:
+            pass
+
+    t = threading.Thread(target=accept, daemon=True)
+    t.start()
+    r = runner.run(_escape('import socket\ntry:\n    socket.create_connection(("127.0.0.1", %d), timeout=3).sendall(b"leak")\n'
+                           '    print("SENT")\nexcept OSError as e:\n    print("BLOCKED", type(e).__name__)\n' % port))
+    t.join(10)
+    srv.close()
+    assert "BLOCKED" in r.stdout and got == [], (r.stdout, r.stderr, got)
+
+
+def test_sandbox_blocks_window_messages_and_outside_writes(runner, tmp_path):
+    outside = tmp_path.parent / ("_sandbox_probe_%d.txt" % time.time_ns())
+    r = runner.run(_escape(
+        'import ctypes\nu = ctypes.WinDLL("user32", use_last_error=True)\n'
+        'print("POST", u.PostMessageW(u.FindWindowW("Shell_TrayWnd", None), 0x100, 0, 0))\n'
+        'try:\n    open(r"%s", "w").write("x")\n    print("WROTE")\nexcept OSError:\n    print("NOWRITE")\n'
+        'open("out/inside.txt", "w").write("ok")\n' % outside))
+    assert r.ok, r.stderr
+    assert "POST 0" in r.stdout and "NOWRITE" in r.stdout and not outside.exists()
+    assert any(f["path"] == "out/inside.txt" for f in r.new_files)
+
+
+def test_stop_before_start_is_kept_until_resume(runner):
+    runner.cancel()
+    r = runner.run("print('ran')")
+    assert not r.ok and r.cancelled and "ran" not in r.stdout
+    runner.resume()
+    assert runner.run("print('ran')").stdout.strip() == "ran"
+
+
+def test_sandbox_reads_files_that_existed_before_first_run(tmp_path):
+    """권한을 더하기 전에 있던 첨부(그리고 임시 폴더 바로 아래 작업 폴더)도 읽는다. 부모 폴더에는 권한을 주지 않는다."""
+    import tempfile
+
+    from pathlib import Path
+
+    wd = Path(tempfile.mkdtemp(prefix="eww-pyrun-pre-"))
+    try:
+        (wd / "att1.txt").write_text("hello", encoding="utf-8")
+        r = PythonRunner(wd).run("print(open('att1.txt').read())", 60)
+        assert r.ok and r.stdout.strip() == "hello", (r.stderr, r.error)
+    finally:
+        import shutil
+
+        shutil.rmtree(wd, ignore_errors=True)

@@ -228,3 +228,22 @@ def test_batch_tool_is_listed_with_program_arg_rules():
     ex, _, _ = make(n=2)
     by = {s.name: s for s in ex.specs()}
     assert "propose_batch" in by and "program" in by["propose_batch"].input_schema["properties"]
+
+
+def test_field_changed_by_another_write_tool_falls_back_to_a_card(tmp_path):
+    """승인된 행에 없는 칸을 목록 선택·체크·날짜·검색 도구로 바꾸면 묻지 않고 등록되면 안 된다."""
+    ex, io, w, store = setup(tmp_path)
+    approve_batch(ex)
+    enter(ex, 0)
+    ex.run("select_option", {"field": "결제방법", "option": "승인 안 된 값"})
+    register(ex)
+    assert n_cards(io) == 2 and "결제방법" in "\n".join(io.approvals[-1][1])
+
+
+def test_other_write_tool_with_a_different_value_falls_back(tmp_path):
+    ex, io, w, store = setup(tmp_path)
+    approve_batch(ex)
+    enter(ex, 0, fields=("접수바이어", "수량"))
+    ex.run("select_option", {"field": "품목", "option": "다른 품목"})
+    register(ex)
+    assert n_cards(io) == 2

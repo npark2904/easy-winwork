@@ -309,12 +309,15 @@ class AgentSession:
             if res is not None:
                 return res
         browser_win = generic and is_browser_window(hwnd)
-        if browser_win and self.settings.use_web_extension:
+        allowed = [a.lower() for a in self.settings.allowed_apps or []]
+        if browser_win and self.settings.use_web_extension and (not allowed or "web" in allowed):  # 허용 앱 목록이 있으면 'web'이 있어야
             web_client, web_res = self._try_web(hwnd, name, title_hint, elevated, access)
             if web_res is not None:
                 web_res["name"] = self.targets[-1].name
                 return web_res
         if self.settings.allowed_apps and (generic or app not in self.settings.allowed_apps):
+            if web_client is not None:
+                web_client.close()  # 웹 모드로 붙지 못하고 남은 워커를 닫는다
             raise WorkerError({"code": "app_not_allowed",
                                "message": "설정의 '허용 앱 목록'에 없는 프로그램입니다: %s" % (app or title_hint)})
         client = web_client or launch_worker("admin" if elevated else "normal", "generic" if generic else app)
@@ -543,6 +546,7 @@ class AgentSession:
                 self.execu.windows = self
             execu = self.execu
             execu._brief_sig = None  # 새 AI 연결이므로 사용 중인 창 목록을 다시 알린다
+            execu._howto_sent.clear()  # 작업 요령도 새 연결에 다시 싣는다
         else:
             execu = ToolExecutor(self.targets, self.io)
         execu.allow_screenshots = self.settings.allow_screenshots
@@ -573,6 +577,7 @@ class AgentSession:
         if self.code_runner is not None:
             self.code_runner.cancel()
         if self.execu is not None:
+            self.execu.halted = True  # 이번 요청의 남은 도구 호출은 모두 멈춘다(다음 요청이 시작될 때 풀림)
             self.execu.reset_approvals()  # 미리 받은 승인(계획·일괄)은 중지하면 모두 취소
         for c in self.clients:
             try:
@@ -581,6 +586,8 @@ class AgentSession:
                 pass
 
     def resume_workers(self) -> None:
+        if self.code_runner is not None:
+            self.code_runner.resume()  # 중지는 다음 요청이 시작될 때까지 유지된다(대기 중이던 run_python도 돌지 않게)
         for c in self.clients:
             try:
                 getattr(c, "control", c.request)("resume")
