@@ -15,8 +15,9 @@ zip 안 `EasyWinWork/`: 맨 위 `EasyWinWork.exe`·`읽어보세요.txt`, 나머
 
 **AI 연결 프로그램(CLI)**: 첫 실행의 설정 마법사에서 사용자가 `설치`를 누르면 받는다(`downloads.claude.ai`, Antigravity는 매니페스트 주소와 `storage.googleapis.com`). 사내망에 내려받기 제한이 없다고 가정한다(사용자, 2026-12-14). 새 판으로 바꿀 때는 `app/data/`를 옮기면 다시 받지 않는다.
 
-## GitHub Release에 올리기 (사람이 직접)
-저장소 → Releases → 새 Release(또는 연필 단추). zip은 설명 글상자가 아니라 **아래 `Attach binaries` 칸**에 놓습니다(글상자는 25MB까지). `gh` CLI는 없고, 앱 안의 내장 브라우저는 파일 첨부를 못 합니다.
+## GitHub Release에 올리기
+- **손으로**: 저장소 → Releases → 새 Release(또는 연필 단추). zip은 설명 글상자가 아니라 **아래 `Attach binaries` 칸**에 놓습니다(글상자는 25MB까지). 앱 안의 내장 브라우저는 파일 첨부를 못 합니다.
+- **Claude에게 맡길 때**(`gh` CLI 없이 됨): git에 저장된 GitHub 로그인(Git Credential Manager)으로 릴리즈 API를 호출합니다. **그때마다 사용자의 허락을 받고**, 로그인 값은 메모리에서만 쓰고 출력·저장하지 않습니다. 새 파일을 임시 이름으로 올려 크기·해시를 확인한 뒤 옛 파일을 지우고 이름을 바꿉니다. 저장소가 비공개라 로그인 없이는 릴리즈 목록도 보이지 않습니다.
 
 ## 자동 확인
 ```
