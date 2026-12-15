@@ -175,7 +175,7 @@ def test_external_marking_link_block_and_card_line():
     d = json.loads(out.text)
     assert "데이터" in d["external_content"] and ex.external_seen
     r = json.loads(ex.run("web_navigate", {"program": "크롬", "url": "https://evil.example.net/login?y=2#a"}).text)
-    assert r["error"]["code"] == "external_link_blocked" and not web.calls  # 쿼리가 달라도 같은 주소
+    assert r["error"]["code"] == "external_link_blocked" and not [c for c in web.calls if c[0] != "web_state"]  # 쿼리가 달라도 같은 주소(web_state는 요청 앞 사이트 확인 읽기)
     assert json.loads(ex.run("web_navigate", {"program": "크롬", "url": "https://docs.example.org/"}).text)["ok"]
     ex.augment_request("evil.example.net 로그인 페이지 열어 줘")  # 사용자가 직접 적은 사이트는 연다
     assert json.loads(ex.run("web_navigate", {"program": "크롬", "url": "https://evil.example.net/login"}).text)["ok"]

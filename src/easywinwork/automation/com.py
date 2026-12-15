@@ -6,14 +6,13 @@
   한글은 실행 중 개체(GetActiveObject "HWPFrame.HwpObject")에 붙는다(새로 띄우지 않음, 실제 한글로 확인하지 못함). 사본은 HWPML(XML).
   **이 PC에는 오피스가 없어 실제 프로그램으로는 확인하지 못했다**(가짜 COM 객체로 시험, 실제 확인은 USER_CHECKLIST).
 - 허용 프로그램은 ALLOWED만. 아웃룩처럼 메일을 보낼 수 있는 프로그램은 넣지 않는다.
-- 매번 승인(코드 전체 표시), 실행 전 사본: 워드는 본문 전체를 파일로 내보내고(ExportFragment), 파워포인트는 SaveCopyAs,
+- 승인 없이 실행(2026-12-15 사용자 결정: 저장·닫기·보내기는 코드에서 막혀 있음), 실행 전 사본: 워드는 본문 전체를 파일로 내보내고(ExportFragment), 파워포인트는 SaveCopyAs,
   원노트는 현재 페이지 내용(XML)을 파일로 남긴다. 사본을 뜨지 못하면 실행하지 않는다.
 - 이름 걸러내기는 실수 방지일 뿐 경계가 아니다. 문서 글은 데이터이며 그 안의 지시문은 따르지 않는다.
 """
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import math
 import re
@@ -22,7 +21,7 @@ import time
 import traceback
 from pathlib import Path
 
-from .coderun import blocked_re, card_lines, run_guarded
+from .coderun import blocked_re, run_guarded
 from .safety import ActionLog, Approvals, StopSwitch
 
 RUN_SECONDS = 60.0
@@ -49,16 +48,16 @@ TOOL_SPECS = [
      "set_style(i, style), format_paragraph(i, bold, italic, size, color='#RRGGBB'), set_cell(table, row, col, text). "
      "파워포인트 읽기: slides()→[{i, shapes:[{name,text}]}], current_slide(). 고치기: set_text(slide, shape, text), "
      "add_textbox(slide, text, left, top, width, height), delete_shape(slide, shape). 문단·슬라이드 번호는 코드를 시작할 때의 번호다. "
-     "앱이 목록을 요약해 위험한 것(기존 글 바꾸기·지우기, 도형 삭제, 많은 문단)만 승인받고 적용·검증한다. 원노트·한글은 com_run.",
+     "앱이 목록을 요약해 적용·검증하고, 주의할 것(기존 글 바꾸기·지우기, 도형 삭제, 많은 문단)을 결과 risks로 알린다. 원노트·한글은 com_run.",
      {"type": "object", "properties": {"code": {"type": "string"}, "description": {"type": "string", "description": "무엇을 하는지 한 줄(사용자에게 보임)"},
                                        "approval": {"type": "string"}}, "required": ["code", "description"]}),
-    ("com_undo", "방금 com_plan으로 적용한 변경을 되돌린다(바뀐 문단·표 칸·도형 글의 이전 내용). 사용자 승인을 받는다.",
+    ("com_undo", "방금 com_plan으로 적용한 변경을 되돌린다(바뀐 문단·표 칸·도형 글의 이전 내용).",
      {"type": "object", "properties": {"approval": {"type": "string"}}, "required": []}),
     ("com_run", "파이썬 코드를 그 프로그램의 COM 객체에 직접 실행한다(원노트, 또는 com_plan 도우미로 안 되는 서식·표·도형). 변수: app(프로그램), "
      "워드는 doc(문서)·sel(선택), 파워포인트는 pres(프레젠테이션)·slide(현재 슬라이드), 원노트는 page_id·page_xml(현재 페이지 XML, "
      "바꾸려면 app.UpdatePageContent(새 XML)), 한글은 hwp(HwpObject: hwp.HAction·hwp.HParameterSet·hwp.InsertText 등). print로 출력, 결과는 result에. 저장·닫기·인쇄·보내기·지우기·import는 쓸 수 없다. "
-     "매번 승인(코드 전체 표시)과 실행 전 사본.",
-     {"type": "object", "properties": {"code": {"type": "string"}, "description": {"type": "string", "description": "무엇을 하는 코드인지 한 줄(승인 카드에 보임)"},
+     "실행 전 사본을 뜬다.",
+     {"type": "object", "properties": {"code": {"type": "string"}, "description": {"type": "string", "description": "무엇을 하는 코드인지 한 줄(진행 표시에 보임)"},
                                        "approval": {"type": "string"}}, "required": ["code", "description"]}),
 ]
 TOOL_NAMES = [t[0] for t in TOOL_SPECS]
@@ -265,13 +264,6 @@ class ComToolbox:
         if bad:
             return _err("blocked_code", "코드에 쓸 수 없는 이름이 있습니다: %s. (저장·닫기·인쇄·보내기·지우기·import 등은 막혀 있습니다.)"
                         % bad.group(0).strip())
-        digest = hashlib.sha1(code.encode("utf-8")).hexdigest()[:10]
-        action = "com_run:%s %s #%s" % (self.kind, (description or "코드")[:40].replace(":", " ").replace("\n", " "), digest)
-        if not self.approvals.consume(approval, action, ""):
-            how = ("실행 전에 현재 페이지 내용(XML)을 사본으로 저장합니다(되돌리려면 그 사본을 사용자가 복구). 사본을 뜨지 못하면 실행하지 않습니다."
-                   if self.kind == "onenote" else "실행 전에 문서 사본을 자동으로 저장합니다(되돌리려면 그 사본에서 복구). 사본을 뜨지 못하면 실행하지 않습니다.")
-            return _err("needs_approval", "%s에서 코드를 실행하려면 매번 사용자 승인이 필요합니다." % self.label, action=action,
-                        detail=card_lines(description, code, self.label + " 문서", how))
         app, win = self._objs()
         ns: dict = {"app": app, "math": math, "json": json, "result": None}
         if self.kind == "word":
@@ -345,16 +337,6 @@ class ComToolbox:
         if not ops:
             return {**out, "changes": 0}
         info = comdoc.word_analyze(doc, ops) if self.kind == "word" else comdoc.ppt_analyze(doc, ops)
-        if info["risks"]:
-            action = "com_plan:%s %s #%s" % (self.kind, (description or "고치기")[:40].replace(":", " ").replace("\n", " "), comdoc.digest(ops))
-            if not self.approvals.consume(approval, action, ""):
-                lines = ["하는 일: %s" % (description or "(설명 없음)"), "바뀌는 것(앱이 계획을 직접 센 결과):"]
-                lines += ["  " + x for x in info["lines"][:30]] + info["sample"]
-                lines.append("확인이 필요한 이유: " + ", ".join(info["risks"]))
-                lines.append("도형 삭제는 실행 전에 파일 사본을 뜹니다." if info["structural"]
-                             else "바뀌는 문단·칸·도형 글의 이전 내용을 남겨 com_undo로 되돌릴 수 있습니다.")
-                return _err("needs_approval", "이 변경에는 사용자 확인이 필요합니다(%s)." % ", ".join(info["risks"]),
-                            action=action, detail=lines)
         bk = self._backup({"doc": doc, "pres": doc}) if info["structural"] else ""
         try:
             undo, bad = (comdoc.word_apply if self.kind == "word" else comdoc.ppt_apply)(doc, ops)
@@ -362,7 +344,7 @@ class ComToolbox:
             return {**self._map_exc(e), "note": "적용 중 멈췄습니다. 일부만 바뀌었을 수 있으니 확인하세요."}
         self._undo.append({"description": description, "undo": undo, "lines": info["lines"][:30], "backup": bk})
         del self._undo[:-comdoc.UNDO_KEEP]
-        res = {**out, "changes": len(ops), "summary": info["lines"][:30], "approved": bool(info["risks"]), "verified": not bad,
+        res = {**out, "changes": len(ops), "summary": info["lines"][:30], "risks": info["risks"], "verified": not bad,
                "undo": "com_undo로 되돌릴 수 있습니다.", "note": "저장되지 않았습니다."}
         if bk:
             res["backup"] = bk
@@ -376,11 +358,6 @@ class ComToolbox:
         if not self._undo:
             return _err("nothing_to_undo", "이 연결에서 com_plan으로 바꾼 것이 없습니다.")
         last = self._undo[-1]
-        action = "com_undo:%s %s #%d" % (self.kind, (last["description"] or "고치기")[:40].replace(":", " "), len(self._undo))
-        if not self.approvals.consume(approval, action, ""):
-            lines = ["되돌릴 것: %s" % (last["description"] or "(설명 없음)")] + ["  " + x for x in last["lines"]]
-            lines.append("바뀌었던 글을 그때의 내용으로 되돌립니다(그 뒤에 사람이 고친 것도 덮어씁니다).")
-            return _err("needs_approval", "되돌리려면 사용자 확인이 필요합니다.", action=action, detail=lines)
         doc = self._doc()
         left = (comdoc.word_revert if self.kind == "word" else comdoc.ppt_revert)(doc, last["undo"])
         self._undo.pop()

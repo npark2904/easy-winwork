@@ -79,33 +79,32 @@ def test_multiline_goes_into_standard_box_without_enter_or_approval(box):
     assert r["error"]["code"] == "bad_args"
 
 
-def test_multiline_that_needs_enter_keys_asks_once_with_full_text(box):
+def test_multiline_that_needs_enter_keys_types_directly_with_real_input(box):
+    """표준 입력칸이 아닌 곳의 여러 줄 글: 실제 입력이 꺼져 있으면 그렇다고 알리고, 켜져 있으면 묻지 않고 바로 친다(2026-12-15 사용자 결정)."""
     g, n = box
     args = {"text": "안녕하세요\n확인 부탁드립니다", "control": n["button"]}
     g.allow_real = False
     r = g.call("win_type", args)  # 표준 입력칸이 아닌 곳의 줄바꿈은 창 메시지로 안 된다 → 글자를 넣기 전에 실제 입력이 필요하다고 알린다
     assert r["error"]["code"] == "needs_foreground" and r["error"]["retry_real"], r
     g.allow_real = True
-    args["paste"] = False  # 붙여넣기면 Enter 키를 누르지 않아 승인이 없다. 키로 누를 때만 글 전체를 보여 주고 승인
-    r = g.call("win_type", args)
-    assert r["error"]["code"] == "needs_approval", r
-    detail = "\n".join(r["error"]["detail"])
-    assert "안녕하세요" in detail and "확인 부탁드립니다" in detail and "Enter" in detail
-    token = g.approvals.issue(r["error"]["action"], "")
-    other = g.call("win_type", dict(args, text="다른 글\n입니다", approval=token))
-    assert other["error"]["code"] == "needs_approval", "승인은 보여 준 글에만 통해야 한다"
-    done = g.call("win_type", dict(args, approval=g.approvals.issue(r["error"]["action"], "")))
+    args["paste"] = False  # Enter 키로 줄바꿈을 눌러도 승인을 묻지 않는다
+    done = g.call("win_type", args)
     if done.get("ok") is False and done["error"]["code"] in ("foreground_failed", "user_busy", "user_interrupted"):
         pytest.skip("이 PC에서 시험 창을 맨 앞으로 가져오지 못함")
     assert done["ok"], done
 
 
-def test_delete_in_standard_box_needs_no_approval(box):
+def test_delete_and_enter_need_no_approval_but_shift_delete_does(box):
+    """낱개 Delete·Enter는 어디서든 묻지 않는다(2026-12-15 사용자 결정). Shift+Delete(완전 삭제) 같은 조합키는 그대로 승인."""
     g, n = box
     assert g.call("win_key", {"key": "delete", "control": n["one"]})["ok"]
-    assert g.call("win_key", {"key": "delete", "control": n["list"]})["error"]["code"] == "needs_approval"
-    assert g.call("win_key", {"key": "delete"})["error"]["code"] == "needs_approval"
-    assert g.call("win_key", {"key": "enter", "control": n["one"]})["error"]["code"] == "needs_approval"
+    assert g.call("win_key", {"key": "delete", "control": n["list"]})["ok"]
+    assert g.call("win_key", {"key": "delete"})["ok"]
+    assert g.call("win_key", {"key": "enter", "control": n["one"]})["ok"]
+    r = g.call("win_key", {"key": "shift+delete", "control": n["list"]})
+    assert r["error"]["code"] == "needs_approval" and "SHIFT+DELETE" in r["error"]["action"], r
+    r = g.call("win_key", {"key": "ctrl+delete", "control": n["one"]})  # 목록에 없는 조합은 승인 없이(실제 입력이 꺼져 있으면 그 안내)
+    assert r.get("ok") or r["error"]["code"] != "needs_approval", r
 
 
 def test_scroll_moves_list_without_changing_it(box):
@@ -152,15 +151,16 @@ def test_long_real_input_pastes_and_restores_clipboard(box, clipboard):
 
 
 @pytest.mark.desktop
-def test_real_multiline_typing_without_paste_needs_approval_then_uses_shift_enter(box, clipboard):
+def test_real_multiline_typing_without_paste_types_directly_with_shift_enter(box, clipboard):
+    """붙여넣기 없이 실제 키로 치는 여러 줄 글도 묻지 않고 바로 친다(줄바꿈은 기본 Shift+Enter)."""
     g, n = box
     g.allow_real = True
     g.allow_paste = False
     args = {"text": "one\ntwo", "control": n["many"], "replace": True, "real": True}
     r = g.call("win_type", args)
-    assert r["error"]["code"] == "needs_approval" and "Shift+Enter" in "".join(r["error"]["detail"]), r
-    r = g.call("win_type", dict(args, approval=g.approvals.issue(r["error"]["action"], "")))
-    assert r["ok"] and "pasted" not in r and r["verified"] is True, r
+    if r.get("ok") is False and r["error"]["code"] in ("foreground_failed", "user_busy", "user_interrupted"):
+        pytest.skip("이 PC에서 시험 창을 맨 앞으로 가져오지 못함")
+    assert r["ok"] and r["real"] and "pasted" not in r and r["verified"] is True, r
 
 
 def test_winforms_password_box_is_recognized():

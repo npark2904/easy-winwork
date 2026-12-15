@@ -61,43 +61,37 @@ def test_read_cuts_long_text_by_chars(tmp_path):
 
 
 # ------------------------------------------------------------------ 쓰기
-def test_write_needs_approval_backs_up_and_verifies(tmp_path):
+def test_write_runs_without_approval_backs_up_and_verifies(tmp_path):
+    """쓰기는 승인 없이 바로 한다(2026-12-15 사용자 결정). 쓰기 전 사본과 다시 읽어 확인은 그대로."""
     tb, book = make_tb(tmp_path)
     book.fill("접수", "A1", [["가상상사", 1], ["예시무역", 2]])
     args = {"sheet": "접수", "range": "B1:B2", "values": [[10], [20]]}
-    res = tb.call("xl_write", args)
-    assert res["error"]["code"] == "needs_approval" and res["error"]["action"].startswith("xl_write:접수!B1:B2")
-    assert any("B1: 1 → 10" in ln for ln in res["error"]["detail"])
-    assert book.app.edits == 0 and not book.copies  # 승인 전에는 아무것도 하지 않는다
-    ok = approve(tb, "xl_write", args, res)
+    ok = tb.call("xl_write", args)
+    assert "error" not in ok
     assert ok["ok"] and ok["verified"] and ok["cells"] == 2 and len(book.copies) == 1 and book.copies[0].exists()
     assert tb.call("xl_read", {"sheet": "접수", "range": "B1:B2"})["values"] == [[10], [20]]
     assert book.Saved is False  # 저장은 하지 않는다
 
 
-def test_write_token_only_for_same_content(tmp_path):
+def test_write_repeats_each_take_a_backup_and_ignore_stray_tokens(tmp_path):
+    """승인이 없어진 뒤: 같은 쓰기를 여러 번 해도 매번 사본을 뜨고, AI가 아무 approval 값을 줘도 문제없이 쓴다."""
     tb, book = make_tb(tmp_path)
     args = {"sheet": "접수", "range": "A1", "values": "가"}
-    res = tb.call("xl_write", args)
-    tok = tb.approvals.issue(res["error"]["action"], "")
-    other = tb.call("xl_write", {**args, "values": "나", "approval": tok})  # 다른 값에 쓰려는 토큰
-    assert other["error"]["code"] == "needs_approval" and book.app.edits == 0
-    assert tb.call("xl_write", {**args, "approval": tok})["ok"]  # 같은 내용에는 통한다(토큰은 한 번만)
-    again = tb.call("xl_write", {**args, "approval": tok})
-    assert again["error"]["code"] == "needs_approval"
+    assert tb.call("xl_write", args)["ok"]
+    assert tb.call("xl_write", {**args, "values": "나", "approval": "아무거나"})["ok"]
+    assert tb.call("xl_read", {"sheet": "접수", "range": "A1"})["values"] == [["나"]]
+    assert len(book.copies) == 2 and book.Saved is False
 
 
 def test_equals_text_is_not_formula_unless_asked(tmp_path):
     tb, book = make_tb(tmp_path)
     args = {"sheet": "접수", "range": "A1", "values": "=1+1"}
-    ok = approve(tb, "xl_write", args, tb.call("xl_write", args))
+    ok = tb.call("xl_write", args)
     assert ok["ok"] and ok["verified"]
     assert tb.call("xl_read", {"sheet": "접수", "range": "A1"})["values"] == [["=1+1"]]  # 글자 그대로
     assert book.sheets[0].cells[(1, 1)][1] is None
     args2 = {"sheet": "접수", "range": "A2", "values": "=1+1", "formulas": True}
-    res = tb.call("xl_write", args2)
-    assert any("수식 1개" in ln for ln in res["error"]["detail"])
-    assert approve(tb, "xl_write", args2, res)["ok"]
+    assert tb.call("xl_write", args2)["ok"]
     assert tb.call("xl_read", {"sheet": "접수", "range": "A2", "what": "formulas"})["values"] == [["=1+1"]]
 
 
@@ -109,7 +103,7 @@ def test_write_shape_and_limits(tmp_path):
     assert r["error"]["code"] == "too_big"
     # 값 하나는 범위 전체에 채운다
     args = {"sheet": "접수", "range": "A1:A3", "values": "x"}
-    assert approve(tb, "xl_write", args, tb.call("xl_write", args))["cells"] == 3
+    assert tb.call("xl_write", args)["cells"] == 3
 
 
 def test_write_blocked_cases(tmp_path):
@@ -133,7 +127,7 @@ def test_verify_failure_is_reported(tmp_path):
     orig = book.sheets[0]._put
     book.sheets[0]._put = lambda r, c, v, k: orig(r, c, "엑셀이 바꿈", k)  # 입력을 엑셀이 다른 값으로 바꾼 상황
     args = {"sheet": "접수", "range": "A1", "values": "2026-01-01"}
-    res = approve(tb, "xl_write", args, tb.call("xl_write", args))
+    res = tb.call("xl_write", args)
     assert res["error"]["code"] == "verify_failed" and res["error"]["mismatch"] == ["A1"] and res["error"]["actual"] == {"A1": "엑셀이 바꿈"}
 
 
@@ -160,15 +154,13 @@ def test_attach_failure_is_a_clear_error(tmp_path):
 RUN = {"code": "ws.Range('A1').Value = 5\nresult = ws.Range('A1').Value\nprint('끝')", "description": "A1에 5"}
 
 
-def test_run_needs_approval_every_time_and_backs_up(tmp_path):
+def test_run_without_approval_backs_up_every_time(tmp_path):
+    """코드 실행은 승인 없이 한다(2026-12-15 사용자 결정). 실행할 때마다 사본을 뜬다."""
     tb, book = make_tb(tmp_path)
-    res = tb.call("xl_run", RUN)
-    assert res["error"]["code"] == "needs_approval" and any("ws.Range('A1')" in ln for ln in res["error"]["detail"])
-    assert not book.copies and book.app.edits == 0
-    ok = approve(tb, "xl_run", RUN, res)
+    ok = tb.call("xl_run", RUN)
     assert ok["ok"] and ok["result"] == 5 and ok["output"].strip() == "끝" and len(book.copies) == 1 and ok["backup"]
-    again = tb.call("xl_run", RUN)  # 같은 코드라도 다시 승인이 필요하다
-    assert again["error"]["code"] == "needs_approval"
+    again = tb.call("xl_run", RUN)  # 같은 코드를 다시 돌리면 사본도 다시 뜬다
+    assert again["ok"] and len(book.copies) == 2 and book.save_calls == 0
 
 
 @pytest.mark.parametrize("code", ["import os", "open('x')", "wb.Save()", "wb.SaveAs('a')", "app.Run('m')", "__import__('os')",
@@ -187,15 +179,15 @@ def test_run_disabled_by_setting(tmp_path):
 def test_run_error_and_timeout_and_stop(tmp_path, monkeypatch):
     tb, book = make_tb(tmp_path)
     bad = {"code": "x = 1 / 0", "description": "오류"}
-    r = approve(tb, "xl_run", bad, tb.call("xl_run", bad))
+    r = tb.call("xl_run", bad)
     assert r["error"]["code"] == "excel_error" and "ZeroDivisionError" in r["error"]["message"] and r["error"]["code"]
     monkeypatch.setattr(X, "RUN_SECONDS", 0.2)
     loop = {"code": "while True:\n    pass", "description": "무한"}
-    r = approve(tb, "xl_run", loop, tb.call("xl_run", loop))
+    r = tb.call("xl_run", loop)
     assert r["error"]["code"] == "timeout" and r["error"]["backup"]
     monkeypatch.setattr(X, "RUN_SECONDS", 60.0)
     threading.Timer(0.2, tb.stop.trigger if hasattr(tb.stop, "trigger") else tb.stop.stop).start()
-    r = approve(tb, "xl_run", loop, tb.call("xl_run", loop))
+    r = tb.call("xl_run", loop)
     assert r["error"]["code"] == "stopped"
 
 
@@ -214,7 +206,7 @@ def test_backups_are_pruned(tmp_path):
     tb, book = make_tb(tmp_path)
     for i in range(X.KEEP_BACKUPS + 5):
         a = {"sheet": "접수", "range": "A1", "values": i}
-        assert approve(tb, "xl_write", a, tb.call("xl_write", a))["ok"]
+        assert tb.call("xl_write", a)["ok"]
     assert len(list((tmp_path / "bk").glob("*"))) == X.KEEP_BACKUPS
 
 
@@ -267,15 +259,18 @@ def test_executor_excel_family_tools_and_card(tmp_path):
     assert ex.target_tools["접수표 — excel"] == {"xl_state", "xl_read", "xl_write", "xl_plan", "xl_undo", "xl_run", "xl_save"}
     assert j(ex.run("xl_state", {}))["ok"]
     out = ex.run("xl_write", {"sheet": "접수", "range": "A1", "values": "가", "backup_dir": "C:/etc"})  # AI가 정한 사본 폴더는 무시
-    assert not out.is_error and j(out)["user_approved"]
-    assert len(io.cards) == 1 and any("A1" in ln and "가" in ln for ln in io.cards[0][1])  # 승인 카드에 바뀌는 칸이 보인다
+    assert not out.is_error and j(out)["ok"] and not j(out).get("user_approved")
+    assert not io.cards  # 쓰기는 승인 카드 없이 한다(2026-12-15 사용자 결정)
     assert len(book.copies) == 1 and str(tmp_path / "bk2") in str(book.copies[0])
+    out = ex.run("xl_save", {})  # 저장은 그대로 승인 카드를 띄운다
+    assert not out.is_error and j(out)["saved"] and j(out)["user_approved"] and len(io.cards) == 1 and book.save_calls == 1
 
 
 def test_executor_declined_does_nothing(tmp_path):
+    """승인이 남은 저장(xl_save)을 사용자가 거절하면 저장하지 않는다."""
     ex, io, tb, book = make_exec(tmp_path, ok=False)
-    out = ex.run("xl_run", RUN)
-    assert j(out)["error"]["code"] == "user_declined" and not book.copies and book.app.edits == 0
+    out = ex.run("xl_save", {})
+    assert j(out)["error"]["code"] == "user_declined" and book.save_calls == 0 and len(io.cards) == 1
 
 
 def test_executor_read_only_window_blocks_write_but_allows_read(tmp_path):
@@ -338,7 +333,7 @@ def test_timeout_is_not_swallowed_by_except_exception(tmp_path, monkeypatch):
     monkeypatch.setattr(X, "RUN_SECONDS", 0.2)
     loop = {"code": "while True:\n    try:\n        x = 1\n    except Exception:\n        pass", "description": "삼키는 무한"}
     t0 = time.time()
-    r = approve(tb, "xl_run", loop, tb.call("xl_run", loop))
+    r = tb.call("xl_run", loop)
     assert r["error"]["code"] == "timeout" and time.time() - t0 < 5
 
 

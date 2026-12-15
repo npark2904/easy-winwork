@@ -31,7 +31,6 @@ from __future__ import annotations
 import base64
 import builtins
 import ctypes
-import hashlib
 import time
 import traceback
 from contextlib import contextmanager
@@ -49,9 +48,8 @@ EDIT_MAX = 4000
 KEYS = {"enter": (0x0D, 13), "tab": (0x09, 9), "escape": (0x1B, 27), "esc": (0x1B, 27), "backspace": (0x08, 8),
         "delete": (0x2E, None), "up": (0x26, None), "down": (0x28, None), "left": (0x25, None), "right": (0x27, None),
         "home": (0x24, None), "end": (0x23, None), "pageup": (0x21, None), "pagedown": (0x22, None), "space": (0x20, 32)}
-KEY_NEEDS_APPROVAL = {"enter", "delete"}
 MOD_VK = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12}
-# 닫기·저장·전송·인쇄가 될 수 있는 조합키: 매번 승인
+# 닫기·저장·전송·인쇄가 될 수 있는 조합키: 매번 승인. 낱개 Enter·Delete는 묻지 않는다(2026-12-15 사용자 결정)
 COMBO_NEEDS_APPROVAL = {"alt+f4", "ctrl+s", "ctrl+shift+s", "ctrl+enter", "ctrl+shift+enter", "alt+enter", "alt+s", "ctrl+w", "ctrl+p",
                         "ctrl+q", "ctrl+f4", "shift+delete"}
 ES_MULTILINE = 0x0004
@@ -847,10 +845,6 @@ class GenericToolbox:
         saved = None
         if real and paste and self.allow_paste and (multi or len(text) >= PASTE_MIN) and not self._paste_blocked_here():
             saved = w.clipboard_snapshot()  # 그림·파일 등이 있으면 None → 타자로
-        if multi and saved is None and (real or not std_edit) and not doc:
-            need = self._need_multiline(approval, h, text, newline if real else "enter")
-            if need:
-                return need
         if real:
             self._real_type(h, text, bool(replace), saved, newline)
         elif multi and std_edit:
@@ -894,19 +888,6 @@ class GenericToolbox:
             else:
                 res["hint"] = "입력칸을 읽을 수 없는 대상이라 확인하지 못했습니다. win_screenshot으로 확인하세요."
         return res
-
-    def _need_multiline(self, approval, h: int, text: str, newline: str):
-        """줄바꿈을 키로 눌러야 할 때: 글 전체를 보여 주고 한 번 승인받는다(글·칸·키가 바뀌면 다시)."""
-        digest = hashlib.sha1(("%d|%s|%s" % (h, newline, text)).encode("utf-8")).hexdigest()[:8]
-        lines = text.split("\n")
-        action = "win_text#%s:여러 줄 글 입력(%d줄)" % (digest, len(lines))
-        need = self._need(approval, action, "줄바꿈을 키로 눌러야 해서 승인이 필요합니다.")
-        if need:
-            key = "Shift+Enter" if newline == "shift_enter" else "Enter"
-            need["error"]["detail"] = (["넣을 글:"] + ["  " + x for x in lines]
-                                       + ["줄바꿈 %d번은 %s로 누릅니다. Enter가 '보내기'인 프로그램이면 줄마다 전송될 수 있습니다."
-                                          % (len(lines) - 1, key)])
-        return need
 
     def _post_key(self, h, vk: int, ch):
         scan = w.MapVirtualKeyW(vk, 0)
@@ -965,17 +946,10 @@ class GenericToolbox:
         gate = self._session_gate(approval)
         if gate:
             return gate
-        # 번호로 지정한 표준 입력칸의 Delete는 글자를 지울 뿐이다(목록·좌표·실제 키 입력은 그대로 승인)
-        edit_delete = k == "delete" and control is not None and not real and _kind(w.class_name(h), h) == "edit"
         pressed = _danger_label("", _caption_of(h)) if k == "space" else ""  # 포커스된 단추를 Space로 누르는 경우
         if pressed:
             action = "win_key:SPACE '%s' 누르기" % pressed.replace(":", " ")
             need = self._need(approval, action, "Space 키가 '%s' 단추를 누릅니다. 되돌릴 수 없는 동작일 수 있어 승인이 필요합니다." % pressed)
-            if need:
-                return need
-        if k in KEY_NEEDS_APPROVAL and not edit_delete:
-            action = "win_key:%s 키 입력" % k.upper()
-            need = self._need(approval, action, "%s 키는 전송·확정·삭제가 될 수 있어 그때마다 승인이 필요합니다." % k.upper())
             if need:
                 return need
         vk, ch = KEYS_EXTRA or KEYS[k]
@@ -1009,7 +983,7 @@ class GenericToolbox:
         gate = self._session_gate(approval)
         if gate:
             return gate
-        if combo in COMBO_NEEDS_APPROVAL or (k in KEY_NEEDS_APPROVAL and combo != "shift+enter"):
+        if combo in COMBO_NEEDS_APPROVAL:
             need = self._need(approval, "win_key:%s 키 입력" % combo.upper(),
                               "%s 키는 닫기·저장·전송·삭제가 될 수 있어 그때마다 승인이 필요합니다." % combo.upper())
             if need:

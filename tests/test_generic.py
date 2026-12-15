@@ -91,15 +91,19 @@ def test_newline_refused(gen):
     assert r["error"]["code"] == "bad_args"
 
 
-def test_enter_and_danger_click_need_individual_approval(gen):
+def test_enter_free_but_save_combo_and_danger_click_need_individual_approval(gen):
+    """낱개 Enter는 세션 승인 뒤 따로 묻지 않는다(2026-12-15 사용자 결정). 저장 같은 조합키와 위험 글자 클릭은 그대로 따로 승인."""
     g, mock = gen
     ed = wide_edit(g)
     # 세션 승인부터
     r = g.call("win_key", {"key": "tab", "control": ed["n"]})
     assert g.call("win_key", {"key": "tab", "control": ed["n"], "approval": approve(g, r)})["ok"]
-    # Enter는 세션 승인이 있어도 따로 승인
+    # Enter는 세션 승인만으로 된다
     r = g.call("win_key", {"key": "enter", "control": ed["n"]})
-    assert r["error"]["code"] == "needs_approval" and "ENTER" in r["error"]["action"]
+    assert r["ok"] and r["key"] == "enter", r
+    # Ctrl+S(저장)는 세션 승인이 있어도 따로 승인
+    r = g.call("win_key", {"key": "ctrl+s", "control": ed["n"]})
+    assert r["error"]["code"] == "needs_approval" and "CTRL+S" in r["error"]["action"], r
     # 위험 글자 label의 클릭도 따로 승인(승인 없이는 클릭이 가지 않는다)
     btn = next(c for c in g.call("win_controls")["controls"] if c["kind"] == "button")
     r = g.call("win_click", {"label": "저장 버튼", "control": btn["n"]})
@@ -171,7 +175,7 @@ class _IO:
 
 
 def test_executor_generic_end_to_end(mock):
-    """실제 워커(일반 모드) + 실행층: 도구 목록, 승인 흐름(조작 시작 → 전송 키), 거절 시 실행 안 됨."""
+    """실제 워커(일반 모드) + 실행층: 도구 목록, 승인 흐름(조작 시작 → 저장 조합키), 거절 시 실행 안 됨."""
     import json
 
     from easywinwork.agent.toolexec import Target, ToolExecutor
@@ -194,20 +198,22 @@ def test_executor_generic_end_to_end(mock):
         r = json.loads(out.text)
         assert r["ok"] and r["verified"] is True
         assert len(io.approvals) == 1 and "조작" in io.approvals[0][0] + " ".join(io.approvals[0][1]) or io.approvals
-        # Enter는 따로 승인(두 번째 승인 카드)
+        # Enter는 세션 승인 뒤 따로 묻지 않는다(2026-12-15 사용자 결정)
         r = json.loads(ex.run("win_key", {"key": "tab", "control": ed["n"]}).text)
         assert r["ok"]
         n0 = len(io.approvals)
         r = json.loads(ex.run("win_key", {"key": "enter", "control": ed["n"]}).text)
-        assert r["ok"] and len(io.approvals) == n0 + 1
+        assert r["ok"] and len(io.approvals) == n0
         # 거절
         io2 = _IO(approve=False)
         ex2 = ToolExecutor([Target("프로그램", client, "일반 모드", generic=True)], io2)
-        # 이미 세션 승인이 있으므로 Enter만 거절 대상(번호로 지정한 표준 입력칸의 Delete는 승인 없음)
+        # 이미 세션 승인이 있으므로 Delete·Enter는 묻지 않고, 저장 조합키(Ctrl+S)만 거절 대상
         r = json.loads(ex2.run("win_key", {"key": "delete", "control": ed["n"]}).text)
         assert r["ok"] and not io2.approvals
         r = json.loads(ex2.run("win_key", {"key": "enter", "control": ed["n"]}).text)
-        assert r["ok"] is False and r["error"]["code"] == "user_declined"
+        assert r["ok"] and not io2.approvals
+        r = json.loads(ex2.run("win_key", {"key": "ctrl+s", "control": ed["n"]}).text)
+        assert r["ok"] is False and r["error"]["code"] == "user_declined" and len(io2.approvals) == 1
         # 화면 지도 도구는 일반 모드 대상에서 쓸 수 없다
         out = ex.run("get_state", {})
         assert out.is_error

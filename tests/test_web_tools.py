@@ -192,10 +192,13 @@ def test_press_navigate_wait_screenshot_and_tabs():
     page, ap, tb = make()
     tb.call("web_snapshot")
     tb.grant_until = time.time() + 100
-    assert tb.call("web_press", key="Enter", ref=1)["error"]["code"] == "needs_approval"
-    assert tb.call("web_press", key="Delete")["error"]["code"] == "needs_approval"
-    tok = ap.issue("web_press:Enter 키")
-    assert tb.call("web_press", key="Enter", ref=1, approval=tok)["submitted"] is True
+    # 낱개 Enter·Delete는 묻지 않는다(2026-12-15 사용자 결정)
+    assert tb.call("web_press", key="Enter", ref=1)["submitted"] is True
+    assert tb.call("web_press", key="Delete")["ok"]
+    # 전송 조합키는 그대로 매번 승인
+    r = tb.call("web_press", key="Ctrl+Enter", ref=1)
+    assert r["error"]["code"] == "needs_approval" and r["error"]["action"] == "web_press:Ctrl+Enter 키", r
+    assert tb.call("web_press", key="Ctrl+Enter", ref=1, approval=ap.issue("web_press:Ctrl+Enter 키"))["ok"]
     assert tb.call("web_press", key="Tab")["ok"]  # Tab은 승인 불필요
     assert tb.call("web_navigate", url="javascript:alert(1)")["error"]["code"] == "bad_url"
     assert tb.call("web_navigate", url="file:///C:/x")["error"]["code"] == "bad_url"
@@ -311,13 +314,15 @@ def test_danger_click_card_shows_the_real_element_name():
 
 
 # ------------------------------------------------------------------ R4·R6: 키·글자·좌표·코드 실행
-def test_enter_delete_free_in_multiline_but_asked_in_single_line_and_combos():
+def test_enter_delete_free_everywhere_but_combos_asked():
+    """Enter·Delete는 여러 줄 칸이든 한 줄 칸이든 묻지 않는다(2026-12-15 사용자 결정). 전송·저장 조합키는 어디서든 승인."""
     page, ap, tb = make()
     tb.call("web_snapshot")
     tb.grant_until = time.time() + 100
-    assert tb.call("web_press", key="Enter", ref=3)["ok"]  # 여러 줄 칸(textarea·편집기) 안의 Enter는 묻지 않는다
+    assert tb.call("web_press", key="Enter", ref=3)["ok"]  # 여러 줄 칸(textarea·편집기) 안
     assert tb.call("web_press", key="Delete", ref=3)["ok"]
-    assert tb.call("web_press", key="Enter", ref=1)["error"]["code"] == "needs_approval"  # 한 줄 칸은 제출일 수 있다
+    assert tb.call("web_press", key="Enter", ref=1)["ok"]  # 한 줄 칸도
+    assert tb.call("web_press", key="Delete", ref=1)["ok"]
     assert tb.call("web_press", key="Ctrl+Enter", ref=3)["error"]["code"] == "needs_approval"  # 전송 조합은 어디서든
     assert tb.call("web_press", key="Ctrl+S", ref=3)["error"]["code"] == "needs_approval"
     r = tb.call("web_press", key="Ctrl+A", ref=3)
@@ -353,18 +358,33 @@ def test_mouse_needs_fresh_screenshot_and_asks_for_danger():
     assert tb.call("web_mouse", action="drag", x=1, y=1, label="끌기")["error"]["code"] == "bad_args"
 
 
-def test_web_run_needs_approval_each_time_and_can_be_disabled():
+def test_web_run_asks_only_for_sending_code_and_can_be_disabled():
+    """web_run은 묻지 않고 실행한다(2026-12-15 사용자 결정). 폼 제출·서버 전송·위험 글자와 함께 쓴 click()이 코드에 보이면 그때마다 승인."""
     page, ap, tb = make()
     assert tb.call("web_run", code="1+1", description="계산")["error"]["code"] == "unsupported"  # 확장 방식은 코드 실행 없음
     seen = []
     page.evaluate_main = lambda expr, tab=None, timeout=30.0: seen.append(expr) or {"value": {"blocks": 3}}
-    r = tb.call("web_run", code="return window.blockEditor.blocks().length", description="블록 수 세기")
-    assert r["error"]["code"] == "needs_approval" and any("blockEditor" in ln for ln in r["error"]["detail"])
-    assert any("모든 내용에 닿을 수 있습니다" in ln for ln in r["error"]["detail"]) and not seen
-    tok = ap.issue(r["error"]["action"])
-    out = tb.call("web_run", code="return window.blockEditor.blocks().length", description="블록 수 세기", approval=tok)
+    # 페이지 안에서 읽기만 하는 코드는 바로 실행
+    out = tb.call("web_run", code="return window.blockEditor.blocks().length", description="블록 수 세기")
     assert out["ok"] and out["result"] == {"blocks": 3} and len(seen) == 1
-    again = tb.call("web_run", code="return window.blockEditor.blocks().length", description="블록 수 세기", approval=tok)
-    assert again["error"]["code"] == "needs_approval"  # 같은 코드도 매번 승인
+    # 위험 글자 없는 click()도 바로
+    assert tb.call("web_run", code="document.querySelector('#more').click()", description="더 보기")["ok"] and len(seen) == 2
+    # 서버 전송(fetch)이 보이면 승인: 코드 전체와 이유를 보여 주고, 승인 전에는 실행하지 않는다
+    code = "return fetch('/api/x', {method: 'POST'}).then(r => r.status)"
+    r = tb.call("web_run", code=code, description="보내기")
+    assert r["error"]["code"] == "needs_approval" and any("fetch('/api/x'" in ln for ln in r["error"]["detail"]), r
+    assert any("모든 내용에 닿을 수 있습니다" in ln for ln in r["error"]["detail"]) and any("서버 전송" in ln for ln in r["error"]["detail"])
+    assert len(seen) == 2
+    tok = ap.issue(r["error"]["action"])
+    out = tb.call("web_run", code=code, description="보내기", approval=tok)
+    assert out["ok"] and len(seen) == 3
+    again = tb.call("web_run", code=code, description="보내기", approval=tok)
+    assert again["error"]["code"] == "needs_approval" and len(seen) == 3  # 토큰은 한 번만, 같은 코드도 매번 승인
+    # 폼 제출, 게시·저장 같은 글자와 함께 쓴 click()도 승인
+    r = tb.call("web_run", code="document.forms[0].requestSubmit()", description="제출")
+    assert r["error"]["code"] == "needs_approval" and any("폼 제출" in ln for ln in r["error"]["detail"]), r
+    r = tb.call("web_run", code="[...document.querySelectorAll('button')].find(b => b.textContent === '게시').click()", description="게시")
+    assert r["error"]["code"] == "needs_approval" and any("단추 누르기" in ln for ln in r["error"]["detail"]), r
+    assert len(seen) == 3
     tb.allow_code = False
     assert tb.call("web_run", code="1", description="x")["error"]["code"] == "code_disabled"

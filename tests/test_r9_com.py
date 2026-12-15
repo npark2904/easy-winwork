@@ -135,11 +135,11 @@ def box(kind, tmp_path, **kw):
     return t, handle
 
 
-def approve(t, args):
+def run(t, args):
+    """com_run은 승인 없이 바로 실행한다(2026-12-15 사용자 결정). 사본은 그대로 뜬다."""
     r = t.call("com_run", args)
-    assert r["ok"] is False and r["error"]["code"] == "needs_approval", r
-    tok = t.approvals.issue(r["error"]["action"], "")
-    return r, t.call("com_run", {**args, "approval": tok})
+    assert r.get("error", {}).get("code") != "needs_approval", r
+    return r
 
 
 def test_allowed_programs_exclude_mail():
@@ -147,26 +147,24 @@ def test_allowed_programs_exclude_mail():
     assert kind_of("outlook.exe") == "" and kind_of("excel.exe") == "" and "outlook.exe" not in ALLOWED
 
 
-def test_word_state_and_run_with_card_and_backup(tmp_path):
+def test_word_state_and_run_without_approval_with_backup(tmp_path):
     t, doc = box("word", tmp_path)
     st = t.call("com_state", {})
     assert st["ok"] and st["name"] == "주간보고.docx" and st["paragraphs"] == 1
     code = 'doc.Content.InsertAfter("\\n둘째 문단\\n셋째 문단")\nresult = doc.Paragraphs.Count'
-    card, r = approve(t, {"code": code, "description": "문단 두 개 더하기"})
-    detail = "\n".join(card["error"]["detail"])
-    assert "doc.Content.InsertAfter" in detail and "사본" in detail and "문단 두 개 더하기" in detail
+    r = run(t, {"code": code, "description": "문단 두 개 더하기"})
     assert r["ok"] and r["result"] == 3 and doc.text == "첫 문단\n둘째 문단\n셋째 문단"
     bk = Path(r["backup"])
     assert bk.read_text(encoding="utf-8") == "사본:첫 문단"  # 실행 전 상태
     assert doc.saved_calls == 0 and "저장되지 않았습니다" in r["note"]
 
 
-def test_approval_is_bound_to_the_exact_code(tmp_path):
-    t, doc = box("word", tmp_path)
-    r = t.call("com_run", {"code": "result = 1", "description": "x"})
-    tok = t.approvals.issue(r["error"]["action"], "")
-    other = t.call("com_run", {"code": "result = 2", "description": "x", "approval": tok})
-    assert other["error"]["code"] == "needs_approval"
+def test_each_run_takes_its_own_backup_without_approval(tmp_path):
+    """승인이 없어진 뒤에도 실행할 때마다 사본을 뜨고, AI가 아무 approval 값을 줘도 그대로 실행한다."""
+    t, pres = box("powerpoint", tmp_path)
+    assert run(t, {"code": "result = 1", "description": "x"})["result"] == 1
+    assert run(t, {"code": "result = 2", "description": "x", "approval": "아무거나"})["result"] == 2
+    assert len(pres.copies) == 2
 
 
 def test_blocked_names_save_close_send_import(tmp_path):
@@ -180,7 +178,7 @@ def test_blocked_names_save_close_send_import(tmp_path):
 def test_powerpoint_backup_with_savecopyas(tmp_path):
     t, pres = box("powerpoint", tmp_path)
     assert t.call("com_state", {})["slides"] == 1
-    _, r = approve(t, {"code": "pres.Slides.AddSlide(2, None)\nresult = [pres.Slides.Count, slide]", "description": "슬라이드 추가"})
+    r = run(t, {"code": "pres.Slides.AddSlide(2, None)\nresult = [pres.Slides.Count, slide]", "description": "슬라이드 추가"})
     assert r["ok"] and r["result"] == [2, "현재 슬라이드"] and len(pres.copies) == 1
 
 
@@ -189,8 +187,7 @@ def test_onenote_page_xml_backup_and_update(tmp_path):
     st = t.call("com_state", {})
     assert st["page_title"] == "회의 메모" and st["page_id"] == "{page-1}"
     code = 'app.UpdatePageContent(page_xml.replace("회의 메모", "회의 메모(수정)"))\nresult = "ok"'
-    card, r = approve(t, {"code": code, "description": "제목 고치기"})
-    assert "페이지 내용(XML)" in "\n".join(card["error"]["detail"])
+    r = run(t, {"code": code, "description": "제목 고치기"})
     assert r["ok"] and "회의 메모(수정)" in app.xml
     assert "회의 메모]]" in Path(r["backup"]).read_text(encoding="utf-8")  # 바꾸기 전 XML
     r = t.call("com_run", {"code": "app.DeleteHierarchy('{page-1}')", "description": "x"})
@@ -204,7 +201,7 @@ def test_backup_failure_means_no_run(tmp_path):
         raise OSError("디스크 가득")
 
     doc.Content.ExportFragment = broken
-    _, r = approve(t, {"code": 'doc.Content.InsertAfter("x")', "description": "x"})
+    r = run(t, {"code": 'doc.Content.InsertAfter("x")', "description": "x"})
     assert r["error"]["code"] == "backup_failed" and doc.text == "첫 문단"
 
 
@@ -214,8 +211,6 @@ def test_code_disabled_setting_and_stop(tmp_path):
     stop = StopSwitch()
     t, doc = box("word", tmp_path, stop=stop)
     code = "n = 0\nwhile True:\n    n += 1\n    if n == 50000:\n        stopper()\n"
-    r = t.call("com_run", {"code": code, "description": "x"})
-    tok = t.approvals.issue(r["error"]["action"], "")
     t._objs()
     orig = t._backup
 
@@ -224,7 +219,7 @@ def test_code_disabled_setting_and_stop(tmp_path):
         return orig(ns)
 
     t._backup = bk
-    r = t.call("com_run", {"code": code, "description": "x", "approval": tok})
+    r = t.call("com_run", {"code": code, "description": "x"})
     assert r["error"]["code"] == "stopped", r
 
 

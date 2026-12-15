@@ -130,12 +130,16 @@ def test_blocks_delete_one_and_insert_after_and_paste_image(site):
         r = t.call("web_paste_image", ref=ed, png_base64=PNG, block=1)
         assert r["ok"] and r["verified"], r
         assert sum(b.get("imgs", 0) for b in json.loads(state(bridge, "__blocksState"))["blocks"]) >= 1
-        # web_run: 편집기 자체 함수, 승인 필요
+        # web_run: 편집기 자체 함수는 승인 없이 실행(2026-12-15 사용자 결정)
         code = "return window.blockEditor.blocks().length"
         r = t.call("web_run", code=code, description="블록 수")
-        assert r["error"]["code"] == "needs_approval"
-        r = t.call("web_run", code=code, description="블록 수", approval=ap.issue(r["error"]["action"]))
         assert r["ok"] and isinstance(r["result"], int) and r["result"] >= 5, r
+        # 서버 전송(fetch)이 보이는 코드는 승인을 받아야 실행한다(함수로 만들기만 하고 부르지 않음)
+        code = "const send = () => fetch('/x'); return 7"
+        r = t.call("web_run", code=code, description="전송 함수")
+        assert r["error"]["code"] == "needs_approval" and any("서버 전송" in x for x in r["error"]["detail"]), r
+        r = t.call("web_run", code=code, description="전송 함수", approval=ap.issue(r["error"]["action"]))
+        assert r["ok"] and r["result"] == 7, r
     finally:
         close()
 

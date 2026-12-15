@@ -40,10 +40,10 @@ def box(book, tmp_path, books_=("원본.xlsx", "보고서.xlsx")):
     return tb, ap
 
 
-def plan(tb, ap, code, approve=True):
+def plan(tb, ap, code):
+    """xl_plan은 위험해도 묻지 않고 적용한다(2026-12-15 사용자 결정). 주의할 점은 결과 risks로 온다."""
     r = tb.call("xl_plan", {"code": code, "description": "시험"})
-    if r.get("ok") is False and r["error"]["code"] == "needs_approval" and approve:
-        r = tb.call("xl_plan", {"code": code, "description": "시험", "approval": ap.issue(r["error"]["action"], "")})
+    assert r.get("error", {}).get("code") != "needs_approval", r
     return r
 
 
@@ -63,25 +63,27 @@ def test_copy_from_brings_everything_in_one_plan_without_a_code_card(tmp_path):
     app, src, dst = books()
     tb, ap = box(dst, tmp_path)
     r = tb.call("xl_plan", {"code": "copy_from('원본.xlsx', '점검표', 'A1:D5', 'A1')", "description": "원본 옮기기"})
-    assert r["ok"] and r["verified"] and not r["approved"], r  # 빈 칸에 복사: 묻지 않음
+    assert r["ok"] and r["verified"] and r["risks"] == [], r  # 빈 칸에 복사: 주의할 것 없음
     d = dst.sheets[0]
     assert d._get(3, 1, "v") == "가람상사" and d.fmt[(2, 1)]["bold"] is True and "T" in d.borders[(2, 1)]
     assert (1, 1, 1, 2) in d.merges and d.widths[1] == 18.0 and d.heights[1] == 24.0 and len(d.shapes) == 1
     assert "원본.xlsx" in r["summary"][0] and "열 너비" in r["summary"][0]
     # 되돌리면 값·서식·테두리·병합·크기·그림 모두 원래대로
-    u = tb.call("xl_undo", {})
-    u = tb.call("xl_undo", {"approval": ap.issue(u["error"]["action"], "")})
-    assert u["ok"], u
+    u = tb.call("xl_undo", {})  # 되돌리기도 묻지 않는다
+    assert u["ok"] and u["undone"], u
     assert d._get(3, 1, "v") is None and not d.merges and not d.shapes and d.widths.get(1, 8.43) == 8.43
     assert not d.borders.get((2, 1)) and not d.fmt.get((2, 1), {}).get("bold")
 
 
-def test_copy_over_existing_values_asks(tmp_path):
+def test_copy_over_existing_values_applies_and_reports_risk(tmp_path):
+    """기존 값을 덮어쓰는 복사도 묻지 않고 적용하되 결과 risks에 알리고, xl_undo로 되돌릴 수 있다."""
     app, src, dst = books()
     dst.fill("Sheet1", "A3", [["있던 값"]])
     tb, ap = box(dst, tmp_path)
     r = tb.call("xl_plan", {"code": "copy_from('원본', '점검표', 'A1:B4', 'A1')", "description": "덮어쓰기"})
-    assert r["error"]["code"] == "needs_approval" and "덮어쓰거나" in r["error"]["message"], r
+    assert r["ok"] and any("덮어쓰거나" in x for x in r["risks"]), r
+    assert dst.sheets[0]._get(3, 1, "v") == "가람상사"
+    assert tb.call("xl_undo", {})["ok"] and dst.sheets[0]._get(3, 1, "v") == "있던 값"
 
 
 def test_border_size_merge_picture_helpers_and_undo(tmp_path):
@@ -100,17 +102,17 @@ def test_border_size_merge_picture_helpers_and_undo(tmp_path):
     assert d.shapes and d.shapes[0].TopLeftCell.Address == "$E$1" and d.shapes[0].Width == 50.0
     bad = plan(tb, ap, "insert_picture('../x.png', 'A1')")
     assert bad["error"]["code"] == "code_error" and "작업 폴더" in bad["error"]["message"]
-    u = tb.call("xl_undo", {})
-    assert tb.call("xl_undo", {"approval": ap.issue(u["error"]["action"], "")})["ok"]
+    assert tb.call("xl_undo", {})["ok"]
     assert not d.merges and not d.shapes and d.widths.get(1, 8.43) == 8.43 and d.heights.get(1, 15.0) == 15.0 and not d.borders.get((2, 1))
 
 
-def test_merge_that_drops_values_asks(tmp_path):
+def test_merge_that_drops_values_applies_and_reports_risk(tmp_path):
+    """값이 사라지는 병합도 묻지 않고 적용하되 결과 risks에 '병합'을 알린다."""
     app, src, dst = books()
     dst.fill("Sheet1", "A1", [["왼쪽", "오른쪽"]])
     tb, ap = box(dst, tmp_path)
     r = tb.call("xl_plan", {"code": "merge('A1:B1')", "description": "병합"})
-    assert r["error"]["code"] == "needs_approval" and "병합" in r["error"]["message"], r
+    assert r["ok"] and any("병합" in x for x in r["risks"]) and (1, 1, 1, 2) in dst.sheets[0].merges, r
 
 
 def test_copy_without_range_takes_pictures_outside_the_used_range_and_a_narrow_range_says_so(tmp_path):
@@ -119,8 +121,7 @@ def test_copy_without_range_takes_pictures_outside_the_used_range_and_a_narrow_r
     tb, ap = box(dst, tmp_path)
     r = tb.call("xl_plan", {"code": "copy_from('원본.xlsx', '점검표', 'A1:B4', 'A1')", "description": "좁게"})
     assert r["ok"] and any("도장" in n and "범위 밖" in n for n in r.get("notes", [])), r
-    u = tb.call("xl_undo", {})
-    assert tb.call("xl_undo", {"approval": ap.issue(u["error"]["action"], "")})["ok"]
+    assert tb.call("xl_undo", {})["ok"]
     r = tb.call("xl_plan", {"code": "copy_from('원본.xlsx', '점검표')", "description": "전부"})
     assert r["ok"] and not r.get("notes"), r
     assert {s.Name for s in dst.sheets[0].shapes} == {"로고", "도장"}

@@ -188,25 +188,19 @@ def _exec(answer):
 
 
 def test_executor_grants_real_input_for_this_request_only():
+    """실제 키보드 입력은 묻지 않고(2026-12-15 사용자 결정) 알림만 띄우고 그 요청 동안만 켠다."""
     ex, io, wk = _exec(0)
     ex.begin_request(False)
     out = ex.run("win_type", {"text": "가\n나"})
     assert not out.is_error, out.text
-    assert io.asked and io.asked[0][1][0] == ex.REAL_YES and "이번 요청" in io.asked[0][0]
+    assert not io.asked  # 묻지 않는다
+    assert any(e.kind == "notice" and "실제 키보드 입력" in e.data.get("text", "") for e in io.events)
     assert wk.allowed is True and wk.calls[-1]["real"] is True
     ex.end_request()
     assert wk.allowed is False  # 요청이 끝나면 되돌린다
     ex.begin_request(False)
     ex.run("win_type", {"text": "다\n라"})
-    assert len(io.asked) == 2  # 다음 요청에서는 다시 묻는다
-
-
-def test_executor_declined_real_input_is_reported():
-    ex, io, wk = _exec(1)
-    ex.begin_request(False)
-    out = ex.run("win_type", {"text": "가\n나"})
-    d = json.loads(out.text)
-    assert out.is_error and d["error"]["code"] == "user_declined" and wk.allowed is False
+    assert not io.asked and wk.calls[-1]["real"] is True
 
 
 def test_executor_keeps_setting_when_user_enabled_it():

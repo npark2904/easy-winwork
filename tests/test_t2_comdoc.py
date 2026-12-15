@@ -13,10 +13,10 @@ def word(tmp_path, paras=("주간 보고", "이번 주 접수는 42건입니다.
     return tb, doc
 
 
-def run(tb, code, desc="x", approve=False):
+def run(tb, code, desc="x"):
+    """com_plan은 위험해도 묻지 않고 적용한다(2026-12-15 사용자 결정). 주의할 점은 결과 risks로 온다."""
     r = tb.call("com_plan", {"code": code, "description": desc})
-    if approve and not r["ok"] and r["error"]["code"] == "needs_approval":
-        r = tb.call("com_plan", {"code": code, "description": desc, "approval": tb.approvals.issue(r["error"]["action"], "")})
+    assert r.get("error", {}).get("code") != "needs_approval", r
     return r
 
 
@@ -30,34 +30,30 @@ def test_word_read_needs_no_approval(tmp_path):
 def test_word_insert_multiline_auto_applies_keeps_lines_and_undo(tmp_path):
     tb, doc = word(tmp_path)
     r = run(tb, "insert_after(2, '장비 점검\\n시약 주문\\n보고서 제출')\nformat_paragraph(1, bold=True)", "할 일 세 줄 넣기")
-    assert r["ok"] and r["approved"] is False and r["verified"], r
+    assert r["ok"] and r["risks"] == [] and r["verified"], r
     assert doc.texts() == ["주간 보고", "이번 주 접수는 42건입니다.", "장비 점검", "시약 주문", "보고서 제출", "다음 주 계획"]
     assert doc.paras[0].font.get("Bold") is True and not doc.exported  # 파일 사본 없음
-    u = tb.call("com_undo")
-    u = tb.call("com_undo", {"approval": tb.approvals.issue(u["error"]["action"], "")})
+    u = tb.call("com_undo")  # 되돌리기도 묻지 않는다
     assert u["ok"] and doc.texts() == ["주간 보고", "이번 주 접수는 42건입니다.", "다음 주 계획"] and doc.paras[0].font.get("Bold") is False
 
 
-def test_word_overwrite_and_delete_need_approval_and_use_plan_time_numbers(tmp_path):
+def test_word_overwrite_and_delete_apply_with_risks_and_use_plan_time_numbers(tmp_path):
+    """기존 글 바꾸기·문단 삭제도 묻지 않고 적용하되 결과 risks에 알린다. 문단 번호는 계획 때 기준."""
     tb, doc = word(tmp_path)
     code = "delete_paragraph(3)\nset_paragraph(2, '이번 주 접수는 45건입니다.')\ninsert_after(1, '요약')"
     r = run(tb, code, "숫자 고치기")
-    assert r["error"]["code"] == "needs_approval"
-    detail = "\n".join(r["error"]["detail"])
-    assert "문단 2: 이번 주 접수는 42건입니다. → 이번 주 접수는 45건입니다." in detail and "문단 삭제" in detail
-    r = run(tb, code, "숫자 고치기", approve=True)
+    assert "문단 삭제" in r["risks"] and any("기존 글 1곳" in x for x in r["risks"]), r
     assert r["ok"] and doc.texts() == ["주간 보고", "요약", "이번 주 접수는 45건입니다."], doc.texts()  # 번호는 계획 때 기준
     u = tb.call("com_undo")
-    u = tb.call("com_undo", {"approval": tb.approvals.issue(u["error"]["action"], "")})
     assert doc.texts() == ["주간 보고", "이번 주 접수는 42건입니다.", "다음 주 계획"] and u["not_undone"]  # 지운 문단은 글만 되살림
 
 
 def test_word_table_cell_and_errors(tmp_path):
     tb, doc = word(tmp_path, tables=[[["업체", "건수"], ["가상상사", ""]]])
     r = run(tb, "set_cell(1, 2, 2, '3')")
-    assert r["ok"] and r["approved"] is False and doc.tables[0].rows[1][1] == "3"  # 빈 칸 채우기는 바로
+    assert r["ok"] and r["risks"] == [] and doc.tables[0].rows[1][1] == "3"  # 빈 칸 채우기는 주의할 것 없음
     r = run(tb, "set_cell(1, 2, 1, '예시무역')")
-    assert r["error"]["code"] == "needs_approval"  # 기존 글 바꾸기
+    assert r["ok"] and any("기존 글" in x for x in r["risks"]) and doc.tables[0].rows[1][0] == "예시무역"  # 기존 글 바꾸기도 적용
     assert run(tb, "set_paragraph(9, 'x')")["error"]["code"] == "code_error"
     assert run(tb, "x = doc")["error"]["code"] == "code_error"  # 문서 객체는 없다
     assert run(tb, "x = paragraphs.__globals__")["error"]["code"] == "blocked_code"
@@ -70,11 +66,11 @@ def test_powerpoint_set_add_delete(tmp_path):
     r = run(tb, "result = slides()[0]['shapes'][0]['text']")
     assert r["result"] == "1분기 실적"
     r = run(tb, "set_text(1, '내용 2', '매출 증가\\n비용 감소')\nadd_textbox(1, '참고')")
-    assert r["ok"] and r["approved"] is False and pres.slides[0].shapes[1].text == "매출 증가\r비용 감소" and len(pres.slides[0].shapes) == 3
-    r = run(tb, "delete_shape(1, '제목 1')", approve=True)
-    assert r["ok"] and r["approved"] and r["backup"] and pres.copies  # 도형 삭제는 파일 사본
+    assert r["ok"] and r["risks"] == [] and pres.slides[0].shapes[1].text == "매출 증가\r비용 감소" and len(pres.slides[0].shapes) == 3
+    r = run(tb, "delete_shape(1, '제목 1')")
+    assert r["ok"] and "도형 삭제" in r["risks"] and r["backup"] and pres.copies  # 도형 삭제는 파일 사본
     r = run(tb, "set_text(1, '내용 2', '다른 글')")
-    assert r["error"]["code"] == "needs_approval"
+    assert r["ok"] and any("기존 글" in x for x in r["risks"]) and not r.get("backup")  # 글 바꾸기는 사본 없이 com_undo로
 
 
 def test_onenote_and_disabled(tmp_path):

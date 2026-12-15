@@ -21,11 +21,6 @@ def cell(book, sheet, r, c):
     return ws._get(r, c, "f")
 
 
-def approve(tb, args, res):
-    tok = tb.approvals.issue(res["error"]["action"], "")
-    return tb.call("xl_plan", {**args, "approval": tok})
-
-
 def test_read_only_code_needs_no_approval_and_changes_nothing(tmp_path):
     tb, book = make_tb(tmp_path)
     code = "rows = read(sheet='접수')\nresult = sum(r[1] for r in rows[1:] if r[2] == '합격')\nprint(sheets(), used_range('접수'))"
@@ -38,33 +33,27 @@ def test_write_into_empty_cells_applies_without_approval_and_can_undo(tmp_path):
     tb, book = make_tb(tmp_path)
     code = "write('D1:D4', [['검토'], ['완료'], ['완료'], ['대기']], sheet='접수')\nset_format('A1:D1', sheet='접수', bold=True, fill='#FFFF00')"
     r = tb.call("xl_plan", {"code": code, "description": "검토 열 추가"})
-    assert r["ok"] and r["approved"] is False and r["verified"] and r["cells"] == 4, r
+    assert r["ok"] and r["risks"] == [] and r["verified"] and r["cells"] == 4, r
     assert cell(book, "접수", 1, 4) == "검토" and cell(book, "접수", 4, 4) == "대기"
     ws = book.sheets[0]
     assert ws.fmt[(1, 1)]["bold"] is True and ws.fmt[(1, 1)]["fill"] == 0x00FFFF  # '#FFFF00' → BGR
     assert not book.copies  # 파일 전체 사본은 뜨지 않는다
-    # 되돌리기: 승인 카드 → 이전 값·서식
+    # 되돌리기: 묻지 않고 이전 값·서식으로(2026-12-15 사용자 결정)
     u = tb.call("xl_undo")
-    assert u["error"]["code"] == "needs_approval" and any("검토 열 추가" in x for x in u["error"]["detail"])
-    u = tb.call("xl_undo", {"approval": tb.approvals.issue(u["error"]["action"], "")})
-    assert u["ok"] and u["undone"] and cell(book, "접수", 1, 4) is None and ws.fmt[(1, 1)]["bold"] is False
+    assert u["ok"] and u["undone"] and u["description"] == "검토 열 추가" and cell(book, "접수", 1, 4) is None and ws.fmt[(1, 1)]["bold"] is False
     assert tb.call("xl_undo")["error"]["code"] == "nothing_to_undo"
 
 
-def test_overwrite_needs_approval_with_counted_summary(tmp_path):
+def test_overwrite_applies_without_approval_with_counted_summary_and_risks(tmp_path):
+    """기존 값 덮어쓰기도 묻지 않고 적용한다(2026-12-15 사용자 결정). 앱이 센 요약과 주의할 점(risks)은 결과에 남는다."""
     tb, book = make_tb(tmp_path)
     args = {"code": "write('C2:C4', [['합격'], ['합격'], ['합격']], sheet='접수')", "description": "모두 합격으로"}
     r = tb.call("xl_plan", args)
-    assert r["error"]["code"] == "needs_approval"
-    detail = "\n".join(r["error"]["detail"])
+    assert r["ok"] and r["verified"] and cell(book, "접수", 3, 3) == "합격", r
     # 앱이 센 결과: 실제로 바뀌는 칸은 C3 하나(나머지는 같은 값)
-    assert "바뀌는 칸 1개" in detail and "접수!C3: 불합격 → 합격" in detail and "기존 값 1칸" in detail
-    assert cell(book, "접수", 3, 3) == "불합격"  # 승인 전에는 그대로
-    r = approve(tb, args, r)
-    assert r["ok"] and r["approved"] and cell(book, "접수", 3, 3) == "합격"
-    # 다른 코드(다른 계획)에는 그 승인이 쓰이지 않는다
-    r2 = tb.call("xl_plan", {"code": "write('C2', '보류', sheet='접수')", "description": "모두 합격으로"})
-    assert r2["error"]["code"] == "needs_approval"
+    assert r["cells"] == 1 and "바뀌는 칸 1개" in "\n".join(r["summary"]) and any("기존 값 1칸" in x for x in r["risks"]), r
+    assert not book.copies  # 구조 변경이 아니면 파일 사본은 뜨지 않는다(xl_undo로 되돌림)
+    assert tb.call("xl_undo")["ok"] and cell(book, "접수", 3, 3) == "불합격"
 
 
 @pytest.mark.parametrize("code,reason", [
@@ -74,21 +63,21 @@ def test_overwrite_needs_approval_with_counted_summary(tmp_path):
     ("delete_sheet('메모')", "시트 삭제"),
     ("clear('A2:A2', sheet='접수')", "기존 값 1칸"),
 ])
-def test_risky_plans_need_approval(tmp_path, code, reason):
+def test_risky_plans_apply_and_report_risks(tmp_path, code, reason):
+    """위험한 계획도 묻지 않고 적용하고, 전에 승인 이유였던 글을 결과 risks로 알린다."""
     tb, book = make_tb(tmp_path)
     r = tb.call("xl_plan", {"code": code, "description": "x"})
-    assert r["error"]["code"] == "needs_approval" and reason in r["error"]["message"] + "\n".join(r["error"]["detail"]), r
+    assert r["ok"] and any(reason in x for x in r["risks"]), r
 
 
 def test_structural_change_takes_file_copy_and_applies(tmp_path):
     tb, book = make_tb(tmp_path)
     args = {"code": "delete_rows(3, 1, sheet='접수')\nadd_sheet('요약')", "description": "예시무역 행 삭제"}
-    r = approve(tb, args, tb.call("xl_plan", args))
-    assert r["ok"] and r["backup"] and len(book.copies) == 1
+    r = tb.call("xl_plan", args)
+    assert r["ok"] and r["backup"] and len(book.copies) == 1 and any("행·열 삭제" in x for x in r["risks"])
     assert cell(book, "접수", 3, 1) == "샘플산업" and [s.Name for s in book.sheets] == ["접수", "메모", "요약"]
     assert book.app.DisplayAlerts is True
     u = tb.call("xl_undo")
-    u = tb.call("xl_undo", {"approval": tb.approvals.issue(u["error"]["action"], "")})
     assert [s.Name for s in book.sheets] == ["접수", "메모"] and u["not_undone"] and u["backup"]  # 시트 추가는 되돌리고, 행 삭제는 사본으로
 
 
@@ -133,7 +122,10 @@ def test_auto_cells_setting(tmp_path):
     tb, book = make_tb(tmp_path)
     tb.auto_cells = 2
     r = tb.call("xl_plan", {"code": "write('E1:E3', [[1], [2], [3]], sheet='접수')", "description": "x"})
-    assert r["error"]["code"] == "needs_approval" and "기준 2칸 초과" in r["error"]["message"]
+    assert r["ok"] and any("기준 2칸 초과" in x for x in r["risks"]), r
+    tb.auto_cells = 50
+    r = tb.call("xl_plan", {"code": "write('F1:F3', [[1], [2], [3]], sheet='접수')", "description": "x"})
+    assert r["ok"] and r["risks"] == [], r
 
 
 def test_color_and_column_helpers():
@@ -147,7 +139,7 @@ def test_write_into_sheet_added_in_same_plan(tmp_path):
     tb, book = make_tb(tmp_path)
     code = "add_sheet('요약')\nwrite('A1:B2', [['업체', '합계'], ['가상상사', 3]], sheet='요약')\nprint(sheets())"
     r = tb.call("xl_plan", {"code": code, "description": "요약 시트"})
-    assert r["ok"] and r["approved"] is False and "'요약'" in r["output"], r
+    assert r["ok"] and r["risks"] == [] and "'요약'" in r["output"], r
     ws = next(s for s in book.sheets if s.Name == "요약")
     assert ws._get(2, 1, "f") == "가상상사"
     r = tb.call("xl_plan", {"code": "add_sheet('새')\nx = read('A1', sheet='새')", "description": "x"})

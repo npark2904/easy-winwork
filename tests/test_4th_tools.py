@@ -50,10 +50,7 @@ def test_onenote_without_windows_finds_current_page_from_hierarchy(tmp_path):
     assert st["ok"] and st["page_id"] == "{page-1}" and st["page_title"] == "회의 메모", st
     assert "GetHierarchy" in st["page_found_by"]
     r = t.call("com_run", {"code": 'app.UpdatePageContent(page_xml.replace("회의 메모", "회의 메모2"))', "description": "제목"})
-    tok = t.approvals.issue(r["error"]["action"], "")
-    r = t.call("com_run", {"code": 'app.UpdatePageContent(page_xml.replace("회의 메모", "회의 메모2"))', "description": "제목",
-                           "approval": tok})
-    assert r["ok"] and "회의 메모2" in app.xml
+    assert r["ok"] and "회의 메모2" in app.xml and r["backup"]  # 승인 없이 바로(2026-12-15 사용자 결정), 페이지 사본은 뜬다
 
 
 def test_onenote_no_current_page_explains_how_it_looked(tmp_path):
@@ -318,10 +315,12 @@ def test_list_items_get_numbers_and_edits_keep_other_items():
         assert r["ok"] and r["verified"], r
         r = t.call("web_replace_text", ref=ed, block=two, find="없는 글", replace="x")
         assert r["error"]["code"] == "not_found"
-        # 목록 블록을 통째로 바꾸면 사라지는 항목을 보여 주고 묻는다
+        # 목록 블록을 통째로 바꾸면 묻지 않고(2026-12-15 사용자 결정) 사라진 항목을 결과 replaced_text로 돌려준다
         blk = next(b["block"] for b in t.call("web_blocks", ref=ed)["blocks"] if b["type"] == "list" and any(x["text"] == "둘째" for x in b["items"]))
         r = t.call("web_insert_rich", ref=ed, html="<p>새 내용</p>", mode="replace_block", block=blk)
-        assert r["error"]["code"] == "needs_approval" and any("둘째" in x for x in r["error"]["detail"]), r
+        assert r["ok"] and "둘째" in r["replaced_text"]["items"] and "둘째" in r["replaced_text"]["text"], r
+        texts = " | ".join(b["text"] for b in json.loads(state(bridge, "__blocksState"))["blocks"] if b["text"])
+        assert "새 내용" in texts and "둘째" not in texts, texts
     finally:
         close()
         srv.shutdown()

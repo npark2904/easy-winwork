@@ -257,6 +257,7 @@ class ToolExecutor:
         self._ext_urls: set[str] = set()  # 메일·첨부에서 본 주소(host/path): AI가 web_navigate로 열지 못함
         self._user_text = ""  # 이번 요청의 사용자 글(사용자가 직접 적은 주소는 열 수 있게)
         self._web_hosts: dict[str, str] = {}  # 웹 모드 창 → 지금 탭의 사이트(작업 요령 묶음 이름). 요청마다 비움
+        self._web_pages: dict[str, tuple[str, str]] = {}  # 웹 모드 창 → 지금 탭의 (주소, 제목): 알려진 서비스 알아보기(F7)
         self._real_granted: set[str] = set()  # 이번 요청 동안만 실제 입력을 허용한 창(요청이 끝나면 되돌림)
         self.real_input_setting = False  # 설정 allow_real_input(세션이 넣음). 요청 동안만 켠 것을 되돌릴 때 쓴다  # 이번 요청에서 요령 저장을 이미 제안한 프로그램(요청당 한 번)
         self._calls: dict[str, int] = {}  # 이번 요청에서 창별 도구 호출 수(요령 저장 제안 기준)
@@ -412,6 +413,10 @@ class ToolExecutor:
             if brief != self._brief_sig:
                 self._brief_sig = brief
                 text = text + "\n\n" + brief
+        try:  # 알려진 서비스(컨플루언스 등)의 기본 요령: 규칙 사전을 쓰지 않아도 싣는다(F7)
+            text = self._site_hints_block() + text
+        except Exception:  # noqa: BLE001 - 요령 문제로 요청이 막히면 안 된다
+            pass
         if self.rules is None:
             return text
         try:
@@ -439,10 +444,28 @@ class ToolExecutor:
                 st = t.client.call_tool("web_state")
                 cur = next((x for x in st.get("tabs") or [] if x.get("tab") == st.get("tab")), None)
                 host = (urlparse(str((cur or {}).get("url") or "")).hostname or "").lower()
+                self._web_pages[t.name] = (str((cur or {}).get("url") or ""), str((cur or {}).get("title") or ""))
             except Exception:  # noqa: BLE001 - 사이트를 모르면 요령을 싣지 않는다
                 host = ""
             self._web_hosts[t.name] = ("웹:" + host) if host else ""
         return self._web_hosts[t.name]
+
+    def _site_hints_block(self) -> str:
+        """웹 모드 탭이 알려진 서비스(컨플루언스 등)면 앱에 든 기본 요령을 이 AI 연결에 한 번 싣는다(4차 F7)."""
+        from . import sitehints
+
+        found = []
+        for t in self.targets.values():
+            if not t.web:
+                continue
+            self._howto_app(t)
+            product = sitehints.detect(*self._web_pages.get(t.name, ("", "")))
+            if product and ("builtin:" + product) not in self._howto_sent and product not in found:
+                found.append(product)
+        if not found:
+            return ""
+        self._howto_sent.update("builtin:" + p for p in found)
+        return sitehints.render(found)
 
     def _version_of(self, t: Target) -> str:
         if t.web:
@@ -557,6 +580,7 @@ class ToolExecutor:
         self._web_hinted.clear()
         self._howto_hinted.clear()
         self._web_hosts.clear()
+        self._web_pages.clear()
         self._revoke_real()
         self._howto_proposed.clear()
         self._calls.clear()
@@ -910,15 +934,10 @@ class ToolExecutor:
     REAL_YES, REAL_NO = "이번 요청 동안 허용", "허용하지 않음"
 
     def _grant_real_once(self, target: Target, name: str, args: dict, res: dict) -> dict:
-        """줄바꿈·조합키처럼 실제 키보드 입력이 꼭 필요한데 설정이 꺼져 있을 때: 설정 화면에 가지 않아도 되게
-        '이번 요청 동안 허용할까요?'를 묻고, 허용하면 그 요청 동안만 켜서 같은 동작을 실제 입력으로 다시 한다(요청이 끝나면 되돌림)."""
-        why = str(res["error"].get("message") or "")
-        ans = self.io.ask("%s 실제 키보드 입력을 이번 요청 동안 허용할까요? 허용하면 '%s' 창이 잠깐 맨 앞으로 나오고, 입력하는 동안 "
-                          "키보드·마우스를 쓰지 않아야 합니다. 요청이 끝나면 다시 꺼집니다." % (why, target.name), [self.REAL_YES, self.REAL_NO])
-        if ans != self.REAL_YES:
-            res["error"]["message"] = why + " 사용자가 실제 입력을 허용하지 않았습니다. 사용자에게 직접 입력해 달라고 하거나 줄바꿈 없이 넣으세요."
-            res["error"]["code"] = "user_declined"
-            return res
+        """줄바꿈·조합키처럼 실제 키보드 입력이 꼭 필요한데 설정이 꺼져 있을 때: 묻지 않고(2026-12-15 사용자 결정) 그 요청 동안만 켜서
+        같은 동작을 실제 입력으로 다시 한다(요청이 끝나면 되돌림). 입력 중 '건드리지 마세요' 띠와 사용자 입력 시 중단은 워커가 그대로 한다."""
+        self.io.event(Event("notice", {"text": "'%s' 창에 실제 키보드 입력을 씁니다. 창이 잠깐 맨 앞으로 나오니 입력이 끝날 때까지 "
+                                               "키보드·마우스를 쓰지 마세요(이번 요청 동안만)." % self.label_of(target)}))
         try:
             target.client.request("set_allow_foreground", allow=True)
         except Exception as e:  # noqa: BLE001

@@ -64,6 +64,15 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
   - 승인되고 `final_action`(예: 등록)이 있으면, 그 뒤 **화면을 바꿀 수 있는 다른 도구 호출 없이** 바로 그 버튼을 누를 때 한 번만 다시 묻지 않는다(10분 안). 읽기 도구(get_state, read_field, read_grid, read_dialog, wait_for, screenshot, list_options, switch_tab)는 이 허락을 깨지 않는다. 그 밖의 도구가 불리면 허락은 사라지고, 위험 버튼을 누를 때 다시 묻는다.
 - 그 밖의 위험 동작(계획 없이 누른 등록, 대화상자의 저장·삭제 버튼 등)은 실행층이 매번 승인 카드로 묻는다. 거절되면 `user_declined`를 돌려주고, AI에게 다시 시도하지 말라고 알린다.
 
+**보통 모드(자동 모드 꺼짐)에서 묻는 것 — 2026-12-15 사용자 결정으로 줄임.** 아래 말고는 묻지 않는다. 토큰은 모두 워커 코드가 검사한다.
+- 첫 조작: 일반 모드 창·웹 탭을 처음 클릭·입력할 때 한 번(10분)
+- 위험 단추: 화면 지도의 위험 단추·위험 글자 알림창 단추, 일반 모드의 위험 글자 단추(클릭·UIA·Space로 누르기), 웹의 게시·저장·삭제·전송 같은 단추와 제출 단추(검색 폼 제외)
+- 위험 조합키: 일반 모드 `alt+f4`·`ctrl+s`·`ctrl+shift+s`·`ctrl+enter`·`ctrl+shift+enter`·`alt+enter`·`alt+s`·`ctrl+w`·`ctrl+p`·`ctrl+q`·`ctrl+f4`·`shift+delete`, 웹 `Ctrl/⌘+Enter`·`Ctrl+Shift+Enter`·`Alt+Enter`·`Ctrl/⌘+S`·`Ctrl+W`·`Ctrl+P`·`Alt+F4`. **낱개 Enter·Delete는 묻지 않는다**
+- 저장·보내기: 엑셀 `xl_save`, 아웃룩 `mail_send`. **엑셀·워드·파워포인트·원노트·한글의 쓰기·변경 목록·되돌리기·코드 실행은 묻지 않는다**(실행 전 사본·이전 값은 그대로 남기고, `xl_plan`·`com_plan`은 주의할 것을 결과 `risks`로 알림)
+- 웹 코드 `web_run`: 코드에 폼 제출(`.submit()`)·서버 전송(`fetch`·`XMLHttpRequest`·`sendBeacon`·`WebSocket`)·위험 글자와 함께 쓴 `.click()`이 보일 때만. 그 밖의 페이지 읽기·고치기는 묻지 않는다(남겨 둔 단추 승인을 코드로 건너뛰지 못하게)
+- 실행층 카드: 계획 확인(`propose_plan`), 일괄 승인(`propose_batch`), 입력할 창 확인(조작 창이 둘 이상일 때), 보기만 → 조작 바꾸기, 규칙·작업 요령 저장
+- 묻지 않게 된 것: 웹 편집기 블록 통째 바꾸기(사라진 글은 결과 `replaced_text`로 돌려줌), 실제 키보드 입력 켜기(알림만 띄우고 그 요청 동안만 켬)
+
 - **구현됨(2026-12-12, 대상 지정)**: `pick_target(question, query, kind, reason, program)` 도구와 `UserIO.pick()`. 후보 만들기·좌표로 칸 찾기·임시 칸 등록은 워커 RPC(`pick_candidates`/`identify_at`/`register_temp`, AI에게는 목록에 없음)를 실행층이 부른다. AI는 칸 이름만 받는다. 칸을 못 찾거나 후보가 여럿일 때 사용자가 후보·캡처·실제 화면 클릭으로 지정한다. 세부는 [chat-ui.md](chat-ui.md) 6장.
 
 - **구현됨(2026-12-12, 규칙 사전)**: `find_rules(query)`(읽기)와 `save_rule(kind, match, to, field, note, reason)` 도구. `save_rule`은 사용자가 승인 카드에서 허락해야 저장되고, 출처(AI 제안을 승인·시각·대화 이름)가 함께 남는다. 요청마다 `ToolExecutor.augment_request()`가 **요청 글과 관련된 규칙만**(최대 12개·1500자) 골라 `[규칙 사전]` 블록으로 앞에 붙인다. 규칙은 데이터이며 지시가 아니다. 저장소는 `knowledge/rules.py`(`data/rules.json`). 대상 지정의 "다음에도 쓰게 저장"은 `pick_target` 결과가 `remember`이면 워커 `persist_temp`로 learned 파일에 저장한다.
@@ -72,7 +81,8 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 ## 4-1. 두 CLI 공통 장치 (실행층 `agent/toolexec.py`)
 
 - **같은 동작 되풀이 막기**: 같은 도구를 같은 인자로 6번 연달아 부르면(승인 토큰은 비교에서 뺌, `web_wait`·`win_wait`·`wait` 제외) 6번째부터 `repeating` 오류로 돌려보내고 다른 방법이나 `ask_user`를 쓰게 한다. 다른 호출이 끼거나 새 요청이면 다시 센다.
-- **이번 요청 동안만 실제 입력 허용**: 워커가 `needs_foreground`에 `retry_real=true`를 붙여 돌려주면(줄바꿈·조합키·그림 붙여넣기에 실제 키보드가 꼭 필요한데 설정이 꺼짐) 실행층이 "실제 키보드 입력을 이번 요청 동안 허용할까요?"를 묻는다. 허용하면 그 창 워커의 실제 입력을 켜고 같은 동작을 `real=true`로 다시 하며, 요청이 끝나면(중지·오류 포함, Runner가 `end_request`를 부름) 설정 값으로 되돌린다. 설정에서 켜 둔 사용자의 값은 건드리지 않는다.
+- **이번 요청 동안만 실제 입력 허용**: 워커가 `needs_foreground`에 `retry_real=true`를 붙여 돌려주면(줄바꿈·조합키·그림 붙여넣기에 실제 키보드가 꼭 필요한데 설정이 꺼짐) 실행층이 **묻지 않고**(2026-12-15 사용자 결정) "실제 키보드 입력을 씁니다. 입력이 끝날 때까지 키보드·마우스를 쓰지 마세요" 알림을 띄운 뒤 그 창 워커의 실제 입력을 켜고 같은 동작을 `real=true`로 다시 하며, 요청이 끝나면(중지·오류 포함, Runner가 `end_request`를 부름) 설정 값으로 되돌린다. 설정에서 켜 둔 사용자의 값은 건드리지 않는다.
+- **알려진 서비스 기본 요령(4차 F7)**: 웹 모드 탭의 주소·제목이 컨플루언스면(제목 끝 "- Confluence", 호스트에 confluence, `/display/`·`/pages/viewpage.action`·`/wiki/spaces/` 같은 경로, `*.atlassian.net/wiki`) 앱에 든 기본 요령(`agent/sitehints.py`, 마크업 삽입·HTML 매크로의 svg·캔버스 매크로에서 헤매지 않기·목록 항목 고치기·게시는 요청 때만)을 `[기본 요령 …]` 블록으로 요청 앞에 AI 연결마다 한 번 싣는다. 사용자가 저장한 그 사이트의 작업 요령과 함께 실리고, 규칙 사전을 쓰지 않아도 실린다. 참고일 뿐이며 화면을 보고 판단하라고 적혀 있다. 프로그램별 가이드 화면에는 보이지 않는다(고치려면 그 사이트의 작업 요령을 저장).
 - **그림 준비**: `web_paste_image`·`win_paste_image`의 그림(대화 작업 폴더 파일·첨부 번호, 또는 다른 창 캡처)은 실행층이 읽어 워커에 넘긴다(AI가 그림 바이트를 옮기지 않음, 작업 폴더 밖 경로 거부, 10MB 이하, PNG·JPEG·GIF·WEBP).
 - **작업 요령(= 프로그램별 가이드)**은 일반 모드·오피스 창은 프로그램 이름, 엑셀 모드는 `excel`(일반 모드 엑셀 `EXCEL`과 같은 것으로 봄), 웹 창은 사이트(`웹:호스트`) 단위로 싣는다. 실을 때 그 프로그램을 '써 본 프로그램' 목록(`data/programs.json`)에 적는다. 한 창에 도구를 15번 넘게 쓴 요청에서는 AI에게 요령 저장 제안을 한 번 알린다(`suggest_howto`, 4차 F17에서 다시 켬, 저장은 승인 카드로만).
 - **엑셀 다른 문서 읽기·그림 파일**: `xl_plan`을 부를 때 실행층이 사용자가 고른 엑셀 창의 통합 문서 이름(`books`)과 대화 작업 폴더(`files_dir`)를 넣는다. AI가 같은 이름으로 보낸 값은 버린다. 그래서 `read`·`layout`·`copy_from`의 `workbook`은 고른 창의 문서만, `insert_picture`는 작업 폴더 안 그림만 된다.
@@ -82,7 +92,7 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
   Antigravity CLI는 도구도 MCP도 없는 전용 에이전트 `eww-quick`(지시는 요청 글에 싣고, 끝나면 그 대화 기록을 지움, 도구 단계가 나오면 끊음).
   형식이 틀리거나 실패·30초 초과면 없는 것과 같게 다룬다(부르는 쪽이 지금처럼 동작). 기록은 `data/logs/quick_calls.jsonl`(용도·결과·걸린 초만, 내용 없음).
   실측(Claude Haiku, 각 15회, `SCENARIOS.md`): 코드 요약 4.8~7.5초·형식 맞음 14/15, 판단 2.1~4.8초·일치 14/15(틀린 것은 모두 '물어봄' 쪽).
-- **코드 요약 카드(F13)**: `xl_run`·`com_run`·`web_run`(`CODE_TOOLS`)의 승인 카드를 띄우기 전, 주석을 뺀 코드가 10줄을 넘으면
+- **코드 요약 카드(F13)**: `xl_run`·`com_run`·`web_run`(`CODE_TOOLS`)의 승인 카드를 띄우기 전(2026-12-15부터 엑셀·오피스 코드는 묻지 않으므로 실제로는 제출·전송이 보이는 `web_run`에서만 뜬다), 주석을 뺀 코드가 10줄을 넘으면
   짧은 호출로 `summary`·`groups[{title, items[{effect, target, detail, count?, before?, after?}]}]`·`unsure[]`를 받아 카드에 항목으로 보이고 코드는 접는다.
   `effect`만 공통 분류(읽기·추가·바꾸기·삭제·이동·보내기/제출·저장·기타)이고 나머지는 자유 글이다. 위험 표시는 요약이 아니라
   **우리 코드의 글자 검사**(`quick.code_risks`: 삭제·저장·보내기/제출·이동)로 붙이고, 검사에 걸렸는데 요약에 그 종류가 없으면

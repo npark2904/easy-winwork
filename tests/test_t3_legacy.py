@@ -102,8 +102,7 @@ def test_hwp_window_state_run_backup_and_blocked_actions(tmp_path):
     assert kind_of("hwp.exe") == "hwp"
     tb = ComToolbox(5, "hwp", attach_fn=lambda h, k: (hwp, None), backup_dir=str(tmp_path / "bk"))
     assert tb.call("com_state")["pages"] == 2
-    r = tb.call("com_run", {"code": "hwp.InsertText(' 끝')", "description": "글 넣기"})
-    r = tb.call("com_run", {"code": "hwp.InsertText(' 끝')", "description": "글 넣기", "approval": tb.approvals.issue(r["error"]["action"], "")})
+    r = tb.call("com_run", {"code": "hwp.InsertText(' 끝')", "description": "글 넣기"})  # 승인 없이 바로(2026-12-15 사용자 결정), 사본은 뜬다
     assert r["ok"] and hwp.text == "가상 보고 끝" and Path(r["backup"]).read_text(encoding="utf-8") == "<HWPML>가상 보고</HWPML>"
     for code in ("hwp.HAction.Run('FileSave')", 'hwp.Run("FileSaveAs_S")', "hwp.Clear(1)", "hwp.RegisterModule('x', 'y')",
                  "hwp.HAction.Run('Print')"):

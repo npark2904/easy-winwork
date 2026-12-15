@@ -21,8 +21,7 @@ from .bridge import BridgeError, WebBridge
 from .cdp import NO_TAB_MESSAGE
 
 GRANT_TTL = 600.0
-KEY_NEEDS_APPROVAL = {"Enter", "Delete"}  # 한 줄 입력칸·단추에서(폼 제출·삭제일 수 있음). 여러 줄 칸·글쓰기 편집기 안에서는 묻지 않는다
-# 조합키 중 전송·저장·닫기가 될 수 있는 것: 어디서든 매번 승인
+# 조합키 중 전송·저장·닫기가 될 수 있는 것: 어디서든 매번 승인. 낱개 Enter·Delete는 묻지 않는다(2026-12-15 사용자 결정)
 COMBO_NEEDS_APPROVAL = {"ctrl+enter", "meta+enter", "ctrl+shift+enter", "alt+enter", "ctrl+s", "meta+s", "ctrl+w", "ctrl+p", "alt+f4"}
 MAX_RUN_CODE = 20000  # web_run 코드 길이 상한
 MAX_RUN_RESULT = 8000  # web_run 결과(JSON) 상한
@@ -56,7 +55,7 @@ TOOL_SPECS = [
      "html에는 h1~h6, p, ul/ol/li, table/tr/th/td, strong/em/code/pre/blockquote/a(http·mailto), br, img(data:·http·https 주소), svg(도형·선·글자)를 쓴다"
      "(스크립트·스타일·이벤트 속성·iframe은 걸러짐). svg는 앱이 그림(PNG)으로 그려 넣는다(결과 pictures). "
      "mode: append(끝에 덧붙임, 기본), replace(영역 전체를 바꿈), before/after(block 번호 앞/뒤), "
-     "replace_block(그 블록만, 승인) — 번호는 web_blocks. block='3.2'(목록 항목)면 그 항목 앞/뒤(li는 같은 목록에, 그 밖은 목록을 나눔). "
+     "replace_block(그 블록만, 사라진 글은 결과 replaced_text) — 번호는 web_blocks. block='3.2'(목록 항목)면 그 항목 앞/뒤(li는 같은 목록에, 그 밖은 목록을 나눔). "
      "사용자 클립보드는 안 쓴다. 넣은 뒤 다시 읽어 구조·글자를 확인(verified, structure)하고 "
      "안 맞으면 verify_failed(기대·실제 개수) — 그대로 게시하지 말고 알린다.",
      _obj({"ref": I, "html": S, "mode": {"type": "string", "enum": ["append", "replace", "before", "after", "replace_block"]},
@@ -69,7 +68,7 @@ TOOL_SPECS = [
      "전송·삭제·저장 등이 들어간 label과 제출(submit) 버튼은 그때마다 승인을 받는다. 클릭 뒤에는 web_text나 web_snapshot으로 결과를 확인하라.",
      _obj({"ref": I, "label": S, "approval": S}, ["ref", "label"])),
     ("web_press", "키나 조합키: Enter, Escape, Tab, 방향키, Backspace, Delete, Home, End, PageUp, PageDown, F1~F12, 글자, Ctrl+A·Shift+ArrowLeft 같은 "
-     "Ctrl/Shift/Alt+키. ref를 주면 그 요소에서. Enter·Delete는 여러 줄 칸·편집기 안이면 묻지 않고 그 밖에선 승인. Ctrl+Enter·Ctrl+S 같은 전송·저장 조합은 매번 승인.",
+     "Ctrl/Shift/Alt+키. ref를 주면 그 요소에서. Enter·Delete는 묻지 않는다. Ctrl+Enter·Ctrl+S 같은 전송·저장 조합은 매번 승인.",
      _obj({"key": S, "ref": I, "approval": S}, ["key"])),
     ("web_type", "포커스된 칸(또는 ref)에 사람이 치듯 입력한다(줄바꿈=Enter). 편집기의 슬래시 명령(/html 등)도 쳐서 메뉴를 띄우고 web_snapshot으로 항목을 고른다. "
      "한 줄 칸엔 줄바꿈 불가, 비밀번호 칸 거절. 그림(canvas)으로 그린 편집기는 web_mouse로 칠 자리를 누른 직후(30초 안) 부르면 "
@@ -93,7 +92,7 @@ TOOL_SPECS = [
      "block을 주면 그 블록 뒤. 코드로 그릴 수 없는 원본(사진·복잡한 그림)을 그대로 옮길 때 쓴다.",
      _obj({"ref": I, "file": S, "window": S, "region": {"type": "array", "items": {"type": "number"}}, "checked": B, "block": I,
            "approval": S}, ["ref"])),
-    ("web_run", "현재 탭에서 자바스크립트를 실행하고 결과(JSON, 최대 8000자)를 돌려준다. 도구로 안 되는 일에만 짧게. 매번 승인(코드 전체를 보여 줌), "
+    ("web_run", "현재 탭에서 자바스크립트를 실행하고 결과(JSON, 최대 8000자)를 돌려준다. 도구로 안 되는 일에만 짧게. 묻지 않고 실행하지만 폼 제출·서버 전송·게시/저장/삭제 단추 누르기가 코드에 보이면 승인(코드 전체를 보여 줌). "
      "description에 하는 일을 적는다. 게시·삭제·전송은 코드로 하지 않는다. 마지막 식의 값이 결과(Promise면 기다림), 30초 제한.",
      _obj({"code": S, "description": S, "approval": S}, ["code", "description"])),
     ("web_navigate", "현재 탭을 주소(http·https만)로 이동한다. 처음 한 번은 사용자 승인이 필요하다.", _obj({"url": S, "approval": S}, ["url"])),
@@ -112,6 +111,26 @@ def _block_arg(v):
     if re.fullmatch(r"\d+", t):
         return int(t)
     return t if re.fullmatch(r"\d+\.\d+", t) else None
+
+
+# web_run 코드에서 '보내는 동작'으로 보는 것(이것이 보일 때만 승인). 페이지 안의 읽기·고치기는 묻지 않는다
+RUN_SUBMIT = re.compile(r"\.\s*(submit|requestSubmit)\s*\(")
+RUN_NETWORK = re.compile(r"\bfetch\s*\(|\bXMLHttpRequest\b|\bsendBeacon\b|\bWebSocket\b|\$\s*\.\s*(ajax|post)\b")
+RUN_CLICK = re.compile(r"\.\s*click\s*\(|new\s+(Mouse|Pointer)Event\s*\(\s*[\"']click", re.I)
+RUN_SEND_WORDS = re.compile(r"게시|발행|올리기|공유|제출|등록|저장|삭제|보내기|전송|publish|submit|save|post|send|delete|share|update", re.I)
+
+
+def run_sends(code: str) -> list[str]:
+    """코드에서 보이는 '보내는 동작'(없으면 빈 목록). 단추 누르기는 코드에 위험 글자가 함께 있을 때만 센다(어느 단추인지 코드만으로 알 수 없어서)."""
+    code = str(code or "")
+    out = []
+    if RUN_SUBMIT.search(code):
+        out.append("폼 제출")
+    if RUN_NETWORK.search(code):
+        out.append("서버 전송")
+    if RUN_CLICK.search(code) and RUN_SEND_WORDS.search(code):
+        out.append("게시·저장·삭제 같은 단추 누르기")
+    return out
 
 
 def is_web_danger(text: str) -> bool:
@@ -377,18 +396,13 @@ class WebToolbox:
         blk = _block_arg(block) if block is not None else None
         if block is not None and blk is None:
             return _err("bad_args", "block은 3이나 '3.2'(목록 항목)처럼 줍니다.")
-        if mode == "replace_block":  # 블록을 통째로 바꾸면 그 블록의 글이 사라진다: 사라지는 글을 보여 주고 매번 승인
+        gone = None
+        if mode == "replace_block":  # 블록을 통째로 바꾸면 그 블록의 글이 사라진다: 묻지 않고(사용자 결정), 사라진 글을 결과에 돌려준다
             cur = self._ext("blocks", ref=int(ref)).get("blocks", [])
             old = next((b for b in cur if str(b.get("block")) == str(blk)), None)
             if old is None:
                 return _err("bad_block", "블록 번호 %s이(가) 없습니다. web_blocks로 다시 보세요." % blk)
-            gone = str(old.get("text", ""))
-            action = "web_insert_rich:replace_block %s #%s" % (blk, hashlib.sha1((gone + html).encode("utf-8")).hexdigest()[:8])
-            if not self.approvals.consume(approval, action, ""):
-                lines = ["블록 %s(%s)을 새 내용으로 바꿉니다." % (blk, old.get("type", "")), "사라지는 글: %s" % (gone or "(글 없음)")]
-                if old.get("items"):
-                    lines.append("사라지는 항목 %d개: %s" % (len(old["items"]), " / ".join(x["text"] for x in old["items"][:8])))
-                raise _Bad(_err("needs_approval", "블록을 통째로 바꾸면 그 블록의 글이 사라집니다. 사용자 확인이 필요합니다.", action=action, detail=lines))
+            gone = {"text": str(old.get("text", ""))[:2000], "items": [x["text"] for x in old.get("items") or []][:30]}
         self._session_gate(approval)
         extra = {"block": blk} if blk is not None else {}
         if pictures:  # 실행층이 svg를 그려 만든 그림(자리표 → 그림). AI가 직접 주지 않는다
@@ -396,6 +410,8 @@ class WebToolbox:
         res = self._ext("insert_rich", ref=int(ref), html=html, mode=mode, check_structure=bool(check_structure), **extra)
         st = res.get("structure") or {}
         more = {k: res[k] for k in ("pictures", "placed_at_end") if res.get(k)}
+        if gone is not None:
+            more["replaced_text"] = gone  # 통째로 바꾼 블록의 이전 글(잘못 지웠으면 이것으로 되살린다)
         if res.get("verified") is False:
             why = ", ".join(st.get("mismatch") or [])
             if (res.get("pictures") or {}).get("missed"):
@@ -461,12 +477,8 @@ class WebToolbox:
         info = self._focus(ref)
         if info.get("secret"):
             return _err("secret", "비밀번호 칸에는 키를 보내지 않습니다.")
-        plain = "+" not in combo or combo.endswith("++")
         if combo in COMBO_NEEDS_APPROVAL:
             self._need(approval, "web_press:%s 키" % key, "%s 키는 전송·저장·닫기를 일으킬 수 있어 사용자 승인이 필요합니다." % key)
-        elif plain and key in KEY_NEEDS_APPROVAL and not info.get("multiline") and not (key == "Enter" and info.get("search")):
-            # 여러 줄 칸·글쓰기 편집기 안의 Enter·Delete와 검색 전용 폼의 Enter는 묻지 않는다
-            self._need(approval, "web_press:%s 키" % key, "%s 키는 제출·삭제를 일으킬 수 있어 사용자 승인이 필요합니다." % key)
         if self.real_input:
             res = self._ext("input_key", key=key)
             out = {"pressed": res.get("pressed", key)}
@@ -492,13 +504,13 @@ class WebToolbox:
                             "(그림으로 그려진 편집기는 web_mouse로 칠 자리를 누른 직후 web_type).")
             # 그림(canvas)으로 그린 편집기: 방금 누른 자리에 실제 키를 보낸다(F6). 줄바꿈은 전송이 될 수 있어 web_press로
             if "\n" in text:
-                return _err("newline", "글자 칸이 아닌 곳에는 줄바꿈을 칠 수 없습니다. 줄마다 web_type 하고 사이에 web_press Enter(승인)를 쓰세요.")
+                return _err("newline", "글자 칸이 아닌 곳에는 줄바꿈을 칠 수 없습니다. 줄마다 web_type 하고 사이에 web_press Enter를 쓰세요.")
             res = self._ext("input_keys", text=text)
             time.sleep(0.2)
             return self._changed({"typed": res.get("typed"), "note": "글자 칸이 없어 방금 누른 자리에 실제 키 입력으로 쳤습니다. "
                                   "들어갔는지 web_screenshot으로 확인하세요."})
         if "\n" in text and not info.get("multiline"):
-            return _err("newline", "한 줄 입력칸이라 줄바꿈을 넣을 수 없습니다(제출이 될 수 있음). 줄바꿈 없이 넣거나 web_press Enter(승인)로 하세요.")
+            return _err("newline", "한 줄 입력칸이라 줄바꿈을 넣을 수 없습니다(제출이 될 수 있음). 줄바꿈 없이 넣거나 web_press Enter로 하세요.")
         if self.real_input:
             res = self._ext("input_text", text=text)
             out: dict = {"typed": res.get("typed"), "lines": res.get("lines")}
@@ -595,13 +607,15 @@ class WebToolbox:
         digest = hashlib.sha1(code.encode("utf-8")).hexdigest()[:10]
         desc = " ".join(str(description or "코드").split())[:40].replace(":", " ")
         action = "web_run:%s #%s" % (desc, digest)
-        if not self.approvals.consume(approval, action, ""):
+        sends = run_sends(code)  # 코드 실행은 묻지 않는다(사용자 결정). 제출·게시·저장·서버 전송이 보이면 그때만(남긴 단추 승인을 코드로 건너뛰지 않게)
+        if sends and not self.approvals.consume(approval, action, ""):
             lines = ["하는 일: %s" % (description or "(설명 없음)"), "페이지: %s" % (self._title() or "(제목 없음)"),
                      "아래 자바스크립트를 이 탭의 페이지에서 실행합니다. 이 코드는 페이지의 모든 내용에 닿을 수 있습니다:"]
             lines += ["    " + ln for ln in code.splitlines()[:60]]
             if len(code.splitlines()) > 60:
                 lines.append("    … (%d줄 더)" % (len(code.splitlines()) - 60))
-            raise _Bad(_err("needs_approval", "웹 페이지에서 코드를 실행하려면 매번 사용자 승인이 필요합니다.", action=action, detail=lines))
+            lines.append("확인이 필요한 이유: 코드에 %s이(가) 보입니다." % ", ".join(sends))
+            raise _Bad(_err("needs_approval", "이 코드는 제출·게시·저장·서버 전송을 할 수 있어 사용자 승인이 필요합니다.", action=action, detail=lines))
         if self.stop.stopped:
             return _err("stopped", "비상정지 상태입니다.")
         wrapped = "(async () => { return await (async () => {\n%s\n})(); })()" % code if "return" in code else code
