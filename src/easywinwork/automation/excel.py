@@ -76,9 +76,13 @@ TOOL_SPECS = [
      {"type": "object", "properties": {"sheet": {"type": "string"}, "range": {"type": "string"}, "values": {"type": "array", "items": {"type": "array"}, "description": "행의 목록. 한 칸이면 [[\"검토일\"]]"}, "formulas": {"type": "boolean"}, "approval": {"type": "string"}},
       "required": ["range", "values"]}),
     ("xl_plan", "**엑셀을 읽고 고치는 기본 도구.** 파이썬 코드를 정해진 도우미로 실행한다. 읽기는 열린 창에서 바로: read(range=None, sheet=None)→2차원 목록"
-     "(range 생략은 사용 범위), formulas(range, sheet), used_range(sheet), sheets(), active_sheet(), selection(). "
+     "(range 생략은 사용 범위), formulas(range, sheet), used_range(sheet), sheets(), active_sheet(), selection(), "
+     "layout(range, sheet)→원본 모양(열 너비·행 높이·병합·그림·테두리·서식). read·formulas·layout의 workbook='다른.xlsx'는 고른 다른 엑셀 창. "
      "고치기는 실행하지 않고 목록에 적기만 한다: write(range, values, sheet), write_formulas(range, formulas, sheet), clear(range, sheet), "
-     "set_format(range, sheet, bold, italic, font_size, color='#RRGGBB', fill, number_format, align=left|center|right, wrap), add_sheet(name), "
+     "set_format(range, sheet, bold, italic, font_size, color='#RRGGBB', fill, number_format, align=left|center|right, wrap), "
+     "set_border(range, sheet, edges=all|outline|inside|none), set_column_width(columns='A:D', width, sheet), set_row_height(rows='1:3', height, sheet), "
+     "merge(range, sheet), unmerge, insert_picture(file(작업 폴더), cell, sheet, width, height), copy_from(workbook, sheet, range=None(시트 전체+그림), "
+     "to='A1', to_sheet, what=all|values|formats, sizes=True)(값·서식·테두리·병합·그림·크기를 한 번에, **원본 옮기기는 이것부터**), add_sheet(name), "
      "rename_sheet(old, new), delete_sheet(name), insert_rows(row, count, sheet), delete_rows, insert_columns(column, count, sheet), delete_columns. "
      "코드가 끝나면 앱이 목록을 요약해 위험한 것(기존 값 덮어쓰기·지우기, 수식, 많은 칸, 행·열·시트 삭제)만 사용자 승인을 받고 적용·검증한다. "
      "같은 코드 안의 read는 고치기 전 값을 준다. print로 출력, 답은 result 변수에. 범위는 한 번에 읽고 쓴다(칸마다 부르지 않음). "
@@ -150,6 +154,9 @@ class ExcelToolbox:
         bd = args.pop("backup_dir", None)  # 실행층이 정하는 사본 폴더(AI가 정한 값은 실행층이 지운다)
         if bd:
             self.backup_dir = str(bd)
+        for key in ("books", "files_dir"):  # xl_plan: 읽을 수 있는 다른 통합 문서·그림 파일 폴더(실행층이 정함)
+            if key in args:
+                setattr(self, "plan_" + key, args.pop(key))
         t0 = time.time()
         res = self._call_once(name, args)
         shown = {k: (v if k not in ("values", "code") else "(%d자)" % len(json.dumps(v, ensure_ascii=False, default=str))) for k, v in args.items()}
@@ -385,7 +392,7 @@ class ExcelToolbox:
         why = xlplan.check_code(code)
         if why:
             return _err("blocked_code", why)
-        planner = xlplan.Planner(self)
+        planner = xlplan.Planner(self, books=getattr(self, "plan_books", None), files_dir=getattr(self, "plan_files_dir", None))
         ns = planner.namespace()
         text, halted, exc, took = run_guarded(code, ns, lambda: self.stop.stopped, RUN_SECONDS, "<xl_plan>")
         if halted == "stopped":
@@ -438,6 +445,8 @@ class ExcelToolbox:
                "verified": not bad, "undo": "xl_undo로 되돌릴 수 있습니다.", "note": "저장되지 않았습니다. 저장은 xl_save(승인 필요)."}
         if bk:
             res["backup"] = bk
+        if planner.notes:
+            res["notes"] = planner.notes[:5]
         if bad:
             return _err("verify_failed", "적용한 값이 다시 읽은 값과 다릅니다: %s" % ", ".join(bad[:5]), **res)
         return res

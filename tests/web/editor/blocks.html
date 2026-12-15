@@ -239,7 +239,8 @@
       const isM = b.classList.contains("macro");
       const svg = b.querySelectorAll("svg").length, shapes = b.querySelectorAll("svg rect, svg circle, svg ellipse, svg polygon, svg path, svg line, svg polyline").length;
       return { type: isM ? "macro:" + b.dataset.macro : b.tagName.toLowerCase(), id: b.dataset.id || "", text: (isM ? b.querySelector("textarea").value : b.textContent).trim(),
-        svg, shapes, imgs: b.querySelectorAll("img").length };
+        svg, shapes, imgs: b.querySelectorAll("img").length, bold: b.querySelectorAll("strong,b").length,
+        li: b.querySelectorAll("li").length, rows: b.querySelectorAll("tr").length };
     }),
   });
 
@@ -255,5 +256,19 @@
     ed.appendChild(para(""));
   }
   if (q.get("nosrc")) document.getElementById("srcpane").style.display = "none";
+  if (q.get("src") === "full") { // 원본 그대로 옮기기 측정(4차 F8): 굵은 글·목록·표·도형·사진이 든 원본
+    const src = document.getElementById("srcpane"), cap = src.querySelector("svg").nextElementSibling;
+    const p0 = src.querySelector("p"); p0.innerHTML = "이번 주 접수는 <strong>42건</strong>이며 지난주보다 5건 늘었습니다.";
+    const more = document.createElement("div");
+    more.innerHTML = "<h3>점검 항목</h3><ul><li>장비 교정 확인</li><li>시료 보관 온도</li><li>성적서 서명</li></ul>"
+      + "<table border='1'><tr><th>구분</th><th>건수</th></tr><tr><td>합격</td><td>37</td></tr><tr><td>불합격</td><td>5</td></tr></table>"
+      + "<p>현장 사진</p>";
+    const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d");
+    const gr = g.createLinearGradient(0, 0, 160, 100); gr.addColorStop(0, "#7aa2d6"); gr.addColorStop(1, "#d9c27a"); g.fillStyle = gr; g.fillRect(0, 0, 160, 100);
+    for (let i = 0; i < 40; i++) { g.fillStyle = "hsla(" + (i * 37 % 360) + ",60%,50%,0.5)"; g.beginPath(); g.arc((i * 53) % 160, (i * 29) % 100, 4 + i % 9, 0, 7); g.fill(); }
+    const img = document.createElement("img"); img.src = c.toDataURL("image/png"); img.alt = "현장 사진(가상)"; img.width = 160; img.height = 100;
+    more.appendChild(img);
+    cap.after(...Array.from(more.childNodes));
+  }
 })();
 </script></body></html>

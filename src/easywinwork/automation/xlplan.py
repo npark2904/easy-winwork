@@ -26,6 +26,11 @@ DENY_ATTR = {"format", "format_map", "gi_frame", "gi_code", "gi_yieldfrom", "cr_
              "f_back", "f_globals", "f_locals", "f_builtins", "f_code", "tb_frame", "tb_next", "mro", "func_globals"}
 ALIGN = {"left": -4131, "center": -4108, "right": -4152, "general": 1}
 FMT_KEYS = ("bold", "italic", "font_size", "color", "fill", "number_format", "align", "wrap")
+EDGES = {"left": 7, "top": 8, "bottom": 9, "right": 10, "inside_v": 11, "inside_h": 12}
+EDGE_SETS = {"all": (7, 8, 9, 10, 11, 12), "outline": (7, 8, 9, 10), "inside": (11, 12), "none": (7, 8, 9, 10, 11, 12)}
+XL_NONE, XL_CONTINUOUS, XL_THIN = -4142, 1, 2
+MAX_LAYOUT_CELLS = 2000  # layout()이 칸마다 서식·테두리를 읽는 상한(엑셀 호출이 칸마다 생김)
+PIC_EXT = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
 
 
 class PlanError(ValueError):
@@ -93,11 +98,48 @@ class _Addr:
 class Planner:
     """AI 코드에 줄 도우미와 변경 목록. tb는 ExcelToolbox(엑셀 접근·검증 도우미를 빌려 쓴다)."""
 
-    def __init__(self, tb):
+    def __init__(self, tb, books: list[str] | None = None, files_dir: str | None = None):
         self._tb = tb
         self.ops: list[dict] = []
         self._cells = 0
         self._new: set[str] = set()  # 이 계획에서 새로 만들 시트(아직 엑셀에 없음)
+        self._books = [str(b) for b in (books or [])]  # 읽을 수 있는 다른 통합 문서(사용자가 고른 엑셀 창만, 실행층이 정함)
+        self._files = files_dir  # 그림 파일을 찾는 대화 작업 폴더(실행층이 정함)
+        self.notes: list[str] = []  # 적용 결과에 함께 알릴 말(빠지는 그림 등)
+
+    # ---- 다른 통합 문서(같은 엑셀에서 열린, 사용자가 고른 창만)
+    def _book(self, workbook):
+        """workbook 이름 → 통합 문서 객체. None이면 이 문서."""
+        if workbook is None:
+            return self._tb.wb()
+        want = str(workbook).strip()
+        stem = want.rsplit(".", 1)[0] if want.lower().endswith((".xlsx", ".xlsm", ".xls", ".xlsb", ".csv")) else want
+        if not any(stem == b or want == b or b.startswith(stem + ".") or b.rsplit(".", 1)[0] == stem for b in self._books):
+            raise PlanError("통합 문서 '%s'는 사용 중인 창이 아닙니다. 읽을 수 있는 문서: %s (필요하면 사용자에게 그 엑셀 창을 추가해 달라고 하세요)"
+                            % (want, ", ".join(self._books) or "없음"))
+        c = self._tb._com
+        app = self._tb.app()
+        for i in range(1, int(c(lambda: app.Workbooks.Count)) + 1):
+            b = c(lambda i=i: app.Workbooks(i))
+            name = str(c(lambda b=b: b.Name))
+            if name == want or name.rsplit(".", 1)[0] == stem:
+                return b
+        raise PlanError("열린 통합 문서 중에 '%s'가 없습니다(같은 엑셀 프로그램에서 열려 있어야 합니다)." % want)
+
+    def _ext_sheet(self, workbook, sheet):
+        """다른 문서(또는 이 문서)의 시트 객체와 (문서 이름, 시트 이름)."""
+        if workbook is None:
+            name, ws = self._sheet_name(sheet)
+            if ws is None:
+                raise PlanError("시트 '%s'는 이 계획에서 새로 만들 시트라 아직 읽을 수 없습니다." % name)
+            return ws, None, name
+        c = self._tb._com
+        wb = self._book(workbook)
+        try:
+            ws = c(lambda: wb.Worksheets(sheet) if sheet else wb.ActiveSheet)
+        except Exception:  # noqa: BLE001
+            raise PlanError("통합 문서 '%s'에 시트 '%s'가 없습니다." % (workbook, sheet)) from None
+        return ws, str(c(lambda: wb.Name)), str(c(lambda: ws.Name))
 
     # ---- 주소 도우미
     def _sheet_name(self, sheet):
@@ -121,10 +163,8 @@ class Planner:
         return int(c(lambda: rng.Rows.Count)), int(c(lambda: rng.Columns.Count))
 
     # ---- 읽기(열린 창에서 바로)
-    def read(self, range_=None, sheet=None, what="values"):
-        name, ws = self._sheet_name(sheet)
-        if ws is None:
-            raise PlanError("시트 '%s'는 이 계획에서 새로 만들 시트라 아직 읽을 수 없습니다." % name)
+    def read(self, range_=None, sheet=None, what="values", workbook=None):
+        ws, _, _ = self._ext_sheet(workbook, sheet)
         c = self._tb._com
         rng = c(lambda: ws.Range(str(range_)) if range_ else ws.UsedRange)
         rows, cols = self._shape(rng)
@@ -133,8 +173,67 @@ class Planner:
         raw = c(lambda: rng.Formula if what == "formulas" else rng.Value)
         return [[_plain(v) for v in r] for r in self._tb._grid(raw)]
 
-    def formulas(self, range_=None, sheet=None):
-        return self.read(range_, sheet, "formulas")
+    def formulas(self, range_=None, sheet=None, workbook=None):
+        return self.read(range_, sheet, "formulas", workbook)
+
+    def layout(self, range_=None, sheet=None, workbook=None):
+        """원본 모양: 열 너비·행 높이·병합·그림 위치·테두리(칸마다 L·T·R·B)·기본과 다른 서식. 원본을 그대로 옮길 때 먼저 본다."""
+        ws, book, sname = self._ext_sheet(workbook, sheet)
+        c = self._tb._com
+        tb = self._tb
+        rng = c(lambda: ws.Range(str(range_)) if range_ else ws.UsedRange)
+        r0, c0 = int(c(lambda: rng.Row)), int(c(lambda: rng.Column))
+        rows, cols = self._shape(rng)
+        from .excel import _col
+        out = {"workbook": book or str(c(lambda: tb.wb().Name)), "sheet": sname, "range": tb._addr(rng),
+               "col_widths": {}, "row_heights": {}, "merges": [], "pictures": [], "borders": {}, "formats": {}}
+        for j in range(min(cols, 200)):
+            out["col_widths"][_col(c0 + j)] = round(float(c(lambda j=j: ws.Cells(r0, c0 + j).ColumnWidth)), 2)
+        for i in range(min(rows, 500)):
+            h = round(float(c(lambda i=i: ws.Cells(r0 + i, c0).RowHeight)), 2)
+            out["row_heights"][str(r0 + i)] = h
+        hs = list(out["row_heights"].values())
+        if hs:  # 흔한 높이는 빼고 다른 행만(글이 길어지지 않게)
+            common = max(set(hs), key=hs.count)
+            out["row_heights"] = {k: v for k, v in out["row_heights"].items() if v != common}
+            out["row_height_default"] = common
+        seen = set()
+        n = 0
+        for i in range(rows):
+            for j in range(cols):
+                n += 1
+                if n > MAX_LAYOUT_CELLS:
+                    out["cut"] = "칸이 %d개를 넘어 테두리·서식·병합은 앞부분만 읽었습니다. range를 나눠 읽으세요." % MAX_LAYOUT_CELLS
+                    break
+                cell = c(lambda i=i, j=j: ws.Cells(r0 + i, c0 + j))
+                a = "%s%d" % (_col(c0 + j), r0 + i)
+                if c(lambda cell=cell: cell.MergeCells):
+                    m = tb._addr(c(lambda cell=cell: cell.MergeArea))
+                    if m not in seen:
+                        seen.add(m)
+                        out["merges"].append(m)
+                edges = "".join(k for k, e in (("L", 7), ("T", 8), ("R", 10), ("B", 9))
+                                if c(lambda cell=cell, e=e: cell.Borders(e).LineStyle) not in (XL_NONE, None, 0))
+                if edges:
+                    out["borders"][a] = edges
+                f = {}
+                for key in FMT_KEYS:
+                    v = _fmt_get(tb, cell, key)
+                    if v is not None and v != _FMT_PLAIN.get(key):
+                        f[key] = _bgr_to_hex(v) if key in ("color", "fill") else v
+                if f:
+                    out["formats"][a] = f
+            else:
+                continue
+            break
+        try:
+            for k in range(1, int(c(lambda: ws.Shapes.Count)) + 1):
+                sh = c(lambda k=k: ws.Shapes(k))
+                out["pictures"].append({"name": str(c(lambda: sh.Name)), "cell": tb._addr(c(lambda: sh.TopLeftCell)),
+                                        "width": round(float(c(lambda: sh.Width)), 1), "height": round(float(c(lambda: sh.Height)), 1)})
+        except Exception:  # noqa: BLE001 그림 목록을 못 읽으면 비워 둔다
+            pass
+        return out
 
     def used_range(self, sheet=None):
         name, ws = self._sheet_name(sheet)
@@ -253,6 +352,102 @@ class Planner:
             raise PlanError("시작은 1 이상, 개수는 1~10000입니다.")
         self._add({"op": op, "sheet": name, "start": start, "count": count})
 
+    # ---- 모양(4차 F2): 테두리·크기·병합·그림·다른 문서에서 복사
+    def set_border(self, range_, sheet=None, edges="all"):
+        if edges not in EDGE_SETS:
+            raise PlanError("edges는 all(모든 칸)·outline(바깥)·inside(안쪽)·none(지움) 중 하나입니다.")
+        name, ws, rng = self._rng(range_, sheet)
+        r, c = self._shape(rng)
+        self._add({"op": "border", "sheet": name, "range": _addr_of(self._tb, rng), "edges": edges}, r * c)
+
+    def set_column_width(self, columns, width, sheet=None):
+        cols = _col_span(columns)
+        w = float(width)
+        if not 0 <= w <= 255:
+            raise PlanError("열 너비는 0~255(글자 수)입니다.")
+        name, _ = self._sheet_name(sheet)
+        self._add({"op": "col_width", "sheet": name, "columns": cols, "width": w})
+
+    def set_row_height(self, rows, height, sheet=None):
+        a, b = _row_span(rows)
+        h = float(height)
+        if not 0 <= h <= 409:
+            raise PlanError("행 높이는 0~409(포인트)입니다.")
+        name, _ = self._sheet_name(sheet)
+        self._add({"op": "row_height", "sheet": name, "rows": [a, b], "height": h})
+
+    def merge(self, range_, sheet=None):
+        name, ws, rng = self._rng(range_, sheet)
+        self._add({"op": "merge", "sheet": name, "range": _addr_of(self._tb, rng)})
+
+    def unmerge(self, range_, sheet=None):
+        name, ws, rng = self._rng(range_, sheet)
+        self._add({"op": "unmerge", "sheet": name, "range": _addr_of(self._tb, rng)})
+
+    def copy_from(self, workbook, sheet, range_=None, to="A1", to_sheet=None, what="all", sizes=True):
+        """다른 통합 문서(또는 이 문서)의 범위를 이 문서의 to(왼쪽 위 칸)로 복사. what=all이면 값·수식·서식·테두리·병합·그림,
+        values면 값만, formats면 서식만. sizes=True면 열 너비·행 높이도 원본과 같게. 사용자 클립보드는 쓰지 않는다.
+        range를 생략하면 사용 범위에 시트의 그림까지 들어가게 넓힌다. 범위 밖에 남는 그림은 결과 notes로 알린다."""
+        if what not in ("all", "values", "formats"):
+            raise PlanError("what은 all·values·formats 중 하나입니다.")
+        ws, book, sname = self._ext_sheet(workbook, sheet)
+        c = self._tb._com
+        pics = []
+        try:
+            for k in range(1, int(c(lambda: ws.Shapes.Count)) + 1):
+                sh = c(lambda k=k: ws.Shapes(k))
+                tl, br = c(lambda: sh.TopLeftCell), c(lambda: sh.BottomRightCell)
+                pics.append((str(c(lambda: sh.Name)), int(c(lambda: tl.Row)), int(c(lambda: tl.Column)),
+                             int(c(lambda: br.Row)), int(c(lambda: br.Column)), self._tb._addr(tl)))
+        except Exception:  # noqa: BLE001 그림을 못 세면 범위만으로
+            pics = []
+        try:
+            if range_ is None:
+                u = c(lambda: ws.UsedRange)
+                r1, c1 = int(c(lambda: u.Row)), int(c(lambda: u.Column))
+                r2, c2 = r1 + int(c(lambda: u.Rows.Count)) - 1, c1 + int(c(lambda: u.Columns.Count)) - 1
+                for _n, pr1, pc1, pr2, pc2, _a in pics:
+                    r1, c1, r2, c2 = min(r1, pr1), min(c1, pc1), max(r2, pr2), max(c2, pc2)
+                src = c(lambda: ws.Range(ws.Cells(r1, c1), ws.Cells(r2, c2)))
+            else:
+                src = c(lambda: ws.Range(str(range_)))
+        except Exception:  # noqa: BLE001
+            raise PlanError("범위 주소가 잘못됐습니다: %r" % (range_,)) from None
+        sr, sc = int(c(lambda: src.Row)), int(c(lambda: src.Column))
+        sr2, sc2 = sr + int(c(lambda: src.Rows.Count)) - 1, sc + int(c(lambda: src.Columns.Count)) - 1
+        outside = ["%s(%s)" % (n, a) for n, pr1, pc1, _r2, _c2, a in pics if not (sr <= pr1 <= sr2 and sc <= pc1 <= sc2)]
+        if outside and what == "all":
+            self.notes.append("원본 시트의 그림 %d개가 복사 범위 밖이라 빠집니다: %s. 넣으려면 범위를 넓히거나 range를 생략하세요."
+                              % (len(outside), ", ".join(outside[:5])))
+        rows, cols = self._shape(src)
+        dname, dws, dst = self._rng(to, to_sheet)
+        if dws is not None:
+            r0, c0 = int(c(lambda: dst.Row)), int(c(lambda: dst.Column))
+            dst = c(lambda: dws.Range(dws.Cells(r0, c0), dws.Cells(r0 + rows - 1, c0 + cols - 1)))
+            daddr = self._tb._addr(dst)
+        else:
+            a = _Addr(str(to).split(":")[0])
+            from .excel import _col
+            daddr = "%s%d:%s%d" % (_col(a.Column), a.Row, _col(a.Column + cols - 1), a.Row + rows - 1)
+        self._add({"op": "copy", "sheet": dname, "range": daddr, "src_book": book or str(c(lambda: self._tb.wb().Name)),
+                   "src_sheet": sname, "src_range": self._tb._addr(src), "what": what, "sizes": bool(sizes)}, rows * cols)
+
+    def insert_picture(self, file, cell, sheet=None, width=None, height=None):
+        """대화 작업 폴더의 그림 파일(첨부 사본·out/ 아래)을 cell 위치에 넣는다."""
+        if not self._files:
+            raise PlanError("이 대화에는 작업 폴더가 없어 그림 파일을 넣을 수 없습니다.")
+        from pathlib import Path
+
+        root = Path(self._files).resolve()
+        p = (root / str(file)).resolve()
+        if root not in p.parents or not p.is_file():
+            raise PlanError("작업 폴더 안의 그림 파일이 아닙니다: %s" % file)
+        if p.suffix.lower() not in PIC_EXT:
+            raise PlanError("그림 파일(png·jpg·gif·bmp)만 넣을 수 있습니다.")
+        name, ws, rng = self._rng(cell, sheet)
+        self._add({"op": "picture", "sheet": name, "range": _addr_of(self._tb, rng).split(":")[0], "file": str(p),
+                   "width": None if width is None else float(width), "height": None if height is None else float(height)})
+
     def insert_rows(self, row, count=1, sheet=None):
         self._rows_cols("insert_rows", sheet, row, count)
 
@@ -267,9 +462,9 @@ class Planner:
 
     def namespace(self) -> dict:
         """AI 코드에 줄 이름들(함수만). 엑셀 객체는 넣지 않는다."""
-        names = ("read", "formulas", "used_range", "sheets", "active_sheet", "selection", "write", "write_formulas", "clear",
-                 "set_format", "add_sheet", "rename_sheet", "delete_sheet", "insert_rows", "delete_rows", "insert_columns",
-                 "delete_columns")
+        names = ("read", "formulas", "layout", "used_range", "sheets", "active_sheet", "selection", "write", "write_formulas", "clear",
+                 "set_format", "set_border", "set_column_width", "set_row_height", "merge", "unmerge", "copy_from", "insert_picture",
+                 "add_sheet", "rename_sheet", "delete_sheet", "insert_rows", "delete_rows", "insert_columns", "delete_columns")
         ns = {}
         for n in names:
             fn = getattr(self, n)
@@ -282,6 +477,44 @@ class Planner:
         ns["math"] = math
         ns["result"] = None
         return ns
+
+
+_FMT_PLAIN = {"bold": False, "italic": False, "font_size": 11.0, "color": 0, "fill": 16777215, "number_format": "General",
+              "align": 1, "wrap": False}
+
+
+def _bgr_to_hex(v) -> str:
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return str(v)
+    return "#%02X%02X%02X" % (v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF)
+
+
+def _col_span(columns) -> list[int]:
+    """'A', 'A:D', 3, ['A','C'] → [첫 열, 끝 열]."""
+    if isinstance(columns, (list, tuple)) and len(columns) == 2:
+        a, b = _colindex(columns[0]), _colindex(columns[1])
+    else:
+        t = str(columns).strip() if not isinstance(columns, int) else columns
+        if isinstance(t, str) and ":" in t:
+            a, b = (_colindex(x.strip()) for x in t.split(":", 1))
+        else:
+            a = b = _colindex(t)
+    if a < 1 or b < a or b > 16384:
+        raise PlanError("열 범위가 잘못됐습니다: %r" % (columns,))
+    return [a, b]
+
+
+def _row_span(rows) -> tuple[int, int]:
+    t = str(rows).strip()
+    try:
+        a, b = (int(x) for x in t.split(":", 1)) if ":" in t else (int(t), int(t))
+    except ValueError:
+        raise PlanError("행은 3이나 '1:5'처럼 줍니다: %r" % (rows,)) from None
+    if a < 1 or b < a or b > 1048576:
+        raise PlanError("행 범위가 잘못됐습니다: %r" % (rows,))
+    return a, b
 
 
 def _addr_of(tb, rng) -> str:
@@ -317,7 +550,7 @@ def analyze(tb, ops: list[dict], auto_cells: int) -> dict:
     """변경 목록을 열린 문서와 비교해 요약과 위험 이유를 만든다(우리 코드가 센다)."""
     from .excel import _col, _differs, _show
 
-    lines, risks, changed_total, sample = [], [], 0, []
+    lines, risks, changed_total, sample = [], [], 0, []  # noqa: F841
     over = form_before = form_new = 0
     new_sheets = set()
     for op in ops:
@@ -359,6 +592,56 @@ def analyze(tb, ops: list[dict], auto_cells: int) -> dict:
             lines.append("시트 '%s' %s: %s (바뀌는 칸 %d개)" % (op["sheet"], op["range"], verb, n))
         elif k == "format":
             lines.append("시트 '%s' %s: 서식 바꾸기(%s)" % (op["sheet"], op["range"], ", ".join(_fmt_names(op["props"]))))
+        elif k == "border":
+            lines.append("시트 '%s' %s: 테두리(%s)" % (op["sheet"], op["range"], {"all": "모든 칸", "outline": "바깥", "inside": "안쪽",
+                                                                              "none": "지움"}[op["edges"]]))
+        elif k == "col_width":
+            a, b = op["columns"]
+            lines.append("시트 '%s' 열 %s 너비 %g" % (op["sheet"], _col(a) if a == b else "%s:%s" % (_col(a), _col(b)), op["width"]))
+        elif k == "row_height":
+            a, b = op["rows"]
+            lines.append("시트 '%s' 행 %s 높이 %g" % (op["sheet"], a if a == b else "%d:%d" % (a, b), op["height"]))
+        elif k == "merge":
+            lines.append("시트 '%s' %s: 칸 병합" % (op["sheet"], op["range"]))
+            if op["sheet"] not in new_sheets:
+                ws = tb._sheet(op["sheet"])
+                grid = tb._grid(tb._com(lambda: ws.Range(op["range"]).Formula))
+                lost = sum(1 for i, row in enumerate(grid) for j, v in enumerate(row) if (i or j) and not _blank(v))
+                if lost:
+                    risks.append("병합으로 왼쪽 위 칸 말고 %d칸의 값이 사라짐" % lost)
+        elif k == "unmerge":
+            lines.append("시트 '%s' %s: 병합 풀기" % (op["sheet"], op["range"]))
+        elif k == "picture":
+            lines.append("시트 '%s' %s: 그림 넣기(%s)" % (op["sheet"], op["range"], op["file"].replace("\\", "/").rsplit("/", 1)[-1]))
+        elif k == "copy":
+            src = _src_range(tb, op)
+            sf = tb._grid(tb._com(lambda: src.Formula))
+            if op["sheet"] in new_sheets:
+                before = [[None] * len(sf[0]) for _ in sf]
+            else:
+                ws = tb._sheet(op["sheet"])
+                before = tb._grid(tb._com(lambda: ws.Range(op["range"]).Formula))
+            n = nf = 0
+            for i, row in enumerate(sf):
+                for j, v in enumerate(row):
+                    b = before[i][j]
+                    if op["what"] == "formats":
+                        continue
+                    if _differs(b, v) and not (_blank(b) and _blank(v)):
+                        n += 1
+                        if not _blank(b):
+                            over += 1
+                        if _is_formula(b):
+                            form_before += 1
+                    if op["what"] == "all" and _is_formula(v):
+                        nf += 1
+            changed_total += n
+            what = {"all": "값·수식·서식·테두리·병합·그림", "values": "값만", "formats": "서식만"}[op["what"]]
+            lines.append("'%s' %s!%s → 시트 '%s' %s: %s 복사%s (바뀌는 칸 %d개)" % (
+                op["src_book"], op["src_sheet"], op["src_range"], op["sheet"], op["range"], what,
+                ", 열 너비·행 높이 맞춤" if op["sizes"] else "", n))
+            if nf:
+                risks.append("수식 %d개를 복사(다른 문서를 가리킬 수 있음)" % nf)
         elif k == "add_sheet":
             lines.append("새 시트 '%s' 추가" % op["name"])
         elif k == "rename_sheet":
@@ -457,6 +740,8 @@ def apply(tb, ops: list[dict]) -> tuple[list[dict], list[str]]:
             new = c(lambda: wb.Worksheets.Add(None, last))
             c(lambda: setattr(new, "Name", op["name"]))
             undo.append({"op": "add_sheet", "name": op["name"]})
+        elif k in SHAPE_OPS:
+            undo.append(_apply_shape(tb, op, bad))
         elif k == "rename_sheet":
             ws = tb._sheet(op["sheet"])
             c(lambda: setattr(ws, "Name", op["new"]))
@@ -473,6 +758,226 @@ def apply(tb, ops: list[dict]) -> tuple[list[dict], list[str]]:
             c(lambda: part.Insert() if k.startswith("insert") else part.Delete())
             undo.append({"op": "structural", "what": "행·열 넣기/삭제"})
     return undo, bad
+
+
+SHAPE_OPS = ("border", "col_width", "row_height", "merge", "unmerge", "copy", "picture")
+
+
+def _src_range(tb, op):
+    c = tb._com
+    app = tb.app()
+    wb = None
+    for i in range(1, int(c(lambda: app.Workbooks.Count)) + 1):
+        b = c(lambda i=i: app.Workbooks(i))
+        if str(c(lambda b=b: b.Name)) == op["src_book"]:
+            wb = b
+            break
+    if wb is None:
+        raise PlanError("원본 통합 문서 '%s'가 닫혔습니다." % op["src_book"])
+    ws = c(lambda: wb.Worksheets(op["src_sheet"]))
+    return c(lambda: ws.Range(op["src_range"]))
+
+
+def _region_of(op):
+    """되돌림 자료를 남길 범위(r1, c1, r2, c2)."""
+    if op["op"] == "col_width":
+        return None
+    if op["op"] == "row_height":
+        return None
+    a = _Addr(op["range"])
+    return a.Row, a.Column, a.Row + a.Rows.Count - 1, a.Column + a.Columns.Count - 1
+
+
+def _snapshot(tb, ws, op) -> dict:
+    """모양을 바꾸기 전 상태: 칸 값·서식·테두리·병합·열 너비·행 높이·그림 이름(되돌림용, 칸이 많으면 일부만)."""
+    c = tb._com
+    snap: dict = {"op": "shape", "sheet": op["sheet"], "what": op["op"]}
+    if op["op"] == "col_width":
+        a, b = op["columns"]
+        snap["widths"] = {str(j): float(c(lambda j=j: ws.Cells(1, j).ColumnWidth)) for j in range(a, min(b, a + 255) + 1)}
+        return snap
+    if op["op"] == "row_height":
+        a, b = op["rows"]
+        snap["heights"] = {str(i): float(c(lambda i=i: ws.Cells(i, 1).RowHeight)) for i in range(a, min(b, a + 2000) + 1)}
+        return snap
+    r1, c1, r2, c2 = _region_of(op)
+    snap["range"] = op["range"]
+    rng = c(lambda: ws.Range(op["range"]))
+    if op["op"] in ("copy", "merge"):
+        snap["formula"] = tb._grid(c(lambda: rng.Formula))
+        snap["value"] = tb._grid(c(lambda: rng.Value))
+    n = (r2 - r1 + 1) * (c2 - c1 + 1)
+    if op["op"] in ("copy", "border") and n <= UNDO_FMT_CELLS:
+        cells = {}
+        for i in range(r1, r2 + 1):
+            for j in range(c1, c2 + 1):
+                cell = c(lambda i=i, j=j: ws.Cells(i, j))
+                d = {"b": [e for e in (7, 8, 9, 10) if c(lambda cell=cell, e=e: cell.Borders(e).LineStyle) not in (XL_NONE, None, 0)]}
+                if op["op"] == "copy":
+                    d["f"] = {key: _fmt_get(tb, cell, key) for key in FMT_KEYS}
+                cells["%d,%d" % (i, j)] = d
+        snap["cells"] = cells
+    elif op["op"] in ("copy", "border"):
+        snap["cells"] = None  # 너무 많아 서식·테두리는 되돌리지 못함
+    merges = set()
+    if op["op"] in ("copy", "merge", "unmerge") and n <= UNDO_FMT_CELLS:
+        for i in range(r1, r2 + 1):
+            for j in range(c1, c2 + 1):
+                cell = c(lambda i=i, j=j: ws.Cells(i, j))
+                if c(lambda cell=cell: cell.MergeCells):
+                    merges.add(tb._addr(c(lambda cell=cell: cell.MergeArea)))
+        snap["merges"] = sorted(merges)
+    if op["op"] == "copy" and op["sizes"]:
+        snap["widths"] = {str(j): float(c(lambda j=j: ws.Cells(1, j).ColumnWidth)) for j in range(c1, c2 + 1)}
+        snap["heights"] = {str(i): float(c(lambda i=i: ws.Cells(i, 1).RowHeight)) for i in range(r1, r2 + 1)}
+    if op["op"] in ("copy", "picture"):
+        snap["shapes"] = [str(c(lambda k=k: ws.Shapes(k).Name)) for k in range(1, int(c(lambda: ws.Shapes.Count)) + 1)]
+    return snap
+
+
+def _no_alerts(tb, fn):
+    """병합 경고 같은 엑셀 확인 창 없이(승인은 우리 카드가 받았다)."""
+    c = tb._com
+    app = tb.app()
+    old = c(lambda: app.DisplayAlerts)
+    c(lambda: setattr(app, "DisplayAlerts", False))
+    try:
+        return fn()
+    finally:
+        c(lambda: setattr(app, "DisplayAlerts", old))
+
+
+def _apply_shape(tb, op, bad: list) -> dict:
+    from .excel import _col, _differs_loose, _expect
+
+    c = tb._com
+    ws = tb._sheet(op["sheet"])
+    undo = _snapshot(tb, ws, op)
+    k = op["op"]
+    if k == "border":
+        rng = c(lambda: ws.Range(op["range"]))
+        for e in EDGE_SETS[op["edges"]]:
+            try:
+                b = c(lambda e=e: rng.Borders(e))
+                if op["edges"] == "none":
+                    c(lambda b=b: setattr(b, "LineStyle", XL_NONE))
+                else:
+                    c(lambda b=b: setattr(b, "LineStyle", XL_CONTINUOUS))
+                    c(lambda b=b: setattr(b, "Weight", XL_THIN))
+            except Exception:  # noqa: BLE001 한 칸 범위의 안쪽 선처럼 엑셀이 받지 않는 선은 건너뛴다
+                pass
+    elif k == "col_width":
+        a, b = op["columns"]
+        rng = c(lambda: ws.Range("%s:%s" % (_col(a), _col(b))))
+        c(lambda: setattr(rng, "ColumnWidth", op["width"]))
+    elif k == "row_height":
+        a, b = op["rows"]
+        rng = c(lambda: ws.Range("%d:%d" % (a, b)))
+        c(lambda: setattr(rng, "RowHeight", op["height"]))
+    elif k == "merge":
+        rng = c(lambda: ws.Range(op["range"]))
+        _no_alerts(tb, lambda: c(lambda: rng.Merge()))
+        if not c(lambda: rng.MergeCells):
+            bad.append("%s!%s(병합 안 됨)" % (op["sheet"], op["range"]))
+    elif k == "unmerge":
+        rng = c(lambda: ws.Range(op["range"]))
+        c(lambda: rng.UnMerge())
+    elif k == "picture":
+        cell = c(lambda: ws.Range(op["range"]))
+        sh = c(lambda: ws.Shapes.AddPicture(op["file"], False, True, float(c(lambda: cell.Left)), float(c(lambda: cell.Top)), -1, -1))
+        if op.get("width"):
+            c(lambda: setattr(sh, "Width", op["width"]))
+        if op.get("height"):
+            c(lambda: setattr(sh, "Height", op["height"]))
+    elif k == "copy":
+        src = _src_range(tb, op)
+        dst = c(lambda: ws.Range(op["range"]))
+        r0, c0 = int(c(lambda: dst.Row)), int(c(lambda: dst.Column))
+        sr0, sc0 = int(c(lambda: src.Row)), int(c(lambda: src.Column))
+        sws = c(lambda: src.Worksheet)
+        rows, cols = int(c(lambda: src.Rows.Count)), int(c(lambda: src.Columns.Count))
+        before_pics = int(c(lambda: ws.Shapes.Count))
+        if op["what"] == "values":
+            data = c(lambda: src.Value)
+            c(lambda: setattr(dst, "Value", data))
+        else:
+            c(lambda: src.Copy(c(lambda: ws.Cells(r0, c0))))  # Destination을 주면 사용자 클립보드를 쓰지 않는다
+            if op["what"] == "formats":
+                keep = tuple(tuple(r) for r in undo["formula"]) if undo.get("formula") else None
+                if keep is not None:
+                    c(lambda: setattr(dst, "Formula", keep))
+        if op["sizes"]:
+            for j in range(cols):
+                w = c(lambda j=j: sws.Cells(sr0, sc0 + j).ColumnWidth)
+                cell = c(lambda j=j: ws.Cells(r0, c0 + j))
+                c(lambda cell=cell, w=w: setattr(cell, "ColumnWidth", w))
+            for i in range(rows):
+                h = c(lambda i=i: sws.Cells(sr0 + i, sc0).RowHeight)
+                cell = c(lambda i=i: ws.Cells(r0 + i, c0))
+                c(lambda cell=cell, h=h: setattr(cell, "RowHeight", h))
+        if op["what"] in ("all", "values"):
+            want = tb._grid(c(lambda: src.Value))
+            got = tb._grid(c(lambda: dst.Value))
+            for i, row in enumerate(want):
+                for j, v in enumerate(row):
+                    if _differs_loose(got[i][j], _expect(v)):
+                        bad.append("%s!%s%d" % (op["sheet"], _col(c0 + j), r0 + i))
+        if op["what"] == "all":
+            src_pics = 0
+            for n in range(1, int(c(lambda: sws.Shapes.Count)) + 1):
+                tl = c(lambda n=n: sws.Shapes(n).TopLeftCell)
+                if sr0 <= int(c(lambda: tl.Row)) < sr0 + rows and sc0 <= int(c(lambda: tl.Column)) < sc0 + cols:
+                    src_pics += 1
+            got_pics = int(c(lambda: ws.Shapes.Count)) - before_pics
+            if got_pics < src_pics:
+                bad.append("그림 %d개 중 %d개만 복사됨" % (src_pics, max(0, got_pics)))
+    return undo
+
+
+def _revert_shape(tb, u, left: list):
+    c = tb._com
+    ws = tb._sheet(u["sheet"])
+    for j, w in (u.get("widths") or {}).items():
+        cell = c(lambda j=j: ws.Cells(1, int(j)))
+        c(lambda cell=cell, w=w: setattr(cell, "ColumnWidth", w))
+    for i, h in (u.get("heights") or {}).items():
+        cell = c(lambda i=i: ws.Cells(int(i), 1))
+        c(lambda cell=cell, h=h: setattr(cell, "RowHeight", h))
+    if "range" not in u:
+        return
+    rng = c(lambda: ws.Range(u["range"]))
+    if "shapes" in u:
+        keep = set(u["shapes"])
+        for k in range(int(c(lambda: ws.Shapes.Count)), 0, -1):
+            sh = c(lambda k=k: ws.Shapes(k))
+            if str(c(lambda: sh.Name)) not in keep:
+                c(lambda: sh.Delete())
+    if "merges" in u:
+        c(lambda: rng.UnMerge())
+        for m in u["merges"]:
+            mr = c(lambda m=m: ws.Range(m))
+            _no_alerts(tb, lambda mr=mr: c(lambda: mr.Merge()))
+    elif u["what"] in ("copy", "merge", "unmerge"):
+        left.append("시트 '%s' %s 병합(범위가 커서 되돌림 자료 없음)" % (u["sheet"], u["range"]))
+    if u.get("formula") is not None:
+        data = []
+        for frow, vrow in zip(u["formula"], u["value"]):
+            data.append(tuple(f if _is_formula(f) and not (isinstance(v, str) and v == f) else
+                              ("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v) for f, v in zip(frow, vrow)))
+        c(lambda: setattr(rng, "Formula", tuple(data)))
+    if "cells" in u:
+        if u["cells"] is None:
+            left.append("시트 '%s' %s 서식·테두리(범위가 커서 되돌림 자료 없음)" % (u["sheet"], u["range"]))
+            return
+        for key_ij, d in u["cells"].items():
+            i, j = (int(x) for x in key_ij.split(","))
+            cell = c(lambda i=i, j=j: ws.Cells(i, j))
+            for e in (7, 8, 9, 10):
+                b = c(lambda cell=cell, e=e: cell.Borders(e))
+                c(lambda b=b, e=e: setattr(b, "LineStyle", XL_CONTINUOUS if e in d["b"] else XL_NONE))
+            for key, v in (d.get("f") or {}).items():
+                if v is not None:
+                    _fmt_set(tb, cell, key, v)
 
 
 def _delete_sheet(tb, name):
@@ -521,6 +1026,8 @@ def revert(tb, undo: list[dict]) -> list[str]:
                 for key, v in props.items():
                     if v is not None:
                         _fmt_set(tb, cell, key, v)
+        elif k == "shape":
+            _revert_shape(tb, u, left)
         elif k == "add_sheet":
             _delete_sheet(tb, u["name"])
         elif k == "rename_sheet":

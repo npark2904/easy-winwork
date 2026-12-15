@@ -253,6 +253,8 @@ def test_png_crop_and_web_region_is_cut_by_executor():
     ex.add_target(Target("원본", src, "d", generic=True, web=True))
     ex.add_target(Target("편집기", dst, "d", generic=True, web=True))
     out = ex.run("web_paste_image", {"program": "편집기", "ref": 3, "window": "원본", "region": [10, 5, 10, 10]})
+    assert not out.is_error and out.images and not hasattr(dst, "got"), out.text  # 먼저 잘라낸 그림을 보여 준다(F4)
+    out = ex.run("web_paste_image", {"program": "편집기", "ref": 3, "window": "원본", "region": [10, 5, 10, 10], "checked": True})
     assert not out.is_error, out.text
     sent = base64.b64decode(dst.got["png_base64"])
     assert png_decode(sent)[:2] == (10, 10)

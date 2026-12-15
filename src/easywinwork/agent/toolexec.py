@@ -240,6 +240,7 @@ class ToolExecutor:
         self.real_input_setting = False  # 설정 allow_real_input(세션이 넣음). 요청 동안만 켠 것을 되돌릴 때 쓴다  # 이번 요청에서 요령 저장을 이미 제안한 프로그램(요청당 한 번)
         self._calls: dict[str, int] = {}  # 이번 요청에서 창별 도구 호출 수(요령 저장 제안 기준)
         self._repeat: tuple[str, int] = ("", 0)  # 같은 도구·같은 인자 연속 호출(서명, 횟수): 반복 가드(R3)
+        self._previewed: dict = {}  # 붙이기 전에 AI에게 보여 준 캡처: (창, 영역) → (시각, PNG base64)(F4)
         self._versions: dict[str, str] = {}  # 창 이름 → 프로그램 제품 버전
         self._batch: dict | None = None  # 일괄 승인: {target, action, file, rows(승인 당시 사본), fields, consumed, until}
         self.result_budget = 0  # 도구 결과를 한 번에 받을 수 있는 바이트 수(0이면 제한 없음). AI 방식이 정한다
@@ -622,8 +623,12 @@ class ToolExecutor:
         if name in ("web_paste_image", "win_paste_image"):  # 그림은 실행층이 준비한다(AI가 그림 바이트를 옮기지 않음): 대화 작업 폴더의 파일 또는 다른 창 캡처
             try:
                 args = self._image_source(args)
+            except _Preview as p:  # 다른 창 캡처: 붙이기 전에 잘라낸 그림을 AI에게 먼저 보여 준다(F4)
+                return p.output
             except (ValueError, KeyError) as e:
                 return _err_out("bad_image", str(e))
+        if name == "web_insert_rich":
+            args = self._svg_to_pictures(args)
         if name == "web_navigate" and self._link_blocked(str(args.get("url", ""))):
             return _err_out("external_link_blocked", "이 주소는 메일·첨부 안에서 본 주소라 AI가 열지 않습니다. 열어야 하면 사용자에게 "
                             "직접 열어 달라고 안내하세요(사용자가 요청 글에 이 주소를 직접 적으면 열 수 있습니다).")
@@ -635,6 +640,12 @@ class ToolExecutor:
             args.pop("backup_dir", None)
             if self.backup_dir:
                 args["backup_dir"] = self.backup_dir
+        if name == "xl_plan":  # 다른 통합 문서는 사용자가 고른 엑셀 창만 읽게, 그림 파일은 대화 작업 폴더에서만(AI 값은 버림)
+            args.pop("books", None)
+            args.pop("files_dir", None)
+            args["books"] = self._excel_books()
+            if self.store is not None:
+                args["files_dir"] = str(self.store.root)
         if name not in READ_ONLY:
             pre, self._pre = self._pre, None  # 데이터를 바꿀 수 있는 동작이면 계획 승인은 한 번 쓰고 끝
         else:
@@ -881,7 +892,31 @@ class ToolExecutor:
                     pass
         self._real_granted.clear()
 
+    def _excel_books(self) -> list[str]:
+        """사용 중인 엑셀 창의 통합 문서 이름(설명의 '이름.xlsx', 없으면 창 제목)."""
+        out = []
+        for t in self.targets.values():
+            if t.excel:
+                m = re.search(r"'([^']+)'", t.description or "")
+                out.append(m.group(1) if m else (t.title or t.name))
+        return out
+
     IMAGE_MIME = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "image/gif", b"RIFF": "image/webp"}
+
+    def _svg_to_pictures(self, args: dict) -> dict:
+        """web_insert_rich의 svg를 그림(PNG)으로 그려 자리표와 함께 넘긴다(F3). 편집기 대부분이 글 속 svg를 버리기 때문이다.
+        pictures는 실행층만 만든다(AI가 준 것은 버림). 그리지 못한 svg는 그대로 두어 편집기가 받으면 들어가게 한다."""
+        args.pop("pictures", None)
+        html = str(args.get("html", ""))
+        if "<svg" not in html.lower():
+            return args
+        from . import svgpng
+
+        new, pics, _failed = svgpng.split_html(html)
+        if pics:
+            args["html"] = new
+            args["pictures"] = [{"marker": p["marker"], "png_base64": p["png_base64"]} for p in pics]
+        return args
 
     def _image_source(self, args: dict) -> dict:
         """web_paste_image·win_paste_image의 file 또는 window+region을 그림 바이트(base64)로 바꾼다."""
@@ -918,9 +953,21 @@ class ToolExecutor:
             box = [float(v) for v in region][:4] if region else None
             if box is not None and len(box) != 4:
                 raise ValueError("region은 [x, y, 너비, 높이]입니다.")
+            key = (src.name, tuple(box) if box else None)
+            seen = self._previewed.get(key)
+            if args.get("checked") and seen and time.time() - seen[0] < 600:
+                out.update(png_base64=seen[1], mime="image/png")  # AI가 본 그림 그대로(다시 찍지 않음)
+                self._previewed.pop(key, None)
+                return out
             if box and tool != "web_screenshot":
                 cargs["region"] = box
+            if tool in ("win_screenshot", "web_screenshot"):  # AI가 좌표를 잡은 그림을 덮지 않고, 그 뒤 화면이 바뀌었으면 거절
+                cargs["keep_shot"] = True
+            if tool == "win_screenshot":
+                cargs["original"] = True  # 붙일 그림은 줄이지 않는다
             res = src.client.call_tool(tool, **cargs)
+            if (res.get("error") or {}).get("code") == "screen_changed":
+                raise ValueError(res["error"]["message"])
             if not res.get("png_base64"):
                 raise ValueError("'%s' 창을 캡처하지 못했습니다: %s" % (src.name, (res.get("error") or {}).get("message", "")))
             png = res["png_base64"]
@@ -931,8 +978,13 @@ class ToolExecutor:
                 if cut is None:
                     raise ValueError("region이 '%s' 그림 밖이거나 그림을 자를 수 없습니다(그림 크기 %sx%s)." % (src.name, res.get("w"), res.get("h")))
                 png = base64.b64encode(cut).decode("ascii")
-            out.update(png_base64=png, mime="image/png")
-            return out
+            if not self.allow_screenshots:  # 화면 캡처 전송을 끈 사용자: AI에게 그림을 보내지 않고 바로 붙인다(예전 방식)
+                out.update(png_base64=png, mime="image/png")
+                return out
+            self._previewed[key] = (time.time(), png)
+            while len(self._previewed) > 8:
+                self._previewed.pop(next(iter(self._previewed)))
+            raise _Preview(_preview_output(src.name, png))
         raise ValueError("그림을 file(작업 폴더의 그림 파일·첨부 번호) 또는 window(+region)로 주세요.")
 
     def _attach_tool(self, name: str, args: dict) -> ToolOutput:
@@ -1568,6 +1620,31 @@ def program_label(exe: str, mapped: str = "") -> str:
 def _clip_line(text: str, n: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= n else text[: n - 1] + "…"
+
+
+class _Preview(Exception):
+    """그림 붙이기 첫 호출: 붙이지 않고 잘라낸 그림을 돌려준다."""
+
+    def __init__(self, output: ToolOutput):
+        super().__init__("preview")
+        self.output = output
+
+
+def _preview_output(window: str, png: str) -> ToolOutput:
+    """붙일 그림을 AI에게 보여 주는 결과. 보는 그림은 긴 변 1000픽셀로 줄인다(토큰). 붙일 때는 원본 그대로 쓴다."""
+    import base64
+
+    from ..imgutil import png_shrink
+
+    try:
+        small, W, H = png_shrink(base64.b64decode(png), 1000)
+        shown, size = base64.b64encode(small).decode("ascii"), "%dx%d" % (W, H)
+    except Exception:  # noqa: BLE001 줄이지 못하면 그대로 보여 준다
+        shown, size = png, "?"
+    text = json.dumps({"ok": True, "pasted": False, "preview": True, "source": window, "size": size,
+                       "next": "아직 붙이지 않았습니다. 이 그림이 붙일 부분이 맞으면 같은 인자에 checked=true를 더해 다시 부르세요"
+                               "(이 그림 그대로 붙습니다). 다르면 원본 창을 다시 찍고 region을 고쳐 부르세요."}, ensure_ascii=False)
+    return ToolOutput(text, [("image/png", shown)], is_error=False)
 
 
 def _err_out(code: str, message: str) -> ToolOutput:

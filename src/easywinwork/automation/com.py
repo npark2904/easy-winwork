@@ -16,6 +16,7 @@ import contextlib
 import hashlib
 import json
 import math
+import re
 import tempfile
 import time
 import traceback
@@ -113,13 +114,29 @@ def attach_app(hwnd: int, kind: str):
     if kind == "onenote":
         import win32com.client
 
-        return win32com.client.Dispatch("OneNote.Application"), None  # 원노트는 사용자당 한 프로세스
+        # 원노트는 사용자당 한 프로세스. 형식 정보로 묶는 방식(EnsureDispatch)을 먼저 쓴다:
+        # 늦은 바인딩(Dispatch)에서는 Windows 같은 속성 이름을 찾지 못하는 PC가 있었다(사용자 보고, F10)
+        try:
+            return win32com.client.gencache.EnsureDispatch("OneNote.Application"), None
+        except Exception:  # noqa: BLE001 형식 정보가 없거나 캐시를 만들 수 없으면 늦은 바인딩으로
+            return win32com.client.Dispatch("OneNote.Application"), None
     if kind == "hwp":
         import win32com.client
 
         # 실행 중인 한글에 붙는다(새로 띄우지 않음). 한글이 실행 중 개체 표(ROT)에 올라 있는지는 확인하지 못했다(USER_CHECKLIST).
         return win32com.client.GetActiveObject("HWPFrame.HwpObject"), None
     raise RuntimeError("COM 코드 실행을 허용하지 않은 프로그램입니다.")
+
+
+def _viewed_page(hier: str) -> str:
+    """GetHierarchy XML에서 isCurrentlyViewed="true"인 페이지의 ID."""
+    for m in re.finditer(r"<one:Page\b[^>]*>", hier):
+        tag = m.group(0)
+        if re.search(r'isCurrentlyViewed="true"', tag):
+            i = re.search(r'\bID="([^"]+)"', tag)
+            if i:
+                return i.group(1)
+    return ""
 
 
 class ComToolbox:
@@ -194,11 +211,27 @@ class ComToolbox:
         return None
 
     def _onenote_page(self) -> str:
+        """지금 보고 있는 페이지 ID. 두 방법을 차례로 쓰고, 어느 방법으로 찾았는지 self.page_found_by에 남긴다."""
         app, _ = self._objs()
-        page = str(app.Windows.CurrentWindow.CurrentPageId or "")
-        if not page:
-            raise _Bad(_err("no_page", "원노트에 열린 페이지가 없습니다."))
-        return page
+        tried = []
+        try:
+            page = str(app.Windows.CurrentWindow.CurrentPageId or "")
+            if page:
+                self.page_found_by = "Windows.CurrentWindow.CurrentPageId"
+                return page
+            tried.append("Windows.CurrentWindow.CurrentPageId: 빈 값")
+        except Exception as e:  # noqa: BLE001 이 속성을 못 찾는 PC가 있다
+            tried.append("Windows.CurrentWindow.CurrentPageId: %s" % str(e)[:120])
+        try:
+            page = _viewed_page(str(app.GetHierarchy("", 4)))  # 4 = hsPages: 전자 필기장~페이지
+            if page:
+                self.page_found_by = "GetHierarchy(isCurrentlyViewed)"
+                return page
+            tried.append("GetHierarchy: 지금 보는 페이지 표시가 없음")
+        except Exception as e:  # noqa: BLE001
+            tried.append("GetHierarchy: %s" % str(e)[:120])
+        raise _Bad(_err("no_page", "원노트에서 지금 보고 있는 페이지를 찾지 못했습니다(%s). 원노트에서 페이지를 하나 열어 둔 뒤 다시 하세요."
+                        % "; ".join(tried)))
 
     # ------------------------------------------------------------ 도구
     def t_state(self) -> dict:
@@ -210,7 +243,8 @@ class ComToolbox:
             i = xml.find("<one:T>")
             if i >= 0:
                 title = xml[i + 7: xml.find("</one:T>", i)].replace("<![CDATA[", "").replace("]]>", "")[:100]
-            return {"program": self.label, "page_id": page, "page_title": title, "page_xml_chars": len(xml)}
+            return {"program": self.label, "page_id": page, "page_title": title, "page_xml_chars": len(xml),
+                    "page_found_by": getattr(self, "page_found_by", "")}
         if self.kind == "hwp":
             app, _ = self._objs()
             return {"program": self.label, "path": str(app.Path or ""), "modified": bool(app.IsModified), "pages": int(app.PageCount)}

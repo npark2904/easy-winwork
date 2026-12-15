@@ -18,9 +18,9 @@ from .ws import WebSocket, WsError
 
 AGENT_PATH = Path(__file__).resolve().parents[3] / "webext" / "page_agent.js"
 PAGE_CMDS = {"snapshot", "text", "fill", "select", "check", "click", "press", "insert_rich", "focus_info", "type_sim", "mouse_sim", "view_info",
-             "blocks", "delete_block", "paste_image"}
+             "blocks", "delete_block", "paste_image", "replace_text"}
 # 진짜 입력(CDP Input.*)으로 보내는 명령. 확장 방식(WebBridge)에는 없어 워커가 흉내 입력(type_sim·press·mouse_sim)으로 대신한다
-INPUT_CMDS = {"input_text", "input_key", "input_mouse"}
+INPUT_CMDS = {"input_text", "input_key", "input_mouse", "input_keys"}
 _MODS = {"alt": 1, "ctrl": 2, "control": 2, "meta": 4, "win": 4, "cmd": 4, "shift": 8}
 _KEYS = {"Enter": ("Enter", 13, "\r"), "Tab": ("Tab", 9, ""), "Escape": ("Escape", 27, ""), "Backspace": ("Backspace", 8, ""),
          "Delete": ("Delete", 46, ""), "ArrowDown": ("ArrowDown", 40, ""), "ArrowUp": ("ArrowUp", 38, ""), "ArrowLeft": ("ArrowLeft", 37, ""),
@@ -259,6 +259,16 @@ class CdpBridge:
                     cdp.call("Input.insertText", {"text": ln}, timeout)
                 time.sleep(0.03)
             return {"ok": True, "typed": len(str(args.get("text", ""))), "lines": len(lines)}
+        if cmd == "input_keys":  # 글자 칸이 아닌 곳(그림 편집기)에 글자마다 실제 키를 보낸다: 페이지가 keydown으로 받는다
+            text = str(args.get("text", ""))
+            for ch in text:
+                if self.stop_event is not None and self.stop_event.is_set():
+                    raise BridgeError("stopped", "비상정지로 입력을 멈췄습니다.")
+                vk = ord(ch.upper()) if ch.isascii() and ch.isalnum() else (32 if ch == " " else 0)
+                code = ("Key" + ch.upper()) if ch.isascii() and ch.isalpha() else ("Digit" + ch if ch.isascii() and ch.isdigit() else "")
+                self._key(cdp, ch, code, vk, ch, 0)
+                time.sleep(0.01)
+            return {"ok": True, "typed": len(text)}
         if cmd == "input_key":
             k = parse_key(str(args.get("key", "")))
             if k is None:

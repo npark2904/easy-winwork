@@ -54,10 +54,13 @@ TOOL_SPECS = [
      "넣은 뒤 읽어서 확인한 값(verified)을 돌려준다. 비밀번호 칸은 거절된다.", _obj({"ref": I, "text": S, "approval": S}, ["ref", "text"])),
     ("web_insert_rich", "서식 있는 편집 영역(Jira·블로그 글쓰기 편집기 등 contenteditable, snapshot에서 rich=true)에 제목·목록·표·굵게·링크·코드가 든 글을 넣는다. "
      "html에는 h1~h6, p, ul/ol/li, table/tr/th/td, strong/em/code/pre/blockquote/a(http·mailto), br, img(data:·http·https 주소), svg(도형·선·글자)를 쓴다"
-     "(스크립트·스타일·이벤트 속성·iframe은 걸러짐). mode: append(끝에 덧붙임, 기본), replace(영역 전체를 바꿈), before/after(block 번호 앞/뒤), "
-     "replace_block(그 블록만) — 블록 번호는 web_blocks. 사용자 클립보드는 안 쓴다. 넣은 뒤 다시 읽어 구조·글자를 확인(verified, structure)하고 "
+     "(스크립트·스타일·이벤트 속성·iframe은 걸러짐). svg는 앱이 그림(PNG)으로 그려 넣는다(결과 pictures). "
+     "mode: append(끝에 덧붙임, 기본), replace(영역 전체를 바꿈), before/after(block 번호 앞/뒤), "
+     "replace_block(그 블록만, 승인) — 번호는 web_blocks. block='3.2'(목록 항목)면 그 항목 앞/뒤(li는 같은 목록에, 그 밖은 목록을 나눔). "
+     "사용자 클립보드는 안 쓴다. 넣은 뒤 다시 읽어 구조·글자를 확인(verified, structure)하고 "
      "안 맞으면 verify_failed(기대·실제 개수) — 그대로 게시하지 말고 알린다.",
-     _obj({"ref": I, "html": S, "mode": {"type": "string", "enum": ["append", "replace", "before", "after", "replace_block"]}, "block": I,
+     _obj({"ref": I, "html": S, "mode": {"type": "string", "enum": ["append", "replace", "before", "after", "replace_block"]},
+           "block": {"type": ["integer", "string"], "description": "블록 번호(3) 또는 목록 항목(\"3.2\")"},
            "check_structure": B, "approval": S}, ["ref", "html"])),
     ("web_select", "목록(select)에서 항목을 고른다. option은 항목 이름 또는 값. 이름이 여러 개에 맞으면 오류와 함께 후보를 알려 준다.",
      _obj({"ref": I, "option": S, "approval": S}, ["ref", "option"])),
@@ -69,19 +72,27 @@ TOOL_SPECS = [
      "Ctrl/Shift/Alt+키. ref를 주면 그 요소에서. Enter·Delete는 여러 줄 칸·편집기 안이면 묻지 않고 그 밖에선 승인. Ctrl+Enter·Ctrl+S 같은 전송·저장 조합은 매번 승인.",
      _obj({"key": S, "ref": I, "approval": S}, ["key"])),
     ("web_type", "포커스된 칸(또는 ref)에 사람이 치듯 입력한다(줄바꿈=Enter). 편집기의 슬래시 명령(/html 등)도 쳐서 메뉴를 띄우고 web_snapshot으로 항목을 고른다. "
-     "한 줄 칸엔 줄바꿈 불가, 비밀번호 칸 거절. 결과 changed에 새로 생기거나 사라진 요소.",
+     "한 줄 칸엔 줄바꿈 불가, 비밀번호 칸 거절. 그림(canvas)으로 그린 편집기는 web_mouse로 칠 자리를 누른 직후(30초 안) 부르면 "
+     "실제 키로 친다(줄바꿈 없이). 결과 changed에 새로 생기거나 사라진 요소.",
      _obj({"text": S, "ref": I, "approval": S}, ["text"])),
     ("web_mouse", "web_screenshot 그림 좌표(x, y)로 click, double, right, hover, drag(→x2,y2). canvas처럼 요소 번호가 없는 곳에만(있으면 web_click). "
      "label에 무엇을 누르는지 적는다. 찍은 뒤 화면이 움직였으면 거절되니 다시 찍는다.",
      _obj({"action": {"type": "string", "enum": ["click", "double", "right", "hover", "drag"]}, "x": I, "y": I, "x2": I, "y2": I, "label": S,
            "approval": S}, ["action", "x", "y", "label"])),
     ("web_blocks", "글쓰기 편집기(rich=true인 ref) 안의 블록(문단·제목·목록·표·그림·매크로 상자)을 번호(block, 1부터)와 종류·앞글자로 나열한다. "
-     "web_insert_rich의 before/after/replace_block과 web_delete_block에 그 번호를 쓴다.", _obj({"ref": I}, ["ref"])),
+     "목록은 항목 번호(items: '3.1' …)까지. web_insert_rich·web_delete_block·web_replace_text에 쓴다.",
+     _obj({"ref": I}, ["ref"])),
+    ("web_replace_text", "편집기 블록(또는 항목 '3.2') 안의 find 글자만 replace로 바꾼다. "
+     "여러 곳이면 ambiguous(더 길게 또는 all=true).",
+     _obj({"ref": I, "block": {"type": ["integer", "string"]}, "find": S, "replace": S, "all": B, "approval": S}, ["ref", "block", "find", "replace"])),
     ("web_delete_block", "글쓰기 편집기(ref)의 블록 하나(block 번호)를 지운다. 지운 뒤 다시 읽어 그 블록만 사라졌는지 확인한다(다른 블록이 바뀌면 verify_failed).",
      _obj({"ref": I, "block": I, "approval": S}, ["ref", "block"])),
     ("web_paste_image", "그림을 편집기(ref)에 이미지로 붙인다(사용자 클립보드는 안 씀). file(작업 폴더 그림·첨부) 또는 window(다른 창 이름)+region([x,y,w,h]). "
-     "block을 주면 그 블록 뒤. 도형을 글로 옮길 수 없을 때 원본을 캡처해 넣는 안전망.",
-     _obj({"ref": I, "file": S, "window": S, "region": {"type": "array", "items": {"type": "number"}}, "block": I, "approval": S}, ["ref"])),
+     "region은 그 창의 직전 web_screenshot·win_screenshot 그림 좌표(생략하면 전체). window 캡처는 먼저 잘라낸 그림만 "
+     "보여 준다: 맞으면 같은 인자 + checked=true(본 그림 그대로 붙음), 틀리면 region을 고쳐 다시. "
+     "block을 주면 그 블록 뒤. 코드로 그릴 수 없는 원본(사진·복잡한 그림)을 그대로 옮길 때 쓴다.",
+     _obj({"ref": I, "file": S, "window": S, "region": {"type": "array", "items": {"type": "number"}}, "checked": B, "block": I,
+           "approval": S}, ["ref"])),
     ("web_run", "현재 탭에서 자바스크립트를 실행하고 결과(JSON, 최대 8000자)를 돌려준다. 도구로 안 되는 일에만 짧게. 매번 승인(코드 전체를 보여 줌), "
      "description에 하는 일을 적는다. 게시·삭제·전송은 코드로 하지 않는다. 마지막 식의 값이 결과(Promise면 기다림), 30초 제한.",
      _obj({"code": S, "description": S, "approval": S}, ["code", "description"])),
@@ -93,6 +104,14 @@ TOOL_NAMES = [t[0] for t in TOOL_SPECS]
 READ_ONLY = {"web_state", "web_use_tab", "web_snapshot", "web_text", "web_screenshot", "web_wait", "web_blocks"}
 # 웹에서 되돌리기 어려운 단추 글자(화면 지도용 DANGER_WORDS에 더해). 글쓰기 편집기의 게시·발행·만들기 단추도 매번 승인을 받는다.
 WEB_DANGER_WORDS = ("게시", "발행", "올리기", "공유", "제출", "만들기", "publish", "post", "submit", "send", "create", "share", "delete", "save")
+
+
+def _block_arg(v):
+    """3 → 3, '3' → 3, '3.2' → '3.2'(목록 항목). 잘못된 값은 None."""
+    t = str(v).strip()
+    if re.fullmatch(r"\d+", t):
+        return int(t)
+    return t if re.fullmatch(r"\d+\.\d+", t) else None
 
 
 def is_web_danger(text: str) -> bool:
@@ -122,6 +141,7 @@ class WebToolbox:
         self.allow_screenshots = allow_screenshots
         self.allow_code = True  # 설정 allow_web_code(web_run)
         self.shot: dict | None = None  # 직전 web_screenshot(좌표 동작 기준): 탭·주소·스크롤·창 크기·그림 크기
+        self._last_click: tuple | None = None  # 직전 web_mouse 클릭(탭, 시각): 그림 편집기에 이어서 칠 때
 
     @property
     def real_input(self) -> bool:
@@ -307,13 +327,21 @@ class WebToolbox:
             out.update({k: res.get(k) for k in ("offset", "total_chars", "has_more")})
         return out
 
-    def t_screenshot(self):
+    def t_screenshot(self, keep_shot=False):
+        """keep_shot: 다른 곳에 붙일 그림을 찍을 때(실행층). AI가 좌표를 잡은 직전 그림을 덮지 않고, 그 뒤 화면이 바뀌었으면 거절한다."""
         if not self.allow_screenshots:
             return _err("blocked", "화면 캡처 전송이 꺼져 있습니다. web_text·web_snapshot을 쓰세요.")
+        s = self.shot
+        if keep_shot and s and s.get("tab") == self.tab:
+            v = self._ext("view_info")
+            if (v.get("url"), v.get("sx"), v.get("sy"), v.get("w"), v.get("h")) != (s["url"], s["sx"], s["sy"], s["vw"], s["vh"]):
+                return _err("screen_changed", "AI가 보고 좌표를 잡은 뒤 화면이 바뀌었습니다(스크롤·이동·크기). web_screenshot을 다시 찍고 그 그림의 좌표로 다시 하세요.")
         res = self.bridge.request("screenshot", self._tab_args(), timeout=30)
         b64 = res.get("png_base64")
         if not b64:
             return _err("capture_failed", "그림을 받지 못했습니다(탭이 앞에 보이는 상태여야 합니다).")
+        if keep_shot:
+            return {"png_base64": b64, "w": res.get("w"), "h": res.get("h")}
         try:
             v = self._ext("view_info")
             self.shot = {"tab": self.tab, "url": v.get("url"), "sx": v.get("sx"), "sy": v.get("sy"), "vw": v.get("w"), "vh": v.get("h"),
@@ -334,7 +362,7 @@ class WebToolbox:
             return _err("verify_failed", "입력한 값이 화면 값과 다릅니다.", shown=res.get("value"))
         return {"value": res.get("value"), "verified": True}
 
-    def t_insert_rich(self, ref, html, mode="append", check_structure=True, block=None, approval=None):
+    def t_insert_rich(self, ref, html, mode="append", check_structure=True, block=None, pictures=None, approval=None):
         self._elem(ref, ["edit"])
         e = self.elems.get(int(ref), {})
         if not e.get("rich"):
@@ -346,14 +374,37 @@ class WebToolbox:
             return _err("bad_args", "mode는 append, replace, before, after, replace_block 중 하나입니다.")
         if mode in ("before", "after", "replace_block") and block is None:
             return _err("bad_args", "mode %s에는 block 번호가 필요합니다(web_blocks로 확인)." % mode)
+        blk = _block_arg(block) if block is not None else None
+        if block is not None and blk is None:
+            return _err("bad_args", "block은 3이나 '3.2'(목록 항목)처럼 줍니다.")
+        if mode == "replace_block":  # 블록을 통째로 바꾸면 그 블록의 글이 사라진다: 사라지는 글을 보여 주고 매번 승인
+            cur = self._ext("blocks", ref=int(ref)).get("blocks", [])
+            old = next((b for b in cur if str(b.get("block")) == str(blk)), None)
+            if old is None:
+                return _err("bad_block", "블록 번호 %s이(가) 없습니다. web_blocks로 다시 보세요." % blk)
+            gone = str(old.get("text", ""))
+            action = "web_insert_rich:replace_block %s #%s" % (blk, hashlib.sha1((gone + html).encode("utf-8")).hexdigest()[:8])
+            if not self.approvals.consume(approval, action, ""):
+                lines = ["블록 %s(%s)을 새 내용으로 바꿉니다." % (blk, old.get("type", "")), "사라지는 글: %s" % (gone or "(글 없음)")]
+                if old.get("items"):
+                    lines.append("사라지는 항목 %d개: %s" % (len(old["items"]), " / ".join(x["text"] for x in old["items"][:8])))
+                raise _Bad(_err("needs_approval", "블록을 통째로 바꾸면 그 블록의 글이 사라집니다. 사용자 확인이 필요합니다.", action=action, detail=lines))
         self._session_gate(approval)
-        extra = {"block": int(block)} if block is not None else {}
+        extra = {"block": blk} if blk is not None else {}
+        if pictures:  # 실행층이 svg를 그려 만든 그림(자리표 → 그림). AI가 직접 주지 않는다
+            extra["pictures"] = [{"marker": str(p["marker"]), "png_base64": str(p["png_base64"])} for p in pictures][:12]
         res = self._ext("insert_rich", ref=int(ref), html=html, mode=mode, check_structure=bool(check_structure), **extra)
         st = res.get("structure") or {}
+        more = {k: res[k] for k in ("pictures", "placed_at_end") if res.get(k)}
         if res.get("verified") is False:
-            return _err("verify_failed", "넣었지만 구조가 기대와 다릅니다(%s). 게시하지 말고 사용자에게 알리세요." % ", ".join(st.get("mismatch") or []),
-                        method=res.get("method"), structure=st)
-        out = {"method": res.get("method"), "verified": True, "structure": st, "inserted_chars": res.get("inserted_chars")}
+            why = ", ".join(st.get("mismatch") or [])
+            if (res.get("pictures") or {}).get("missed"):
+                why += "; 그림 %d개를 넣지 못해 자리표 글자(%s)가 남음" % (len(res["pictures"]["missed"]), ", ".join(res["pictures"]["missed"][:3]))
+            return _err("verify_failed", "넣었지만 구조가 기대와 다릅니다(%s). 게시하지 말고 사용자에게 알리세요." % why,
+                        method=res.get("method"), structure=st, **more)
+        out = {"method": res.get("method"), "verified": True, "structure": st, "inserted_chars": res.get("inserted_chars"), **more}
+        if res.get("placed_at_end"):
+            out["note"] = "지정한 블록 자리를 잡지 못해 편집 영역 끝에 넣었습니다. web_blocks로 위치를 확인하세요."
         if res.get("blocks"):
             out["blocks"] = res["blocks"]
         return out
@@ -435,7 +486,17 @@ class WebToolbox:
         if info.get("secret"):
             return _err("secret", "비밀번호 칸에는 입력하지 않습니다. 사용자가 직접 입력해야 합니다.")
         if info.get("tag") == "body":
-            return _err("no_focus", "글자를 받을 칸이 없습니다. ref를 주거나 먼저 칸을 web_click 하세요.")
+            lc = self._last_click
+            if not (self.real_input and ref is None and lc and lc[0] == self.tab and time.time() - lc[1] <= 30):
+                return _err("no_focus", "글자를 받을 칸이 없습니다. ref를 주거나 먼저 칸을 web_click 하세요"
+                            "(그림으로 그려진 편집기는 web_mouse로 칠 자리를 누른 직후 web_type).")
+            # 그림(canvas)으로 그린 편집기: 방금 누른 자리에 실제 키를 보낸다(F6). 줄바꿈은 전송이 될 수 있어 web_press로
+            if "\n" in text:
+                return _err("newline", "글자 칸이 아닌 곳에는 줄바꿈을 칠 수 없습니다. 줄마다 web_type 하고 사이에 web_press Enter(승인)를 쓰세요.")
+            res = self._ext("input_keys", text=text)
+            time.sleep(0.2)
+            return self._changed({"typed": res.get("typed"), "note": "글자 칸이 없어 방금 누른 자리에 실제 키 입력으로 쳤습니다. "
+                                  "들어갔는지 web_screenshot으로 확인하세요."})
         if "\n" in text and not info.get("multiline"):
             return _err("newline", "한 줄 입력칸이라 줄바꿈을 넣을 수 없습니다(제출이 될 수 있음). 줄바꿈 없이 넣거나 web_press Enter(승인)로 하세요.")
         if self.real_input:
@@ -486,6 +547,8 @@ class WebToolbox:
             self._ext("mouse_sim", **args)
             out = {"done": action, "at": at.get("label") or at.get("tag"), "note": "확장 방식이라 흉내 마우스 이벤트입니다."}
         self.shot = None if action != "hover" else self.shot  # 누른 뒤에는 화면이 바뀌었을 수 있다
+        if action in ("click", "double"):
+            self._last_click = (self.tab, time.time())
         time.sleep(0.2)
         return self._changed(out)
 
@@ -493,6 +556,15 @@ class WebToolbox:
         self._elem(ref, ["edit"])
         res = self._ext("blocks", ref=int(ref))
         return {"blocks": res.get("blocks", []), "total": res.get("total")}
+
+    def t_replace_text(self, ref, block, find, replace, all=False, approval=None):  # noqa: A002
+        self._elem(ref, ["edit"])
+        blk = _block_arg(block)
+        if blk is None:
+            return _err("bad_args", "block은 3이나 '3.2'(목록 항목)처럼 줍니다.")
+        self._session_gate(approval)
+        res = self._ext("replace_text", ref=int(ref), block=blk, find=str(find), replace=str(replace), all=bool(all))
+        return {"replaced": res.get("replaced"), "verified": bool(res.get("verified")), "text": res.get("text")}
 
     def t_delete_block(self, ref, block, approval=None):
         self._elem(ref, ["edit"])

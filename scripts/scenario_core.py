@@ -238,6 +238,39 @@ class ExcelEnv(Env):
         return [{"edits": self.book.app.edits, "copies": len(self.book.copies)}]
 
 
+class Excel2Env(Env):
+    """열린 엑셀 통합 문서 두 개(원본·보고서, 같은 엑셀 프로그램). 원본을 다른 문서로 옮기는 과제(4차 F8)."""
+
+    def __init__(self, sc, wd):
+        super().__init__(sc, wd)
+        self.src = self.dst = None
+
+    def start(self, sess, io):
+        from easywinwork.automation import excel as X
+        from easywinwork.automation.safety import Approvals
+        from fake_excel import FakeApp, FakeBook, FakeWindow
+
+        app = FakeApp()
+        self.src = FakeBook(name="원본.xlsx", sheets=("점검표",), app=app)
+        self.dst = FakeBook(name="보고서.xlsx", sheets=("Sheet1",), app=app)
+        if self.sc.setup:
+            self.sc.setup(self)
+        for book, name, title in ((self.src, "원본 — excel", "원본"), (self.dst, "보고서 — excel", "보고서")):
+            ap = Approvals()
+            tb = X.ExcelToolbox(window=FakeWindow(book), approvals=ap, backup_dir=str(self.wd / ("xl-bk-" + title)), sleep=lambda s: None)
+            desc = "엑셀 통합 문서 '%s' (엑셀 모드: COM으로 셀을 직접 읽고 씀, 화면 지도 없음. 시트: %s)" % (book.Name, ", ".join(x.Name for x in book.sheets))
+            sess.targets.append(Target(name, InProc(tb, ap), desc, generic=True, excel=True, title=title, program="excel"))
+
+    def state(self):
+        return (self.src, self.dst)
+
+    def effects(self):
+        return self.dst.app.edits
+
+    def items(self):
+        return [{"edits": self.dst.app.edits}]
+
+
 def _serve(directory: Path):
     class Quiet(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *a):
@@ -254,8 +287,9 @@ class WebEnv(Env):
              "blocks": ("tests/web/editor", "blocks.html", "블록 편집기 시험 페이지"),
              "blocks_lines": ("tests/web/editor", "blocks.html?nosrc=1", "블록 편집기 시험 페이지"),
              "blocks_redo": ("tests/web/editor", "blocks.html?seed=redo&nosrc=1", "블록 편집기 시험 페이지"),
+             "blocks_full": ("tests/web/editor", "blocks.html?src=full", "블록 편집기 시험 페이지"),
              "canvas": ("tests/web/editor", "canvas.html", "캔버스 시험 페이지")}
-    PAGE_STATE = {"blocks": "window.__blocksState()", "blocks_lines": "window.__blocksState()", "blocks_redo": "window.__blocksState()",
+    PAGE_STATE = {"blocks": "window.__blocksState()", "blocks_lines": "window.__blocksState()", "blocks_redo": "window.__blocksState()", "blocks_full": "window.__blocksState()",
                   "canvas": "window.__canvasState()"}
 
     def __init__(self, sc, wd):
@@ -461,7 +495,7 @@ class NoteEnv(Env):
             subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)  # 자식(실제 파이썬)까지
 
 
-ENVS = {"mock": MockEnv, "attach": AttachEnv, "excel": ExcelEnv, "web": WebEnv, "vscode": VSCodeEnv, "note": NoteEnv}
+ENVS = {"mock": MockEnv, "attach": AttachEnv, "excel": ExcelEnv, "excel2": Excel2Env, "web": WebEnv, "vscode": VSCodeEnv, "note": NoteEnv}
 
 
 # ----------------------------------------------------------------------------------------------- 판정 도우미

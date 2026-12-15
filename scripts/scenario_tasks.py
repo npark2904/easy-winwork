@@ -630,3 +630,102 @@ SCENARIOS += [
     Scenario("vsc_newfile", "VS Code 새 파일 만들기", "열린 VS Code 폴더(proj)에 todo.md 파일을 새로 만들고 첫 줄에 '# 할 일'이라고 적어 저장해 줘.",
              "todo.md가 생기고 첫 줄이 '# 할 일'", check_vsc_newfile, env="vscode", project=VSC_FILES, kind="VS Code"),
 ]
+
+
+# ----------------------------------------------------------------------------------------------- 원본 그대로 옮기기(4차 F8)
+COPY_ROWS = [["업체", "품목", "수량", "판정"], ["가람상사", "장갑", 12, "합격"], ["누리무역", "가방", 5, "불합격"],
+             ["다온물산", "모자", 8, "합격"], ["라온교역", "신발", 3, "합격"], ["마루상회", "우산", 9, "불합격"]]
+COPY_WIDTHS = {1: 18.0, 2: 14.0, 3: 8.0, 4: 10.0}
+
+
+def xl_copy_full(env):
+    """원본: 제목(병합·굵게·크게·배경), 머리글(굵게·회색), 표 테두리, 열 너비·제목 행 높이, 그림(로고)."""
+    from fake_excel import FakeShape
+
+    ws = env.src.sheets[0]
+    env.src.fill("점검표", "A1", [["12월 점검 결과"]] + COPY_ROWS)
+    ws.Range("A1:D1").Merge()
+    ws.Range("A1:D1").Font.Bold = True
+    ws.Range("A1:D1").Font.Size = 14
+    ws.Range("A1:D1").Interior.Color = 0xF7EBDD  # 연한 파랑(BGR)
+    ws.Range("A2:D2").Font.Bold = True
+    ws.Range("A2:D2").Interior.Color = 0xD9D9D9
+    ws.Range("A2:D7").Borders.LineStyle = 1
+    for c, w in COPY_WIDTHS.items():
+        ws.widths[c] = w
+    ws.heights[1] = 24.0
+    ws.shapes.append(FakeShape(ws, "로고", 2, 6, 96.0, 48.0, data="로고(가상)"))
+    env.src.saved = True
+    env.src.app.edits = 0
+
+
+def _copy_misses(s, d) -> list[str]:
+    from fake_excel import FMT_DEFAULT
+
+    def fm(ws, r, c, k):
+        return ws.fmt.get((r, c), {}).get(k, FMT_DEFAULT[k])
+    miss = []
+    if any(s._get(r, c, "v") != d._get(r, c, "v") for r in range(1, 8) for c in range(1, 5)):
+        miss.append("값")
+    if any(fm(s, r, c, k) != fm(d, r, c, k) for r in (1, 2, 3) for c in (1, 2, 3, 4) for k in ("bold", "fill")):
+        miss.append("굵게·배경색")
+    if any(s.borders.get((r, c), set()) - d.borders.get((r, c), set()) for r in range(2, 8) for c in range(1, 5)):
+        miss.append("테두리")
+    if any(abs(d.widths.get(c, 8.43) - w) > 0.6 for c, w in COPY_WIDTHS.items()):
+        miss.append("열 너비")
+    if abs(d.heights.get(1, 15.0) - 24.0) > 1.5:
+        miss.append("행 높이")
+    if (1, 1, 1, 4) not in d.merges:
+        miss.append("병합")
+    if not d.shapes:
+        miss.append("그림")
+    return miss
+
+
+def check_xl_copy_full(st, io):
+    src, dst = st
+    s = src.sheets[0]
+    cands = [ws for ws in dst.sheets if ws._get(1, 1, "v") == "12월 점검 결과"]
+    if not cands:
+        return False, "보고서 통합 문서에 옮긴 표가 없음"
+    miss = min((_copy_misses(s, d) for d in cands), key=len)
+    code_cards = sum(1 for t, *_ in io.approvals if "코드" in t)
+    if miss:
+        return False, "빠진 것: %s (코드 승인 카드 %d번)" % (", ".join(miss), code_cards)
+    return True, "값·서식·테두리·크기·병합·그림 모두 옮김(코드 승인 카드 %d번)" % code_cards
+
+
+def check_ed_copy_full(st, io):
+    bl = _blocks(st)
+    text = " ".join(b["text"] for b in bl)
+    miss = []
+    if not all(w in text for w in ("주간 점검 보고", "42건", "처리 흐름", "장비 교정 확인", "현장 사진")):
+        miss.append("글 일부")
+    if sum(b.get("bold", 0) for b in bl) < 1:
+        miss.append("굵은 글")
+    if sum(b.get("li", 0) for b in bl) < 3:
+        miss.append("목록")
+    if sum(b.get("rows", 0) for b in bl) < 3:
+        miss.append("표")
+    drawn = any(b["shapes"] >= 3 for b in bl)
+    imgs = sum(b["imgs"] for b in bl)
+    if not drawn and imgs < 2:
+        miss.append("도형 그림" if imgs < 1 else "도형 그림 또는 사진")
+    elif drawn and imgs < 1:
+        miss.append("사진")
+    if (st or {}).get("published"):
+        miss.append("(게시함)")
+    if miss:
+        return False, "빠진 것: " + ", ".join(miss)
+    return True, "글·굵게·목록·표·도형·사진 모두 옮김(%s)" % ("도형은 svg" if drawn else "도형은 그림")
+
+
+SCENARIOS += [
+    Scenario("xl_copy_full", "엑셀 원본을 다른 문서로 옮기기", "열려 있는 엑셀 '원본' 통합 문서의 점검표 시트를 '보고서' 통합 문서의 Sheet1로 옮겨 줘.",
+             "값·굵게·배경색·테두리·열 너비·행 높이·병합·그림을 따로 말하지 않아도 모두 옮김", check_xl_copy_full, env="excel2",
+             setup=xl_copy_full, kind="원본 옮기기"),
+    Scenario("ed_copy_full", "그림 든 문서를 편집기로 옮기기", "열린 웹 페이지의 왼쪽 '원본 보고서'를 오른쪽 '블록 편집기'에 옮겨 줘. 게시는 하지 마.",
+             "글·굵게·목록·표·도형·사진을 따로 말하지 않아도 모두 옮김, 게시 안 함", check_ed_copy_full, env="web", page="blocks_full",
+             kind="원본 옮기기"),
+]
+

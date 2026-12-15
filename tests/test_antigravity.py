@@ -381,13 +381,14 @@ def test_real_instructions_are_compact():
     specs = ex.specs() + [A.IMAGES_TOOL]
     # 일반 모드 8800: 작업 요령 규칙(약 50토큰)을 더함. 요령 하나가 도구 호출을 몇 번만 줄여도 그보다 훨씬 많이 아낀다(SCENARIOS.md)
     # 2차 개선(R4~R7): 웹 도구 7개(타자·조합키·마우스·블록·그림·코드)와 창 도구 2개(조합키·그림)를 더해 설명을 줄인 뒤의 크기로 올림
-    for fam, limit in (([], 5000), (["mapped"], 8000), (["generic"], 9300), (["web"], 9700), (["excel"], 7000)):
+    # 4차(F1·F2·F5): 원본 그대로 옮기기 공통 지침(약 100토큰), 엑셀 layout·copy_from·테두리·크기·병합·그림 도우미, 목록 항목 편집·web_replace_text를 더해 올림
+    for fam, limit in (([], 5000), (["mapped"], 8000), (["generic"], 9900), (["web"], 10700), (["excel"], 8100)):
         text = A._guides(ex, specs, set(fam), False)
         assert len(text) < limit, (fam, len(text))
         assert ("win_click" in text) == ("generic" in fam) and ("web_fill" in text) == ("web" in fam)
         assert ("xl_write" in text) == ("excel" in fam) and ("set_fields(" in text) == ("mapped" in fam)
     full = A._guides(ex, specs, {"mapped", "generic", "web", "excel"}, True)
-    assert len(full) < 23000  # 3차 개선(T1): 엑셀 xl_plan·xl_undo 두 도구를 더해 올림
+    assert len(full) < 25000  # 3차 개선(T1): 엑셀 xl_plan·xl_undo 두 도구를 더해 올림. 4차(F1·F2·F5)로 다시 올림
     for s in specs:  # 줄인 표기에도 모든 인자 이름이 남아 있어야 한다
         line = A.tool_line(s)
         assert all(k in line for k in (s.input_schema.get("properties") or {}) if k != "program"), line

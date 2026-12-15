@@ -99,8 +99,10 @@ TOOL_SPECS = [
      "글자, ctrl+a·shift+end·ctrl+shift+left처럼 ctrl/shift/alt+키. enter·delete(control 지정한 표준 입력칸의 delete 제외)와 "
      "alt+f4·ctrl+s·ctrl+enter 같은 닫기·저장·전송 조합은 매번 승인. Ctrl+글자 외의 조합은 real=true 필요.",
      _obj({"key": S, "control": I, "real": B, "approval": S}, ["key"])),
-    ("win_paste_image", "그림을 직전에 누른 자리에 붙인다(실제 Ctrl+V). file(작업 폴더 그림·첨부 번호) 또는 window(다른 창 이름)+region([x,y,w,h]).",
-     _obj({"file": S, "window": S, "region": {"type": "array", "items": N}, "approval": S})),
+    ("win_paste_image", "그림을 직전에 누른 자리에 붙인다(실제 Ctrl+V). file(작업 폴더 그림·첨부 번호) 또는 window(다른 창 이름)+region([x,y,w,h]). "
+     "region은 그 창의 직전 win_screenshot·web_screenshot 그림 좌표(생략하면 전체). window로 캡처하면 처음에는 붙이지 않고 잘라낸 그림을 보여 준다: "
+     "맞으면 같은 인자에 checked=true를 더해 다시 부르고(본 그림 그대로 원본 해상도로 붙음), 틀리면 region을 고쳐 다시.",
+     _obj({"file": S, "window": S, "region": {"type": "array", "items": N}, "checked": B, "approval": S})),
     ("win_uia_tree", "접근성(UI Automation) 요소를 이름·종류·값·가능한 동작과 함께 번호로 나열한다. 최신 앱(계산기, 설정, .NET 앱 등)은 "
      "그림 대신 이 도구로 정확히 읽고 조작할 수 있다. query로 이름을 걸러 보고, 결과가 비어 있거나 요소가 거의 없으면 win_screenshot 방식을 쓴다. "
      "번호는 다시 훑으면 바뀐다. 화면 밖 요소는 빠지고 수만 알려 준다(offscreen_skipped, 필요하면 include_offscreen=true). "
@@ -173,6 +175,30 @@ def _kind(cls: str, h: int) -> str:
     if c.startswith("SysTabControl32"):
         return "tab"
     return "other" if is_std_class(c) else "custom"
+
+
+def _signature(cw: int, ch: int, bgra: bytes, n: int = 16) -> list[int]:
+    """그림 내용의 대략적인 지문: n×n 칸마다 가운데 점 몇 개의 밝기 평균(0~255)."""
+    out = []
+    if cw <= 0 or ch <= 0 or len(bgra) < cw * ch * 4:
+        return out
+    for gy in range(n):
+        for gx in range(n):
+            tot = 0
+            for dy, dx in ((0.3, 0.3), (0.3, 0.7), (0.7, 0.3), (0.7, 0.7)):
+                x, y = min(cw - 1, int((gx + dx) * cw / n)), min(ch - 1, int((gy + dy) * ch / n))
+                i = (y * cw + x) * 4
+                b, g, r = bgra[i], bgra[i + 1], bgra[i + 2]
+                tot += (r * 3 + g * 6 + b) // 10
+            out.append(tot // 4)
+    return out
+
+
+def _sig_changed(a: list[int], b: list[int]) -> bool:
+    """칸의 10% 넘게 밝기가 크게 달라졌으면 내용이 바뀐 것으로 본다(깜박이는 커서 정도는 무시)."""
+    if not a or not b or len(a) != len(b):
+        return False
+    return sum(1 for x, y in zip(a, b) if abs(x - y) > 40) > len(a) // 10
 
 
 class GenericToolbox:
@@ -606,13 +632,20 @@ class GenericToolbox:
         return {"window": w.caption(h)}
 
     # ------------------------------------------------------------ 화면
-    def t_screenshot(self, region=None, max_side: int = 1000) -> dict:
+    def t_screenshot(self, region=None, max_side: int = 1000, keep_shot: bool = False, original: bool = False) -> dict:
+        """keep_shot: 다른 곳에 붙일 그림을 찍을 때. AI가 좌표를 잡은 직전 그림(self.shot)을 덮지 않고,
+        그 그림을 찍은 뒤 창 내용이 크게 바뀌었으면(스크롤 등) screen_changed로 거절한다. original: 줄이지 않은 원본 해상도."""
         W, H, img = w.capture(self.cur)
         ox = oy = 0
         cw, ch, part = W, H, img
+        s = self.shot
+        if keep_shot and s and s["hwnd"] == self.cur and s.get("sig"):
+            _, _, now = w.crop(W, H, img, s["ox"], s["oy"], s["src_w"], s["src_h"])
+            if (W, H) != s.get("cap", (W, H)) or _sig_changed(s["sig"], _signature(s["src_w"], s["src_h"], now)):
+                return _err("screen_changed", "AI가 보고 좌표를 잡은 뒤 창 내용이 바뀌었습니다(스크롤·창 크기 변경 등). "
+                            "win_screenshot으로 다시 찍고 그 그림의 좌표로 다시 하세요.")
         if region:
             rx, ry, rw, rh = [float(v) for v in region]
-            s = self.shot
             if not s or s["hwnd"] != self.cur:
                 return _err("need_screenshot", "region은 직전 win_screenshot 그림의 좌표입니다. 먼저 전체 그림을 찍으세요.")
             k = s["src_w"] / s["shown_w"]  # 직전 그림 → 창 픽셀
@@ -621,12 +654,16 @@ class GenericToolbox:
             cw, ch, part = w.crop(W, H, img, ox, oy, cw, ch)
             if cw <= 0 or ch <= 0:
                 return _err("bad_args", "region이 창 밖입니다.")
-        max_side = max(200, min(int(max_side or 1000), 1600))
+        if original:
+            max_side = min(max(cw, ch), 4000)
+        else:
+            max_side = max(200, min(int(max_side or 1000), 1600))
         png = w.png_bytes(cw, ch, part, max_side)
         scale = min(1.0, max_side / max(cw, ch))
         shown_w, shown_h = max(1, round(cw * scale)), max(1, round(ch * scale))
-        self.shot = {"hwnd": self.cur, "src_w": cw, "src_h": ch, "shown_w": shown_w, "shown_h": shown_h, "ox": ox, "oy": oy,
-                     "win": tuple(w.rect(self.cur))}
+        if not keep_shot:
+            self.shot = {"hwnd": self.cur, "src_w": cw, "src_h": ch, "shown_w": shown_w, "shown_h": shown_h, "ox": ox, "oy": oy,
+                         "win": tuple(w.rect(self.cur)), "cap": (W, H), "sig": _signature(cw, ch, part)}
         return {"png_base64": base64.b64encode(png).decode("ascii"), "w": shown_w, "h": shown_h, "bytes": len(png),
                 "title": w.caption(self.cur)}
 

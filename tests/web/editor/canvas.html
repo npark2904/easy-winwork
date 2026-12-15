@@ -10,7 +10,7 @@
 (() => {
   const c = document.getElementById("c"), g = c.getContext("2d");
   const BTN = [{ name: "접수", x: 30 }, { name: "보류", x: 230 }, { name: "완료", x: 430 }];
-  const st = { clicks: [], dbl: [], right: [], hover: "", drag: null };
+  const st = { clicks: [], dbl: [], right: [], hover: "", drag: null, typed: "" };
   function draw() {
     g.clearRect(0, 0, c.width, c.height);
     g.font = "18px sans-serif"; g.textAlign = "center";
@@ -22,6 +22,7 @@
     g.textAlign = "left"; g.fillStyle = "#333";
     g.fillText("마지막으로 누른 칸: " + (st.clicks[st.clicks.length - 1] || "(없음)"), 30, 150);
     if (st.drag) g.fillText("끌기: " + st.drag, 30, 185);
+    if (st.typed) g.fillText("친 글자: " + st.typed, 300, 150);
   }
   const at = (e) => { const r = c.getBoundingClientRect(); const x = e.clientX - r.left, y = e.clientY - r.top; return BTN.find((b) => x >= b.x && x <= b.x + 140 && y >= 40 && y <= 100); };
   c.addEventListener("click", (e) => { const b = at(e); if (b) st.clicks.push(b.name); draw(); });
@@ -31,6 +32,8 @@
   let down = null;
   c.addEventListener("mousedown", (e) => { down = at(e); });
   c.addEventListener("mouseup", (e) => { const up = at(e); if (down && up && down !== up) { st.drag = down.name + "→" + up.name; draw(); } down = null; });
+  // 그림 편집기처럼 글자 칸 없이 키를 직접 받는다(F6 시험)
+  document.addEventListener("keydown", (e) => { if (e.key.length === 1 && !e.ctrlKey && !e.altKey) { st.typed += e.key; draw(); } });
   window.__canvasState = () => JSON.parse(JSON.stringify(st));
   draw();
 })();

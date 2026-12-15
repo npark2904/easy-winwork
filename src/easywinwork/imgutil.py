@@ -78,3 +78,20 @@ def png_crop(png: bytes, x: float, y: float, w: float, h: float) -> bytes | None
     if x1 <= x0 or y1 <= y0:
         return None
     return png_encode(x1 - x0, y1 - y0, bpp, [r[x0 * bpp:x1 * bpp] for r in rows[y0:y1]])
+
+def png_shrink(png: bytes, max_side: int) -> tuple[bytes, int, int]:
+    """긴 변이 max_side를 넘으면 줄인 PNG(가까운 점 고르기). (PNG, 원래 너비, 원래 높이). 다루지 않는 형식이면 그대로."""
+    dec = png_decode(png)
+    if dec is None:
+        return png, 0, 0
+    W, H, bpp, rows = dec
+    if max(W, H) <= max_side:
+        return png, W, H
+    f = max_side / max(W, H)
+    nw, nh = max(1, int(W * f)), max(1, int(H * f))
+    xs = [int(x / f) * bpp for x in range(nw)]
+    out = []
+    for y in range(nh):
+        r = rows[min(H - 1, int(y / f))]
+        out.append(b"".join(r[i:i + bpp] for i in xs))
+    return png_encode(nw, nh, bpp, out), W, H
