@@ -26,6 +26,9 @@ class Settings:
     allow_clipboard_paste: bool = True  # 긴 글의 실제 입력에 클립보드 붙여넣기 사용(클립보드가 비었거나 글자만 있을 때만, 쓰고 되돌림)
     allow_general_browser: bool = False  # 웹 모드가 아닌 Chrome·Edge 창도 조작하게 허용(정확도가 낮아 기본은 읽기만)
     allow_excel_code: bool = True  # 열린 엑셀 통합 문서에 AI가 쓴 코드(xl_run)를 실행하게 허용(실행마다 승인·사본 저장). 끄면 xl_run만 막힌다
+    allow_web_code: bool = True  # 웹 페이지에서 AI가 쓴 자바스크립트(web_run) 실행 허용(실행마다 승인). 끄면 web_run만 막힌다
+    xl_auto_cells: int = 50  # 엑셀 xl_plan: 빈 칸에 이만큼까지는 승인 없이 바로 쓴다(덮어쓰기·수식·삭제는 언제나 승인). 0이면 모든 쓰기 승인
+    allow_com_code: bool = True  # COM 자동화가 있는 프로그램(워드·파워포인트·원노트)에서 AI가 쓴 코드(com_run) 실행 허용(실행마다 승인)
     use_web_extension: bool = False  # 브라우저 창은 확장이 연결돼 있으면 DOM 방식(web_*)으로, 없으면 일반 모드(접근성·비전)로
     web_home_url: str = ""  # '웹 열기'가 처음 여는 주소(사내 시스템)
     highlight_active: bool = True  # AI가 조작 중인 칸을 대상 창 위에 강조 표시

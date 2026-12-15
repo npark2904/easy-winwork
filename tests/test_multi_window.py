@@ -122,7 +122,7 @@ def test_request_window_asks_user_and_attaches_picked_only():
     out = ex.run("request_window", {"reason": "메모 내용을 읽으려고", "hint": "메모", "mode": "read"})
     assert j(out)["attached"] and j(out)["name"] == "notepad" and ex.windows.attached == [(11, "read")]
     q, options = io.asked[0]
-    assert "읽기만" in q and options[-1] == "찾는 창이 없음" and "계산기 — calc.exe" in options
+    assert "보기만" in q and q.startswith("이 일을 어느 창에서 할까요?") and options[-1] == "찾는 창이 없음" and "계산기 — calc.exe" in options
     assert ex.targets["notepad"].access == "read"
     # 읽기 전용으로 붙은 창은 변경 도구가 막힌다
     assert ex.run("win_click", {"program": "notepad", "label": "x"}).is_error
@@ -207,7 +207,7 @@ def test_request_window_lists_read_only_window_among_choices():
     """어느 창인지 못 알아낸 경우에도 보기에 참조 전용 창이 나온다(예전에는 사용 중이라 빠졌다)."""
     ex, io = make([Target("문서 A", FW("m"), "y", generic=True, access="read")])
     ex.windows = UpSvc(ex)
-    io.answer = "문서 A (지금 읽기만 → 조작으로 바꿈)"
+    io.answer = "문서 A (보기만 → 입력·클릭으로 바꿈)"
     out = j(ex.run("request_window", {"reason": "스크롤", "mode": "write"}))
     assert io.answer in io.asked[0][1] and out["upgraded"] and ex.targets["문서 A"].access == "write"
 

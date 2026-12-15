@@ -9,6 +9,8 @@ GenericToolbox와 같은 호출 형식(call → {"ok":..})과 같은 안전 규�
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import time
 import traceback
@@ -19,7 +21,11 @@ from .bridge import BridgeError, WebBridge
 from .cdp import NO_TAB_MESSAGE
 
 GRANT_TTL = 600.0
-KEY_NEEDS_APPROVAL = {"Enter", "Delete"}
+KEY_NEEDS_APPROVAL = {"Enter", "Delete"}  # 한 줄 입력칸·단추에서(폼 제출·삭제일 수 있음). 여러 줄 칸·글쓰기 편집기 안에서는 묻지 않는다
+# 조합키 중 전송·저장·닫기가 될 수 있는 것: 어디서든 매번 승인
+COMBO_NEEDS_APPROVAL = {"ctrl+enter", "meta+enter", "ctrl+shift+enter", "alt+enter", "ctrl+s", "meta+s", "ctrl+w", "ctrl+p", "alt+f4"}
+MAX_RUN_CODE = 20000  # web_run 코드 길이 상한
+MAX_RUN_RESULT = 8000  # web_run 결과(JSON) 상한
 ALLOWED_SCHEMES = ("http://", "https://")
 
 
@@ -47,25 +53,44 @@ TOOL_SPECS = [
     ("web_fill", "입력칸(ref)에 글자를 넣는다. 처음 조작할 때는 사용자 승인이 필요하다. 줄바꿈은 넣을 수 없다(web_press Enter). "
      "넣은 뒤 읽어서 확인한 값(verified)을 돌려준다. 비밀번호 칸은 거절된다.", _obj({"ref": I, "text": S, "approval": S}, ["ref", "text"])),
     ("web_insert_rich", "서식 있는 편집 영역(Jira·블로그 글쓰기 편집기 등 contenteditable, snapshot에서 rich=true)에 제목·목록·표·굵게·링크·코드가 든 글을 넣는다. "
-     "html에는 h1~h6, p, ul/ol/li, table/tr/th/td, strong/em/code/pre/blockquote/a(http·mailto), br만 쓴다(스크립트·스타일·이미지·이벤트 속성은 걸러짐). "
-     "mode: append(끝에 덧붙임, 기본) 또는 replace(영역 전체를 바꿈). 사용자의 클립보드는 건드리지 않는다. 붙여넣기 이벤트 → HTML 삽입 → 글자 입력 순으로 시도하고, "
-     "넣은 뒤 영역을 다시 읽어 구조(제목 수·목록 칸·표 행·링크·코드 블록)와 글자를 확인한 결과(verified, structure)를 돌려준다. "
-     "구조가 안 맞으면 verify_failed와 함께 기대·실제 개수를 알려 주니 그대로 게시하지 말고 사용자에게 알린다. 게시·등록·저장 단추는 여전히 매번 승인.",
-     _obj({"ref": I, "html": S, "mode": {"type": "string", "enum": ["append", "replace"]}, "check_structure": B, "approval": S}, ["ref", "html"])),
+     "html에는 h1~h6, p, ul/ol/li, table/tr/th/td, strong/em/code/pre/blockquote/a(http·mailto), br, img(data:·http·https 주소), svg(도형·선·글자)를 쓴다"
+     "(스크립트·스타일·이벤트 속성·iframe은 걸러짐). mode: append(끝에 덧붙임, 기본), replace(영역 전체를 바꿈), before/after(block 번호 앞/뒤), "
+     "replace_block(그 블록만) — 블록 번호는 web_blocks. 사용자 클립보드는 안 쓴다. 넣은 뒤 다시 읽어 구조·글자를 확인(verified, structure)하고 "
+     "안 맞으면 verify_failed(기대·실제 개수) — 그대로 게시하지 말고 알린다.",
+     _obj({"ref": I, "html": S, "mode": {"type": "string", "enum": ["append", "replace", "before", "after", "replace_block"]}, "block": I,
+           "check_structure": B, "approval": S}, ["ref", "html"])),
     ("web_select", "목록(select)에서 항목을 고른다. option은 항목 이름 또는 값. 이름이 여러 개에 맞으면 오류와 함께 후보를 알려 준다.",
      _obj({"ref": I, "option": S, "approval": S}, ["ref", "option"])),
     ("web_check", "체크박스·라디오를 켜거나(checked=true) 끈다.", _obj({"ref": I, "checked": B, "approval": S}, ["ref"])),
     ("web_click", "요소(ref)를 클릭한다. label에는 무엇을 누르는지 사람이 알아볼 이름을 반드시 적는다. 처음 한 번은 사용자 승인이 필요하고, "
      "전송·삭제·저장 등이 들어간 label과 제출(submit) 버튼은 그때마다 승인을 받는다. 클릭 뒤에는 web_text나 web_snapshot으로 결과를 확인하라.",
      _obj({"ref": I, "label": S, "approval": S}, ["ref", "label"])),
-    ("web_press", "키 하나를 보낸다: Enter, Escape, Tab, ArrowDown, ArrowUp, ArrowLeft, ArrowRight, Backspace, Delete. ref를 주면 그 요소에서 보낸다. "
-     "Enter와 Delete는 그때마다 사용자 승인이 필요하다(제출·삭제일 수 있음).", _obj({"key": S, "ref": I, "approval": S}, ["key"])),
+    ("web_press", "키나 조합키: Enter, Escape, Tab, 방향키, Backspace, Delete, Home, End, PageUp, PageDown, F1~F12, 글자, Ctrl+A·Shift+ArrowLeft 같은 "
+     "Ctrl/Shift/Alt+키. ref를 주면 그 요소에서. Enter·Delete는 여러 줄 칸·편집기 안이면 묻지 않고 그 밖에선 승인. Ctrl+Enter·Ctrl+S 같은 전송·저장 조합은 매번 승인.",
+     _obj({"key": S, "ref": I, "approval": S}, ["key"])),
+    ("web_type", "포커스된 칸(또는 ref)에 사람이 치듯 입력한다(줄바꿈=Enter). 편집기의 슬래시 명령(/html 등)도 쳐서 메뉴를 띄우고 web_snapshot으로 항목을 고른다. "
+     "한 줄 칸엔 줄바꿈 불가, 비밀번호 칸 거절. 결과 changed에 새로 생기거나 사라진 요소.",
+     _obj({"text": S, "ref": I, "approval": S}, ["text"])),
+    ("web_mouse", "web_screenshot 그림 좌표(x, y)로 click, double, right, hover, drag(→x2,y2). canvas처럼 요소 번호가 없는 곳에만(있으면 web_click). "
+     "label에 무엇을 누르는지 적는다. 찍은 뒤 화면이 움직였으면 거절되니 다시 찍는다.",
+     _obj({"action": {"type": "string", "enum": ["click", "double", "right", "hover", "drag"]}, "x": I, "y": I, "x2": I, "y2": I, "label": S,
+           "approval": S}, ["action", "x", "y", "label"])),
+    ("web_blocks", "글쓰기 편집기(rich=true인 ref) 안의 블록(문단·제목·목록·표·그림·매크로 상자)을 번호(block, 1부터)와 종류·앞글자로 나열한다. "
+     "web_insert_rich의 before/after/replace_block과 web_delete_block에 그 번호를 쓴다.", _obj({"ref": I}, ["ref"])),
+    ("web_delete_block", "글쓰기 편집기(ref)의 블록 하나(block 번호)를 지운다. 지운 뒤 다시 읽어 그 블록만 사라졌는지 확인한다(다른 블록이 바뀌면 verify_failed).",
+     _obj({"ref": I, "block": I, "approval": S}, ["ref", "block"])),
+    ("web_paste_image", "그림을 편집기(ref)에 이미지로 붙인다(사용자 클립보드는 안 씀). file(작업 폴더 그림·첨부) 또는 window(다른 창 이름)+region([x,y,w,h]). "
+     "block을 주면 그 블록 뒤. 도형을 글로 옮길 수 없을 때 원본을 캡처해 넣는 안전망.",
+     _obj({"ref": I, "file": S, "window": S, "region": {"type": "array", "items": {"type": "number"}}, "block": I, "approval": S}, ["ref"])),
+    ("web_run", "현재 탭에서 자바스크립트를 실행하고 결과(JSON, 최대 8000자)를 돌려준다. 도구로 안 되는 일에만 짧게. 매번 승인(코드 전체를 보여 줌), "
+     "description에 하는 일을 적는다. 게시·삭제·전송은 코드로 하지 않는다. 마지막 식의 값이 결과(Promise면 기다림), 30초 제한.",
+     _obj({"code": S, "description": S, "approval": S}, ["code", "description"])),
     ("web_navigate", "현재 탭을 주소(http·https만)로 이동한다. 처음 한 번은 사용자 승인이 필요하다.", _obj({"url": S, "approval": S}, ["url"])),
     ("web_wait", "페이지에 글자(text)가 나타날 때까지(gone=true면 사라질 때까지) 기다린다. 최대 timeout초(기본 10, 최대 30).",
      _obj({"text": S, "gone": B, "timeout": I}, ["text"])),
 ]
 TOOL_NAMES = [t[0] for t in TOOL_SPECS]
-READ_ONLY = {"web_state", "web_use_tab", "web_snapshot", "web_text", "web_screenshot", "web_wait"}
+READ_ONLY = {"web_state", "web_use_tab", "web_snapshot", "web_text", "web_screenshot", "web_wait", "web_blocks"}
 # 웹에서 되돌리기 어려운 단추 글자(화면 지도용 DANGER_WORDS에 더해). 글쓰기 편집기의 게시·발행·만들기 단추도 매번 승인을 받는다.
 WEB_DANGER_WORDS = ("게시", "발행", "올리기", "공유", "제출", "만들기", "publish", "post", "submit", "send", "create", "share", "delete", "save")
 
@@ -95,13 +120,21 @@ class WebToolbox:
         self.elems: dict[int, dict] = {}  # 직전 web_snapshot의 요소 정보(안전 판단용)
         self.last_url = ""
         self.allow_screenshots = allow_screenshots
+        self.allow_code = True  # 설정 allow_web_code(web_run)
+        self.shot: dict | None = None  # 직전 web_screenshot(좌표 동작 기준): 탭·주소·스크롤·창 크기·그림 크기
+
+    @property
+    def real_input(self) -> bool:
+        """진짜 입력(CDP Input.*)을 보낼 수 있는지. 확장 방식은 흉내 이벤트뿐이다."""
+        return bool(getattr(self.bridge, "REAL_INPUT", False))
 
     # ------------------------------------------------------------ 호출 입구
     def call(self, name: str, args: dict | None = None, **kw) -> dict:
         args = {**(args or {}), **kw}
         t0 = time.time()
         res = self._call_once(name, args)
-        self.log.write(name, {k: v for k, v in args.items() if k not in ("text", "html")} | {k: "(%d자)" % len(str(args[k])) for k in ("text", "html") if k in args},
+        self.log.write(name, {k: v for k, v in args.items() if k not in ("text", "html", "code", "png_base64")}
+                       | {k: "(%d자)" % len(str(args[k])) for k in ("text", "html", "code", "png_base64") if k in args},
                        res, time.time() - t0)
         return res
 
@@ -181,6 +214,41 @@ class WebToolbox:
             raise _Bad(_err("disabled", "비활성 요소입니다."))
         return e
 
+    def _changed(self, res: dict) -> dict:
+        """조작 뒤 새로 생기거나 사라진 요소를 결과에 붙인다(번호는 같은 요소면 그대로 유지된다). 번호 목록도 새것으로 바꾼다."""
+        old = self.elems
+        try:
+            snap = self._ext("snapshot", query="", limit=300)
+        except _Bad:
+            self.elems = {}
+            return res
+        new = {int(e["ref"]): e for e in snap.get("elements", [])}
+        self.elems = new
+        if not old:
+            res["hint"] = "요소 번호는 web_snapshot으로 보세요."
+            return res
+        keys = ("ref", "kind", "label", "value", "rich", "secret", "submit", "checked")
+        added = [{k: e[k] for k in keys if e.get(k) not in (None, False, "")} for r, e in new.items() if r not in old]
+        gone = [{"ref": r, "label": (old[r].get("label") or "")[:40]} for r in old if r not in new]
+        if not added and not gone:
+            return res
+        if snap.get("url") and self.last_url and snap.get("url") != self.last_url:
+            res["changed"] = {"page_changed": True, "url": snap.get("url"), "hint": "페이지가 바뀌었습니다. web_snapshot으로 다시 보세요."}
+            return res
+        ch: dict = {"added": added[:15], "removed": gone[:10]}
+        if len(added) > 15 or len(gone) > 10:
+            ch["more"] = "바뀐 요소가 많습니다(새 %d개, 사라진 %d개). 필요하면 web_snapshot." % (len(added), len(gone))
+        res["changed"] = ch
+        return res
+
+    def _focus(self, ref=None) -> dict:
+        """키·글자를 받을 요소의 정보(여러 줄 칸·편집기인지, 비밀번호 칸인지). ref를 주면 그 요소에 포커스를 둔다."""
+        args: dict = {}
+        if ref is not None:
+            self._elem(ref, ["edit", "button", "link", "select", "checkbox", "radio"])
+            args["ref"] = int(ref)
+        return self._ext("focus_info", **args)
+
     # ------------------------------------------------------------ 도구
     def t_state(self):
         info = self.bridge.info()
@@ -241,6 +309,12 @@ class WebToolbox:
         b64 = res.get("png_base64")
         if not b64:
             return _err("capture_failed", "그림을 받지 못했습니다(탭이 앞에 보이는 상태여야 합니다).")
+        try:
+            v = self._ext("view_info")
+            self.shot = {"tab": self.tab, "url": v.get("url"), "sx": v.get("sx"), "sy": v.get("sy"), "vw": v.get("w"), "vh": v.get("h"),
+                         "pw": res.get("w") or 0, "ph": res.get("h") or 0}
+        except _Bad:
+            self.shot = None
         return {"png_base64": b64, "w": res.get("w"), "h": res.get("h")}
 
     def t_fill(self, ref, text, approval=None):
@@ -255,7 +329,7 @@ class WebToolbox:
             return _err("verify_failed", "입력한 값이 화면 값과 다릅니다.", shown=res.get("value"))
         return {"value": res.get("value"), "verified": True}
 
-    def t_insert_rich(self, ref, html, mode="append", check_structure=True, approval=None):
+    def t_insert_rich(self, ref, html, mode="append", check_structure=True, block=None, approval=None):
         self._elem(ref, ["edit"])
         e = self.elems.get(int(ref), {})
         if not e.get("rich"):
@@ -263,15 +337,21 @@ class WebToolbox:
         html = str(html)
         if len(html) > MAX_RICH_CHARS:
             return _err("too_long", "한 번에 넣을 수 있는 내용은 약 %d자까지입니다. 나눠서 넣으세요." % MAX_RICH_CHARS)
-        if mode not in ("append", "replace"):
-            return _err("bad_args", "mode는 append 또는 replace입니다.")
+        if mode not in ("append", "replace", "before", "after", "replace_block"):
+            return _err("bad_args", "mode는 append, replace, before, after, replace_block 중 하나입니다.")
+        if mode in ("before", "after", "replace_block") and block is None:
+            return _err("bad_args", "mode %s에는 block 번호가 필요합니다(web_blocks로 확인)." % mode)
         self._session_gate(approval)
-        res = self._ext("insert_rich", ref=int(ref), html=html, mode=mode, check_structure=bool(check_structure))
+        extra = {"block": int(block)} if block is not None else {}
+        res = self._ext("insert_rich", ref=int(ref), html=html, mode=mode, check_structure=bool(check_structure), **extra)
         st = res.get("structure") or {}
         if res.get("verified") is False:
             return _err("verify_failed", "넣었지만 구조가 기대와 다릅니다(%s). 게시하지 말고 사용자에게 알리세요." % ", ".join(st.get("mismatch") or []),
                         method=res.get("method"), structure=st)
-        return {"method": res.get("method"), "verified": True, "structure": st, "inserted_chars": res.get("inserted_chars")}
+        out = {"method": res.get("method"), "verified": True, "structure": st, "inserted_chars": res.get("inserted_chars")}
+        if res.get("blocks"):
+            out["blocks"] = res["blocks"]
+        return out
 
     def t_select(self, ref, option, approval=None):
         self._elem(ref, ["select"])
@@ -304,9 +384,8 @@ class WebToolbox:
             if not approved or ex.res["error"].get("code") != "stale_ref":
                 raise
             res = self._ext("click", ref=self._refind(e))
-        self.elems = {}  # 클릭 뒤에는 페이지가 바뀌었을 수 있다
-        return {"clicked": True, "hint": "결과는 web_text 또는 web_snapshot으로 확인하세요(번호가 바뀌었을 수 있음).",
-                "url_before": res.get("url_before")}
+        time.sleep(0.2)
+        return self._changed({"clicked": True, "url_before": res.get("url_before")})
 
     def _refind(self, old: dict) -> int:
         """사라진 요소와 종류·이름·주소(링크)가 모두 같은 요소가 지금 화면에 **하나뿐**일 때만 그 번호를 돌려준다."""
@@ -320,17 +399,144 @@ class WebToolbox:
         return int(same[0]["ref"])
 
     def t_press(self, key, ref=None, approval=None):
-        search_enter = key == "Enter" and ref is not None and bool((self.elems.get(int(ref)) or {}).get("search"))
+        key = str(key or "").strip()
+        combo = key.lower().replace(" ", "")
         self._session_gate(approval)  # 조작 시작 승인이 먼저(순서가 바뀌면 두 승인이 서로의 토큰을 써 버려 끝없이 묻는다)
-        if key in KEY_NEEDS_APPROVAL and not search_enter:  # 검색 전용 폼의 검색칸에서 Enter는 묻지 않는다
+        info = self._focus(ref)
+        if info.get("secret"):
+            return _err("secret", "비밀번호 칸에는 키를 보내지 않습니다.")
+        plain = "+" not in combo or combo.endswith("++")
+        if combo in COMBO_NEEDS_APPROVAL:
+            self._need(approval, "web_press:%s 키" % key, "%s 키는 전송·저장·닫기를 일으킬 수 있어 사용자 승인이 필요합니다." % key)
+        elif plain and key in KEY_NEEDS_APPROVAL and not info.get("multiline") and not (key == "Enter" and info.get("search")):
+            # 여러 줄 칸·글쓰기 편집기 안의 Enter·Delete와 검색 전용 폼의 Enter는 묻지 않는다
             self._need(approval, "web_press:%s 키" % key, "%s 키는 제출·삭제를 일으킬 수 있어 사용자 승인이 필요합니다." % key)
-        args: dict = {"key": str(key)}
-        if ref is not None:
-            self._elem(ref, ["edit", "button", "link", "select", "checkbox", "radio"])
-            args["ref"] = int(ref)
-        res = self._ext("press", **args)
-        self.elems = {}
-        return {"pressed": res.get("pressed"), "submitted": res.get("submitted")}
+        if self.real_input:
+            res = self._ext("input_key", key=key)
+            out = {"pressed": res.get("pressed", key)}
+        else:
+            res = self._ext("press", key=key)
+            out = {"pressed": res.get("pressed"), "submitted": res.get("submitted"),
+                   "note": "확장 방식이라 흉내 키 이벤트입니다. 사이트가 받지 않으면 사용자에게 직접 눌러 달라고 하세요."}
+        time.sleep(0.15)
+        return self._changed(out)
+
+    def t_type(self, text, ref=None, approval=None):
+        text = str(text).replace("\r\n", "\n").replace("\r", "\n")
+        if not text:
+            return _err("bad_args", "칠 글자가 없습니다.")
+        self._session_gate(approval)
+        info = self._focus(ref)
+        if info.get("secret"):
+            return _err("secret", "비밀번호 칸에는 입력하지 않습니다. 사용자가 직접 입력해야 합니다.")
+        if info.get("tag") == "body":
+            return _err("no_focus", "글자를 받을 칸이 없습니다. ref를 주거나 먼저 칸을 web_click 하세요.")
+        if "\n" in text and not info.get("multiline"):
+            return _err("newline", "한 줄 입력칸이라 줄바꿈을 넣을 수 없습니다(제출이 될 수 있음). 줄바꿈 없이 넣거나 web_press Enter(승인)로 하세요.")
+        if self.real_input:
+            res = self._ext("input_text", text=text)
+            out: dict = {"typed": res.get("typed"), "lines": res.get("lines")}
+        else:
+            self._ext("type_sim", text=text)
+            out = {"typed": len(text), "note": "확장 방식이라 흉내 입력입니다. 사이트가 글자를 받지 않았으면 web_fill·web_insert_rich를 쓰세요."}
+        time.sleep(0.2)
+        return self._changed(out)
+
+    def t_mouse(self, action, x, y, label, x2=None, y2=None, approval=None):
+        label = " ".join(str(label or "").split())
+        if not label:
+            return _err("bad_args", "label(무엇을 누르는지)을 적어 주세요.")
+        if action not in ("click", "double", "right", "hover", "drag"):
+            return _err("bad_args", "action은 click, double, right, hover, drag 중 하나입니다.")
+        if action == "drag" and (x2 is None or y2 is None):
+            return _err("bad_args", "drag에는 x2, y2가 필요합니다.")
+        s = self.shot
+        if not s or s.get("tab") != self.tab or not s.get("pw"):
+            return _err("need_screenshot", "좌표는 web_screenshot 그림 기준입니다. 먼저 web_screenshot을 부르세요.")
+        k = (s["vw"] or 1) / s["pw"]  # 그림 픽셀 → 화면(CSS) 좌표
+        cx, cy = float(x) * k, float(y) * k
+        v = self._ext("view_info", x=cx, y=cy)
+        if (v.get("url"), v.get("sx"), v.get("sy"), v.get("w"), v.get("h")) != (s["url"], s["sx"], s["sy"], s["vw"], s["vh"]):
+            self.shot = None
+            return _err("screen_changed", "그림을 찍은 뒤 화면이 바뀌었습니다(스크롤·이동·크기). web_screenshot을 다시 찍고 좌표를 다시 구하세요.")
+        at = v.get("at") or {}
+        if at.get("secret"):
+            return _err("secret", "그 위치는 비밀번호 칸입니다. 다루지 않습니다.")
+        self._session_gate(approval)
+        if action != "hover":
+            shown = label + " " + (at.get("label") or "")
+            if is_web_danger(shown) or at.get("submit"):
+                real = " ".join(str(at.get("label") or "").split())[:60]
+                name = (label if not real or real == label else "%s(실제: %s)" % (label, real)).replace(":", " ")
+                self._need(approval, "web_mouse:%s" % name, "'%s'은(는) 전송·변경을 일으킬 수 있어 사용자 승인이 필요합니다." % name)
+        args = {"action": action, "x": cx, "y": cy}
+        if action == "drag":
+            args.update(x2=float(x2) * k, y2=float(y2) * k)
+        if self.real_input:
+            self._ext("input_mouse", **args)
+            out: dict = {"done": action, "at": at.get("label") or at.get("tag")}
+        else:
+            if action == "drag":
+                return _err("unsupported", "확장 방식에서는 끌기를 할 수 없습니다(전용 브라우저나 내 브라우저 연결에서 됩니다).")
+            self._ext("mouse_sim", **args)
+            out = {"done": action, "at": at.get("label") or at.get("tag"), "note": "확장 방식이라 흉내 마우스 이벤트입니다."}
+        self.shot = None if action != "hover" else self.shot  # 누른 뒤에는 화면이 바뀌었을 수 있다
+        time.sleep(0.2)
+        return self._changed(out)
+
+    def t_blocks(self, ref):
+        self._elem(ref, ["edit"])
+        res = self._ext("blocks", ref=int(ref))
+        return {"blocks": res.get("blocks", []), "total": res.get("total")}
+
+    def t_delete_block(self, ref, block, approval=None):
+        self._elem(ref, ["edit"])
+        self._session_gate(approval)
+        res = self._ext("delete_block", ref=int(ref), block=int(block))
+        return {"deleted": res.get("deleted"), "verified": bool(res.get("verified")), "blocks": res.get("blocks", [])}
+
+    def t_paste_image(self, ref, png_base64=None, block=None, mime="image/png", approval=None, **_ignored):
+        self._elem(ref, ["edit"])
+        if not (self.elems.get(int(ref)) or {}).get("rich"):
+            return _err("not_rich", "글쓰기 편집기(rich=true)에만 그림을 붙일 수 있습니다.")
+        if not png_base64:
+            return _err("bad_args", "그림(file 또는 window+region)을 주세요.")
+        self._session_gate(approval)
+        extra = {"block": int(block)} if block is not None else {}
+        res = self._ext("paste_image", ref=int(ref), png_base64=str(png_base64), mime=str(mime), **extra)
+        return {"method": res.get("method"), "verified": bool(res.get("verified")), "images": res.get("images")}
+
+    def t_run(self, code, description="", approval=None):
+        if not self.allow_code:
+            return _err("code_disabled", "설정에서 웹 코드 실행(web_run)이 꺼져 있습니다. web_* 도구를 쓰세요.")
+        evaluate = getattr(self.bridge, "evaluate_main", None)
+        if evaluate is None:
+            return _err("unsupported", "확장 방식에서는 코드를 실행할 수 없습니다(전용 브라우저나 내 브라우저 연결에서 됩니다).")
+        code = str(code)
+        if len(code) > MAX_RUN_CODE:
+            return _err("too_long", "코드가 너무 깁니다(%d자 이하)." % MAX_RUN_CODE)
+        digest = hashlib.sha1(code.encode("utf-8")).hexdigest()[:10]
+        desc = " ".join(str(description or "코드").split())[:40].replace(":", " ")
+        action = "web_run:%s #%s" % (desc, digest)
+        if not self.approvals.consume(approval, action, ""):
+            lines = ["하는 일: %s" % (description or "(설명 없음)"), "페이지: %s" % (self._title() or "(제목 없음)"),
+                     "아래 자바스크립트를 이 탭의 페이지에서 실행합니다. 이 코드는 페이지의 모든 내용에 닿을 수 있습니다:"]
+            lines += ["    " + ln for ln in code.splitlines()[:60]]
+            if len(code.splitlines()) > 60:
+                lines.append("    … (%d줄 더)" % (len(code.splitlines()) - 60))
+            raise _Bad(_err("needs_approval", "웹 페이지에서 코드를 실행하려면 매번 사용자 승인이 필요합니다.", action=action, detail=lines))
+        if self.stop.stopped:
+            return _err("stopped", "비상정지 상태입니다.")
+        wrapped = "(async () => { return await (async () => {\n%s\n})(); })()" % code if "return" in code else code
+        r = evaluate(wrapped, tab=self._tab_args()["tab"], timeout=30.0)
+        if "exception" in r:
+            return _err("script_error", "코드 오류: %s" % r["exception"][:1500])
+        try:
+            text = json.dumps(r.get("value"), ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            text = str(r.get("value"))
+        out: dict = {"result": json.loads(text) if len(text) <= MAX_RUN_RESULT else text[:MAX_RUN_RESULT] + " …(잘림)"}
+        return self._changed(out)
 
     def t_navigate(self, url, approval=None):
         u = str(url).strip()

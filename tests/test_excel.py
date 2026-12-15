@@ -264,7 +264,7 @@ def j(out):
 
 def test_executor_excel_family_tools_and_card(tmp_path):
     ex, io, tb, book = make_exec(tmp_path)
-    assert ex.target_tools["접수표 — excel"] == {"xl_state", "xl_read", "xl_write", "xl_run", "xl_save"}
+    assert ex.target_tools["접수표 — excel"] == {"xl_state", "xl_read", "xl_write", "xl_plan", "xl_undo", "xl_run", "xl_save"}
     assert j(ex.run("xl_state", {}))["ok"]
     out = ex.run("xl_write", {"sheet": "접수", "range": "A1", "values": "가", "backup_dir": "C:/etc"})  # AI가 정한 사본 폴더는 무시
     assert not out.is_error and j(out)["user_approved"]

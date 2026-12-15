@@ -56,6 +56,9 @@ class HistoryStore:
         if "pinned" not in cols:  # 예전 기록 파일에 '고정' 칸을 덧붙인다
             self._db.execute("ALTER TABLE conv ADD COLUMN pinned INTEGER DEFAULT 0")
             self._db.commit()
+        if "cli" not in cols:  # AI(CLI) 쪽 대화 번호: 옛 대화를 열면 CLI의 이어받기(resume)로 잇는다(R2)
+            self._db.execute("ALTER TABLE conv ADD COLUMN cli BLOB")
+            self._db.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -79,6 +82,32 @@ class HistoryStore:
         with self._lock:
             self._db.execute("UPDATE conv SET pinned=? WHERE id=?", (1 if pinned else 0, cid))
             self._db.commit()
+
+    def set_cli_session(self, cid: str, ref: dict | None) -> None:
+        """이 대화를 이어받을 AI 쪽 대화 번호({"provider": 제공사, "id": CLI 대화 번호}). None이면 지운다."""
+        with self._lock:
+            self._db.execute("UPDATE conv SET cli=? WHERE id=?", (_seal(ref) if ref else None, cid))
+            self._db.commit()
+
+    def cli_session(self, cid: str) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT cli FROM conv WHERE id=?", (cid,)).fetchone()
+        try:
+            return _open(row[0]) if row and row[0] else None
+        except Exception:  # noqa: BLE001 - 읽을 수 없으면 이어받기 대신 대화 글로 잇는다
+            return None
+
+    def cli_sessions(self) -> list[dict]:
+        """저장된 모든 대화의 AI 쪽 대화 번호(지울 때·보관 기간 정리 때 CLI 기록도 함께 지우려고)."""
+        with self._lock:
+            rows = self._db.execute("SELECT cli FROM conv WHERE cli IS NOT NULL").fetchall()
+        out = []
+        for (b,) in rows:
+            try:
+                out.append(_open(b))
+            except Exception:  # noqa: BLE001
+                pass
+        return out
 
     def append(self, cid: str, kind: str, data: dict) -> None:
         now = time.time()

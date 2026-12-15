@@ -178,6 +178,8 @@ def describe(path: Path, kind: str) -> str:
             return _describe_docx(path)
         if ext in (".pptx",):
             return _describe_pptx(path)
+        if ext == ".hwpx":
+            return _describe_hwpx(path)
         if kind == "pdf":
             return _describe_pdf(path)
         return _describe_text(path, ext)
@@ -348,6 +350,18 @@ def _describe_docx(p: Path) -> str:
         if extra:
             s += "\n그 밖의 부분: " + ", ".join(sorted(set(extra))[:8])
         return s
+
+
+def _describe_hwpx(p: Path) -> str:
+    """한글 hwpx(zip 안 XML). 본문은 Contents/section*.xml의 <hp:t> 글자."""
+    with zipfile.ZipFile(p) as z:
+        bad = _zip_ok(z)
+        if bad:
+            return bad
+        secs = sorted(n for n in z.namelist() if re.fullmatch(r"Contents/section\d+\.xml", n))
+        if not secs:
+            return "(Contents/section*.xml이 없음)"
+        return "한글 문서(hwpx), 구역 %d개. 구조: Contents/section0.xml…의 <hp:p> 문단, 글자는 <hp:t>" % len(secs)
 
 
 def _describe_pptx(p: Path) -> str:

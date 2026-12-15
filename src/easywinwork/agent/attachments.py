@@ -28,7 +28,8 @@ PREVIEW_READ_BYTES = 256 * 1024  # 미리보기를 위해 읽는 앞부분 크�
 IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
              ".webp": "image/webp", ".bmp": "image/bmp"}
 TEXT_EXT = {".txt", ".md", ".log", ".json", ".csv", ".tsv"}
-DOC_EXT = {".docx", ".pptx"}
+DOC_EXT = {".docx", ".pptx", ".hwpx"}
+LEGACY_EXT = {".xls": "sheet", ".doc": "doc", ".ppt": "doc", ".hwp": "doc"}  # 그 PC의 오피스·한글로 바꿔 읽는다(agent/legacy.py)
 KIND_LABEL = {"image": "이미지", "sheet": "표", "text": "글", "pdf": "PDF", "doc": "문서"}
 
 
@@ -42,6 +43,7 @@ class Attachment:
     name: str
     size: int
     kind: str  # image | sheet | text | pdf
+    legacy: bool = False  # 옛 형식(xls·doc·ppt·hwp): 읽기 전에 convert_legacy로 새 형식으로 바꾼다
 
 
 @dataclass
@@ -72,12 +74,26 @@ def check(path: str | Path, already: int = 0) -> Attachment:
         kind = "pdf"
     elif ext in DOC_EXT:
         kind = "doc"
+    elif ext in LEGACY_EXT:
+        kind = LEGACY_EXT[ext]
     else:
-        raise AttachmentError("지원하지 않는 파일 형식입니다(%s). xlsx, csv, pdf, docx, pptx, 이미지, txt만 첨부할 수 있습니다. "
-                              "옛 형식(xls·doc·ppt·hwp)은 새 형식으로 저장하거나 PDF로 인쇄해서 첨부하세요." % (ext or "확장자 없음"))
+        raise AttachmentError("지원하지 않는 파일 형식입니다(%s). xlsx, xls, csv, pdf, docx, doc, pptx, ppt, hwpx, hwp, 이미지, txt를 "
+                              "첨부할 수 있습니다." % (ext or "확장자 없음"))
     if size > MAX_BYTES:
         raise AttachmentError("파일이 너무 큽니다(%.1fMB). 한 파일은 %dMB까지입니다." % (size / 1048576, MAX_BYTES // 1048576))
-    return Attachment(str(p), p.name, size, kind)
+    return Attachment(str(p), p.name, size, kind, legacy=ext in LEGACY_EXT)
+
+
+def convert_legacy(att: Attachment, runner=None) -> tuple[Attachment, str]:
+    """옛 형식 첨부를 새 형식 임시 파일로 바꾼 Attachment와 알림 글. 실패하면 AttachmentError(사용자용 글)."""
+    from .legacy import ConvertError, convert
+
+    try:
+        path, note = convert(att.path, runner)
+    except ConvertError as e:
+        raise AttachmentError(str(e)) from e
+    p = Path(path)
+    return Attachment(str(p), Path(att.name).stem + p.suffix, p.stat().st_size, att.kind), note
 
 
 def _decode(raw: bytes) -> str:
@@ -206,7 +222,7 @@ def prepare(att: Attachment, image_loader: Callable[[str], tuple[str, bytes]] | 
                 if pr.preview_image is None and not pr.preview_text:
                     pr.notes.append("글자가 없는 PDF입니다(스캔본이거나 그림 쪽). AI는 그림으로 볼 수 있는 쪽만 읽을 수 있습니다.")
         elif att.kind == "doc":
-            pr.preview_text = "워드·파워포인트 문서"
+            pr.preview_text = "한글 문서" if att.name.lower().endswith(".hwpx") else "워드·파워포인트 문서"
     except AttachmentError:
         raise
     except Exception as e:  # noqa: BLE001 - 깨진 파일 등은 사용자에게 알리고 첨부에서 뺀다

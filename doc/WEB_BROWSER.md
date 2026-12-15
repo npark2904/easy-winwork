@@ -10,7 +10,7 @@
 ## 사용 순서
 1. 앱 위쪽 "🌐 웹 열기" → 열 주소(비워도 됨, 마지막 주소는 설정에 기억) → [열기].
 2. 전용 브라우저가 뜨면 사내 시스템에 로그인하고 업무 화면을 엽니다(처음 한 번).
-3. 채팅으로 요청합니다. 처음 클릭·입력할 때 승인 카드(10분간 유효), 제출·전송·삭제·Enter는 **매번** 승인. 비밀번호·카드번호 칸은 읽지도 쓰지도 않습니다.
+3. 채팅으로 요청합니다. 처음 클릭·입력할 때 승인 카드(10분간 유효), 제출·전송·삭제·Enter는 **매번** 승인. 비밀번호·카드번호 칸은 읽지도 쓰지도 않습니다(비밀 칸 판별: `type=password`, `autocomplete`의 password·cc-·one-time-code·credit, 그리고 **글자를 점으로 가리는 칸**(CSS `-webkit-text-security`가 none이 아님) — 확실한 표시만 봄, 이름·라벨 글자로는 짐작하지 않음). 메일·첨부에서 본 주소로는 AI가 이동하지 않습니다(`external_link_blocked`, [specs/tools.md](specs/tools.md) "외부 내용 표시와 링크 막기").
 4. 창을 닫으면 연결이 끊깁니다(AI가 "전용 브라우저 연결이 끊김"이라고 알리고 멈춤). 다시 "웹 열기".
 
 ## 내 브라우저에 연결 (평소 브라우저를 로그인 그대로 조작)
@@ -58,16 +58,32 @@ GUI "웹 열기" → AgentSession.open_web_browser(url)
 
 ## 서식 있는 글쓰기 (`web_insert_rich`)
 Jira·블로그 같은 편집기는 내부에 자체 문서 구조를 갖고 있어 값을 직접 써넣으면 반영되지 않는다. 스냅샷에서 `rich: true`인 요소(contenteditable, 본문 전체가 편집 영역인 iframe)에 `web_insert_rich(ref, html, mode?, check_structure?)`로 제목·목록·표·굵게·링크·코드가 든 글을 넣는다.
-- **걸러내기**: html은 허용한 태그(h1~h6, p, div, br, ul/ol/li, table/thead/tbody/tr/th/td(colspan·rowspan), strong/b/em/i/u/s, code/pre, blockquote, a(http·https·mailto만), hr, span)만 남기고 나머지는 벗기거나(스크립트·스타일·iframe·폼·이미지·svg는 통째로 버림) 속성을 모두 지운다. 이미지는 넣을 수 없다. 한 번에 약 4만 자까지.
+- **걸러내기**: html은 허용한 태그(h1~h6, p, div, br, ul/ol/li, table/thead/tbody/tr/th/td(colspan·rowspan), strong/b/em/i/u/s, code/pre, blockquote, a(http·https·mailto만), hr, span, **img·figure·figcaption, svg**)만 남기고 나머지는 벗기거나(스크립트·스타일·iframe·폼은 통째로 버림) 속성을 지운다. **그림(2026-12-15)**: `img`는 `http(s)`·`data:image` 주소만, `svg`는 도형·선·글자 요소와 모양 속성만 남기고 `script`·`foreignObject`·`on*` 속성·바깥 주소를 가리키는 `url()`은 버린다. 편집기가 붙여넣은 그림을 버리면 구조 검증(`images`·`drawings` 개수)이 `verify_failed`로 알린다(→ 편집기 자체 기능·매크로를 쓰거나 `web_paste_image`). 한 번에 약 4만 자까지.
+- **넣는 자리(`mode`)**: `append`(끝, 기본), `replace`(전체), `before`·`after`(블록 번호 앞·뒤), `replace_block`(그 블록만). 블록 번호는 `web_blocks(ref)`(문단·제목·목록·표·그림·매크로 상자를 번호·종류·앞글자로).
 - **넣는 순서**(앞 방법이 글을 못 넣었을 때만 다음으로): ① 페이지 안에서 직접 만든 `DataTransfer`로 `paste` 이벤트를 보냄(편집기가 스스로 처리) ② `execCommand("insertHTML")` ③ 글자만 입력(구조는 사라짐). **사용자의 클립보드는 건드리지 않는다**(시스템 클립보드를 쓰지 않음, 시험에서 클립보드 일련번호가 그대로인 것으로 확인). `mode=replace`는 먼저 영역을 비우고 넣는다.
 - **검증**: 넣은 뒤 영역을 다시 읽어 제목 수·목록 칸·표 수·표 행·링크·코드 블록·인용의 개수(넣기 전과의 차이)와 글자가 기대와 같은지 본다. 다르면 `verify_failed`와 `structure`(기대·실제·어긋난 항목)를 돌려주고 AI는 게시하지 않고 사용자에게 알린다. 편집기가 제목을 `h1`이 아닌 `div`로 바꾸는 경우 등에는 `check_structure=false`로 글자만 확인한다.
 - **승인**: 처음 조작은 세션 승인, **게시·발행·공유·제출·만들기·등록·저장·삭제·전송(영어 Publish·Post·Submit·Send·Create·Share·Delete·Save 포함) 단추는 매번 승인**(예외: **검색만 하는 폼**(GET 방식이고 검색 역할 또는 `type=search` 칸이 있으며 비밀번호·파일·긴 글 칸이 없음)의 단추와 검색칸 Enter는 위험 글자가 없으면 묻지 않음. 승인 뒤 화면이 다시 그려져 번호가 사라졌으면 종류·이름·주소가 모두 같은 요소가 하나뿐일 때 그 승인으로 한 번 누름)(웹 전용 위험 글자 목록 `WEB_DANGER_WORDS`; 스냅샷에서 `danger`로 표시). iframe 안의 단추도 같다.
 - **실제 Jira·네이버 블로그 편집기에서의 동작은 확인하지 못했다**(계정이 필요해 사람이 확인: USER_CHECKLIST A10). 자체 시험 페이지(`tests/web/editor/`)로 plain contenteditable·자체 붙여넣기 처리 편집기·제목을 div로 바꾸는 편집기·iframe·디자인 모드·다른 출처 iframe을 시험했다.
 
+## 키·마우스·블록·그림·코드 (2026-12-15)
+
+| 도구 | 하는 일 | 승인 |
+|---|---|---|
+| `web_type(text, ref?)` | 포커스된 칸(또는 ref)에 사람이 치듯 입력(줄바꿈 = Enter, 한 줄 칸에는 줄바꿈 거절, 비밀번호 칸 거절). 편집기 슬래시 명령(`/html` 등)도 이것으로 치고 뜬 메뉴를 `web_snapshot`으로 본다 | 첫 조작 |
+| `web_press(key, ref?)` | 키와 조합키(`Ctrl+A`, `Shift+ArrowLeft`, F1~F12, 글자 하나 …) | Enter·Delete는 여러 줄 칸·편집기 안이면 묻지 않고 그 밖에선 승인. `Ctrl+Enter`·`Ctrl+S`·`Ctrl+W` 같은 전송·저장·닫기 조합은 매번 |
+| `web_mouse(action, x, y, label, x2?, y2?)` | `web_screenshot` 그림 좌표로 click·double·right·hover·drag(canvas처럼 요소 번호가 없는 곳). 같은 탭의 그림이 있어야 하고 찍은 뒤 스크롤·이동했으면 `screen_changed`로 거절 | 첫 조작. 그 점의 요소 이름·`label`에 위험 글자가 있으면 매번 |
+| `web_blocks(ref)` / `web_delete_block(ref, block)` | 편집기 블록 목록 / 블록 하나만 지우고 나머지 블록이 그대로인지 다시 읽어 확인(바뀌면 실행 취소 후 `verify_failed`) | 지우기는 첫 조작 |
+| `web_paste_image(ref, file \| window+region, block?)` | 그림을 편집기에 이미지로 붙인다(페이지 안 `DataTransfer` 붙여넣기 → 안 되면 `insertHTML`, 사용자 클립보드는 안 씀). 도형을 글로 옮길 수 없을 때의 안전망 | 첫 조작 |
+| `web_run(code, description)` | 현재 탭에서 자바스크립트 실행, 결과 JSON 8,000자까지, 30초 제한. 내 브라우저·전용 브라우저(CDP)에서만(확장 방식은 `unsupported`). 설정 `allow_web_code`(기본 켬) | **매번**(코드 전체 + "이 코드는 페이지의 모든 내용에 닿을 수 있습니다") |
+
+- **실제 입력(CDP)**: 내 브라우저·전용 브라우저에서는 `Input.insertText`·`Input.dispatchKeyEvent`·`Input.dispatchMouseEvent`로 보낸다(편집기가 진짜 키·마우스로 받음, 사용자 마우스·키보드는 쓰지 않음). 확장 방식은 흉내 낸 이벤트라 결과에 `simulated`가 붙고, 끌기는 지원하지 않는다.
+- **바뀐 요소 알려 주기**: 클릭·키·입력·마우스 뒤 결과의 `changed`에 새로 생긴 요소(15개까지)와 사라진 요소 번호가 나온다(요소 번호는 요소마다 고정이라 다시 `web_snapshot`을 부를 일이 줄어듦).
+- **실제 컨플루언스·네이버 편집기에서는 확인하지 못했다**(계정 필요, USER_CHECKLIST). 시험 페이지 `tests/web/editor/blocks.html`(슬래시 명령·매크로 상자·그림 붙여넣기)과 `canvas.html`(요소 없는 canvas 단추)로 실제 헤드리스 브라우저 시험(`tests/test_r4_web_tools.py`).
+
 ## 알려진 한계
 - 사내 사이트가 **IE 모드·공동인증서(별도 설치 보안 프로그램)·ActiveX**를 요구하면 Edge/Chrome 전용 브라우저에서는 동작하지 않을 수 있습니다(실제 사이트 확인 필요, USER_CHECKLIST 6번).
 - **같은 출처 iframe 안의 요소는 보이고 조작됩니다**(스냅샷의 `frame` 값 1, 1.2 …, 디자인 모드(`designMode`) iframe 편집기 포함, 3단계까지). **다른 출처 iframe**은 브라우저가 막아 읽을 수 없고 `blocked_frames` 개수와 안내만 나옵니다. shadow DOM 안은 안 보일 수 있습니다.
-- 새 창(팝업) 탭이 열리면 탭 번호로 전환합니다(`web_tab`).
+- 새 창(팝업) 탭이 열리면 탭 번호로 전환합니다(`web_use_tab`).
 
 ## 자동 시험
 `tests/test_web_mybrowser.py` — 내 브라우저 연결: 상태 판정(가짜 사용자 폴더), 실제 Chrome·Edge를 **임시 프로필·화면 밖 창**으로 띄워(스위치는 시험이 임시 프로필에만 미리 써 둠) 허용 창을 시험이 직접(UI 자동화 invoke) 누르고 연결 → 고른 창의 탭만 보임·승인 규칙·비밀번호 거절·끊김 안내·같은 제목 창 거절·AgentSession→실제 워커 연결. `tests/ui_scenarios.py browser_guide` — 안내 화면 상태 전환(가짜 상태).

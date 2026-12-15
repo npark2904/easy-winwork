@@ -11,16 +11,15 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import io
 import json
 import math
 import re
-import sys
 import time
 import traceback
 from datetime import date, datetime
 from pathlib import Path
 
+from .coderun import run_guarded
 from .safety import ActionLog, Approvals, StopSwitch
 
 _rg = range  # 도구 인자 이름 range가 내장 range를 가리는 함수에서 쓴다
@@ -62,10 +61,6 @@ def _unwrap(values):
     return values
 
 
-class _Halt(BaseException):
-    """xl_run 중지·시간 초과. AI 코드의 `except Exception`이 삼키지 못하게 BaseException에서 나온다."""
-
-
 class _Bad(Exception):
     def __init__(self, res: dict):
         self.res = res
@@ -80,9 +75,21 @@ TOOL_SPECS = [
      "글자가 '='로 시작하면 기본적으로 수식이 아니라 글자로 넣는다. 수식을 넣으려면 formulas=true.",
      {"type": "object", "properties": {"sheet": {"type": "string"}, "range": {"type": "string"}, "values": {"type": "array", "items": {"type": "array"}, "description": "행의 목록. 한 칸이면 [[\"검토일\"]]"}, "formulas": {"type": "boolean"}, "approval": {"type": "string"}},
       "required": ["range", "values"]}),
-    ("xl_run", "파이썬 코드를 통합 문서 객체에 대해 실행한다(피벗·차트·서식·정렬 등 xl_write로 어려운 것). 변수: app(엑셀), wb(통합 문서), ws(활성 시트), "
+    ("xl_plan", "**엑셀을 읽고 고치는 기본 도구.** 파이썬 코드를 정해진 도우미로 실행한다. 읽기는 열린 창에서 바로: read(range=None, sheet=None)→2차원 목록"
+     "(range 생략은 사용 범위), formulas(range, sheet), used_range(sheet), sheets(), active_sheet(), selection(). "
+     "고치기는 실행하지 않고 목록에 적기만 한다: write(range, values, sheet), write_formulas(range, formulas, sheet), clear(range, sheet), "
+     "set_format(range, sheet, bold, italic, font_size, color='#RRGGBB', fill, number_format, align=left|center|right, wrap), add_sheet(name), "
+     "rename_sheet(old, new), delete_sheet(name), insert_rows(row, count, sheet), delete_rows, insert_columns(column, count, sheet), delete_columns. "
+     "코드가 끝나면 앱이 목록을 요약해 위험한 것(기존 값 덮어쓰기·지우기, 수식, 많은 칸, 행·열·시트 삭제)만 사용자 승인을 받고 적용·검증한다. "
+     "같은 코드 안의 read는 고치기 전 값을 준다. print로 출력, 답은 result 변수에. 범위는 한 번에 읽고 쓴다(칸마다 부르지 않음). "
+     "엑셀 객체는 받지 않는다. import·밑줄 이름은 쓸 수 없다.",
+     {"type": "object", "properties": {"code": {"type": "string"}, "description": {"type": "string", "description": "무엇을 하는지 한 줄(사용자에게 보임)"}, "approval": {"type": "string"}},
+      "required": ["code", "description"]}),
+    ("xl_undo", "방금 xl_plan으로 적용한 변경을 되돌린다(바뀐 칸의 이전 값·서식, 추가한 시트). 사용자 승인을 받는다. 행·열·시트 삭제는 파일 사본으로만 복구된다.",
+     {"type": "object", "properties": {"approval": {"type": "string"}}, "required": []}),
+    ("xl_run", "파이썬 코드를 통합 문서 객체에 대해 직접 실행한다(피벗·차트·정렬·필터처럼 xl_plan 도우미로 안 되는 것만). 변수: app(엑셀), wb(통합 문서), ws(활성 시트), "
      "sheet(이름)(시트 가져오기), Range(주소)(활성 시트 범위), math. print로 출력, 결과는 result 변수에 넣는다. 저장·다른 이름 저장·매크로 실행·파일 열기·import 등은 쓸 수 없다. "
-     "매번 사용자 승인(코드 전체 표시)을 받고 실행 전에 사본을 뜬다. 가능하면 xl_read·xl_write를 먼저 쓴다.",
+     "매번 사용자 승인(코드 전체 표시)을 받고 실행 전에 파일 사본을 뜬다. 가능하면 xl_plan을 먼저 쓴다.",
      {"type": "object", "properties": {"code": {"type": "string"}, "description": {"type": "string", "description": "무엇을 하는 코드인지 한 줄(승인 카드에 보임)"}, "approval": {"type": "string"}},
       "required": ["code", "description"]}),
     ("xl_save", "통합 문서를 같은 이름으로 저장한다(위험 동작: 사용자 승인). 새 문서 저장·다른 이름 저장은 사용자가 직접 한다.", {"type": "object", "properties": {"approval": {"type": "string"}}, "required": []}),
@@ -134,6 +141,8 @@ class ExcelToolbox:
         self.allow_code = allow_code
         self._sleep = sleep
         self._last_backup = ""
+        self.auto_cells = 50  # xl_plan: 승인 없이 바로 적용하는 빈 칸 쓰기 상한(설정)
+        self._undo: list[dict] = []  # xl_plan 되돌림 자료(최근 20회, 이 연결 동안)
 
     # ------------------------------------------------------------ 호출 입구(웹·일반 모드 도구와 같은 형식)
     def call(self, name: str, args: dict | None = None, **kw) -> dict:
@@ -322,19 +331,8 @@ class ExcelToolbox:
             return _err("too_big", "한 번에 쓸 수 있는 칸은 %d개까지입니다." % MAX_CELLS)
         r0, c0 = int(self._com(lambda: rng.Row)), int(self._com(lambda: rng.Column))
         before = self._grid(self._com(lambda: rng.Formula))
-        prepared, n_formula = [], 0
-        for row in grid:
-            out_row = []
-            for v in row:
-                if isinstance(v, str) and v.startswith("="):
-                    if formulas:
-                        n_formula += 1
-                    else:
-                        v = "'" + v  # 글자로 넣는다(수식으로 실행되지 않게)
-                elif isinstance(v, str) and v[:1] in "+-@" and not formulas and re.match(r"^[+\-@]\w", v):
-                    v = "'" + v
-                out_row.append(v)
-            prepared.append(out_row)
+        prepared = [[self._prepare_value(v, formulas) for v in row] for row in grid]
+        n_formula = sum(1 for row in grid for v in row if formulas and isinstance(v, str) and v.startswith("="))
         sheet_name = self._com(lambda: ws.Name)
         digest = hashlib.sha1(json.dumps([sheet_name, range, prepared], ensure_ascii=False, default=str).encode("utf-8")).hexdigest()[:10]
         action = "xl_write:%s!%s #%s" % (sheet_name, self._addr(rng), digest)
@@ -368,6 +366,102 @@ class ExcelToolbox:
             return _err("verify_failed", "쓴 값이 다시 읽은 값과 다릅니다: %s" % ", ".join(bad[:5]), **{k: v for k, v in res.items() if k != "note"})
         return res
 
+    @staticmethod
+    def _prepare_value(v, formulas: bool):
+        """쓰기 전에 값 다듬기(xl_write와 xl_plan 공통): '='로 시작하는 글은 수식이 아니라 글자로(앞 작은따옴표)."""
+        if isinstance(v, str) and v.startswith("="):
+            return v if formulas else "'" + v
+        if isinstance(v, str) and v[:1] in "+-@" and not formulas and re.match(r"^[+\-@]\w", v):
+            return "'" + v
+        return v
+
+    # ---- 변경 목록 방식(T1)
+    def t_plan(self, code, description="", approval=None):
+        from . import xlplan
+
+        if not self.allow_code:
+            return _err("code_disabled", "설정에서 엑셀 코드 실행이 꺼져 있습니다. xl_read·xl_write를 쓰세요.")
+        code = str(code)
+        why = xlplan.check_code(code)
+        if why:
+            return _err("blocked_code", why)
+        planner = xlplan.Planner(self)
+        ns = planner.namespace()
+        text, halted, exc, took = run_guarded(code, ns, lambda: self.stop.stopped, RUN_SECONDS, "<xl_plan>")
+        if halted == "stopped":
+            raise _Bad(_err("stopped", "사용자가 중지했습니다(아무것도 바꾸지 않음)."))
+        if halted == "timeout":
+            raise _Bad(_err("timeout", "코드가 %d초 안에 끝나지 않아 중단했습니다(아무것도 바꾸지 않음)." % RUN_SECONDS))
+        if isinstance(exc, _Bad):
+            raise exc
+        if exc is not None:
+            line = getattr(getattr(exc, "__traceback__", None), "tb_next", None)
+            where = (" (%d줄)" % line.tb_lineno) if line is not None else ""
+            msg = str(exc) if isinstance(exc, xlplan.PlanError) else "%s: %s" % (type(exc).__name__, exc)
+            return _err("code_error", "코드 오류%s: %s (아무것도 바꾸지 않음)" % (where, msg[:400]), output=text[-2000:])
+        out = {"output": text[-8000:], "result": _jsonable(ns.get("result")), "elapsed": round(took, 2)}
+        ops = planner.ops
+        if not ops:
+            return {**out, "changes": 0}
+        if bool(self._com(lambda: self.wb().ReadOnly)):
+            return _err("read_only", "읽기 전용으로 열린 통합 문서라 고칠 수 없습니다.")
+        if self._protected_view():
+            return _err("protected_view", "제한된 보기(Protected View)라 편집할 수 없습니다. 사용자가 엑셀에서 '편집 사용'을 눌러야 합니다.")
+        added = {op["name"] for op in ops if op["op"] == "add_sheet"}
+        for name in {op["sheet"] for op in ops if "sheet" in op and op["op"] != "rename_sheet"} - added:
+            ws = self._sheet(name)
+            if bool(self._com(lambda: ws.ProtectContents)):
+                return _err("sheet_protected", "시트 '%s'가 보호되어 있어 고칠 수 없습니다. 사용자가 보호를 해제해야 합니다." % name)
+        info = xlplan.analyze(self, ops, int(self.auto_cells))
+        digest = xlplan.plan_digest(ops)
+        summary = info["lines"][:30]
+        if info["risks"]:
+            action = "xl_plan:%s #%s" % ((description or "엑셀 고치기")[:40].replace(":", " ").replace("\n", " "), digest)
+            if not self.approvals.consume(approval, action, ""):
+                lines = ["하는 일: %s" % (description or "(설명 없음)"), "바뀌는 것(앱이 계획을 직접 센 결과):"]
+                lines += ["  " + x for x in summary] + info["sample"]
+                if info["cells"] > len(info["sample"]):
+                    lines.append("  … 바뀌는 칸 모두 %d개" % info["cells"])
+                lines.append("확인이 필요한 이유: " + ", ".join(info["risks"]))
+                lines.append("행·열·시트 삭제는 실행 전에 파일 사본을 뜹니다." if info["structural"]
+                             else "바뀌는 칸의 이전 값·서식을 남겨 xl_undo로 되돌릴 수 있습니다.")
+                return _err("needs_approval", "이 변경에는 사용자 확인이 필요합니다(%s)." % ", ".join(info["risks"]),
+                            action=action, detail=lines)
+        bk = self._backup() if info["structural"] else ""
+        try:
+            undo, bad = xlplan.apply(self, ops)
+        except Exception as e:  # noqa: BLE001
+            return {**self._map_exc(e), "note": "적용 중 멈췄습니다. 일부만 바뀌었을 수 있으니 xl_read로 확인하세요."}
+        self._undo.append({"description": description, "undo": undo, "lines": summary, "backup": bk})
+        del self._undo[:-xlplan.UNDO_KEEP]
+        res = {**out, "changes": len(ops), "cells": info["cells"], "summary": summary, "approved": bool(info["risks"]),
+               "verified": not bad, "undo": "xl_undo로 되돌릴 수 있습니다.", "note": "저장되지 않았습니다. 저장은 xl_save(승인 필요)."}
+        if bk:
+            res["backup"] = bk
+        if bad:
+            return _err("verify_failed", "적용한 값이 다시 읽은 값과 다릅니다: %s" % ", ".join(bad[:5]), **res)
+        return res
+
+    def t_undo(self, approval=None):
+        from . import xlplan
+
+        if not self._undo:
+            return _err("nothing_to_undo", "이 연결에서 xl_plan으로 바꾼 것이 없습니다(앱을 다시 켜면 되돌림 자료가 사라집니다).")
+        last = self._undo[-1]
+        action = "xl_undo:%s #%d" % ((last["description"] or "엑셀 고치기")[:40].replace(":", " "), len(self._undo))
+        if not self.approvals.consume(approval, action, ""):
+            lines = ["되돌릴 것: %s" % (last["description"] or "(설명 없음)")] + ["  " + x for x in last["lines"]]
+            lines.append("바뀌었던 칸을 그때의 값·서식으로 되돌립니다(그 뒤에 사람이 고친 것도 덮어씁니다).")
+            return _err("needs_approval", "되돌리려면 사용자 확인이 필요합니다.", action=action, detail=lines)
+        left = xlplan.revert(self, last["undo"])
+        self._undo.pop()
+        res = {"undone": True, "description": last["description"], "note": "저장되지 않았습니다."}
+        if left:
+            res["not_undone"] = left
+            if last.get("backup"):
+                res["backup"] = last["backup"]
+        return res
+
     # ---- 코드 실행
     def t_run(self, code, description="", approval=None):
         if not self.allow_code:
@@ -388,41 +482,19 @@ class ExcelToolbox:
             return _err("needs_approval", "엑셀에서 코드를 실행하려면 매번 사용자 승인이 필요합니다.", action=action, detail=lines)
         bk = self._backup()
         wb, app, ws = self.wb(), self.app(), self._sheet(None)
-        out = io.StringIO()
-        ns = {"__builtins__": _SAFE_BUILTINS, "app": app, "wb": wb, "ws": ws, "math": math, "result": None,
-              "sheet": lambda n: self._sheet(n), "Range": lambda a: ws.Range(a),
-              "print": lambda *a, **k: print(*a, **{**k, "file": out})}
-        end = time.time() + RUN_SECONDS
-        halted: list[dict] = []
-
-        def tracer(frame, event, arg):  # 중지·시간 초과를 코드 줄 단위로 확인한다(COM 호출 하나가 오래 걸리면 못 끊는다)
-            if not halted:
-                if self.stop.stopped:
-                    halted.append(_err("stopped", "사용자가 중지했습니다. 일부만 실행됐을 수 있으니 사본과 비교하세요.", backup=bk))
-                elif time.time() > end:
-                    halted.append(_err("timeout", "코드가 %d초 안에 끝나지 않아 중단했습니다. 일부만 실행됐을 수 있습니다." % RUN_SECONDS, backup=bk))
-            if halted:
-                raise _Halt()
-            return tracer
-
-        old = sys.gettrace()
-        t0 = time.time()
-        try:
-            sys.settrace(tracer)
-            exec(compile(code, "<xl_run>", "exec"), ns)  # noqa: S102 - 사용자 승인을 받은 코드
-        except _Halt:
-            pass
-        except _Bad:
-            raise
-        except Exception as e:  # noqa: BLE001
-            return {**self._map_exc(e), "backup": bk, "output": out.getvalue()[-2000:]}
-        finally:
-            sys.settrace(old)
-        if halted:  # 코드가 중단 신호를 삼켰더라도 중지·시간 초과로 알린다
-            raise _Bad(halted[0])
+        ns = {"app": app, "wb": wb, "ws": ws, "math": math, "result": None,
+              "sheet": lambda n: self._sheet(n), "Range": lambda a: ws.Range(a)}
+        text, halted, exc, took = run_guarded(code, ns, lambda: self.stop.stopped, RUN_SECONDS, "<xl_run>")
+        if halted == "stopped":  # 코드가 중단 신호를 삼켰더라도 중지·시간 초과로 알린다
+            raise _Bad(_err("stopped", "사용자가 중지했습니다. 일부만 실행됐을 수 있으니 사본과 비교하세요.", backup=bk))
+        if halted == "timeout":
+            raise _Bad(_err("timeout", "코드가 %d초 안에 끝나지 않아 중단했습니다. 일부만 실행됐을 수 있습니다." % RUN_SECONDS, backup=bk))
+        if isinstance(exc, _Bad):
+            raise exc
+        if exc is not None:
+            return {**self._map_exc(exc), "backup": bk, "output": text[-2000:]}
         res = ns.get("result")
-        text = out.getvalue()
-        return {"output": text[-8000:], "result": _jsonable(res), "backup": bk, "elapsed": round(time.time() - t0, 2),
+        return {"output": text[-8000:], "result": _jsonable(res), "backup": bk, "elapsed": round(took, 2),
                 "note": "저장되지 않았습니다. 저장은 xl_save(승인 필요). 결과는 xl_read로 확인하세요."}
 
     # ---- 저장
@@ -463,10 +535,6 @@ class ExcelToolbox:
 
 
 # ------------------------------------------------------------------ 작은 도우미
-_SAFE_BUILTINS = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
-                  for k in ("len", "range", "min", "max", "sum", "sorted", "enumerate", "zip", "str", "int", "float", "round", "abs", "list",
-                            "dict", "set", "tuple", "bool", "any", "all", "isinstance", "reversed", "map", "filter", "True", "False", "None",
-                            "Exception", "ValueError", "KeyError", "IndexError", "TypeError")}
 
 
 def _col(n: int) -> str:

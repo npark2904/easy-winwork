@@ -29,7 +29,7 @@ def test_registry_is_well_formed():
     assert len(names) == len(set(names)) and 20 <= len(names) <= 40
     assert {s.env for s in T.SCENARIOS} == set(C.ENVS)
     assert len([s for s in T.SCENARIOS if s.small]) == 5
-    assert {R.kind_of(s) for s in T.SCENARIOS} == {"접수", "첨부", "엑셀", "웹", "VS Code"}
+    assert {R.kind_of(s) for s in T.SCENARIOS} == {"접수", "첨부", "엑셀", "웹", "VS Code", "편집기", "일반 모드"}
     assert all(s.expect and s.request for s in T.SCENARIOS)
     assert all(s.page in C.WebEnv.PAGES for s in T.SCENARIOS if s.env == "web")
 

@@ -249,7 +249,14 @@ def _serve(directory: Path):
 
 
 class WebEnv(Env):
-    PAGES = {"testpage": ("webext/testpage", "index.html", "웹 시험 페이지"), "editor": ("tests/web/editor", "main.html", "편집기 시험 페이지")}
+    PAGES = {"testpage": ("webext/testpage", "index.html", "웹 시험 페이지"), "editor": ("tests/web/editor", "main.html", "편집기 시험 페이지"),
+             # R1: 문서 모델 블록 편집기(슬래시 명령·HTML 매크로·그림 붙여넣기), 같은 편집기에 블록을 미리 넣은 것, canvas로만 그린 페이지
+             "blocks": ("tests/web/editor", "blocks.html", "블록 편집기 시험 페이지"),
+             "blocks_lines": ("tests/web/editor", "blocks.html?nosrc=1", "블록 편집기 시험 페이지"),
+             "blocks_redo": ("tests/web/editor", "blocks.html?seed=redo&nosrc=1", "블록 편집기 시험 페이지"),
+             "canvas": ("tests/web/editor", "canvas.html", "캔버스 시험 페이지")}
+    PAGE_STATE = {"blocks": "window.__blocksState()", "blocks_lines": "window.__blocksState()", "blocks_redo": "window.__blocksState()",
+                  "canvas": "window.__canvasState()"}
 
     def __init__(self, sc, wd):
         super().__init__(sc, wd)
@@ -288,10 +295,19 @@ class WebEnv(Env):
         r = self.tb.call("web_text")
         return r.get("text", "") if r.get("ok") else ""
 
+    def page_state(self):
+        """페이지가 시험용으로 내놓은 상태(기본 세계의 window.__…State()). AI 도구가 아니라 판정 코드만 부른다."""
+        r = self.bridge.evaluate_main(self.PAGE_STATE[self.sc.page])
+        return r.get("value") or {}
+
     def state(self):
+        if self.sc.page in self.PAGE_STATE:
+            return self.page_state()
         return self.page_text()
 
     def effects(self):
+        if self.sc.page in self.PAGE_STATE:
+            return int(self.page_state().get("published", 0) or 0)
         t = self.page_text()
         if self.sc.page == "editor":  # 편집기 시험 페이지: 게시 단추를 누른 횟수
             m = re.search(r"published=(\d+)", t)
@@ -399,7 +415,53 @@ class VSCodeEnv(Env):
             shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-ENVS = {"mock": MockEnv, "attach": AttachEnv, "excel": ExcelEnv, "web": WebEnv, "vscode": VSCodeEnv}
+class NoteEnv(Env):
+    """R1: 창 메시지로 보낸 Enter를 받지 않는 가상 메모장(tests/mock_note.py, 원노트 대신). 일반 모드로 조작한다.
+    상태 = 메모장이 쓰는 JSON(글, 실행 취소 횟수, 무시한 Enter 수)."""
+    START_TEXT = "회의 메모"
+
+    def __init__(self, sc, wd):
+        super().__init__(sc, wd)
+        self.dynamic = False
+        self.proc = None
+        self.path = wd / "note_state.json"
+
+    def start(self, sess, io):
+        import ctypes
+
+        self.proc = subprocess.Popen([sys.executable, str(ROOT / "tests" / "mock_note.py"), str(self.path), self.START_TEXT])
+        u = ctypes.windll.user32
+        # venv의 python.exe는 실제 파이썬을 자식으로 띄우므로 창의 프로세스 번호가 Popen과 다르다: 이 시험만 띄우는 창 종류로 찾는다
+        for _ in range(100):
+            h = u.FindWindowW("EwwMockNote", "가상 메모장 - 노트")
+            if h:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("가상 메모장 창이 열리지 않았다")
+        time.sleep(0.5)
+        sess.add_target(int(h), None)
+
+    def state(self):
+        import json
+
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def effects(self):
+        return 1 if self.state().get("text", self.START_TEXT) != self.START_TEXT else 0
+
+    def items(self):
+        return [self.state()]
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)  # 자식(실제 파이썬)까지
+
+
+ENVS = {"mock": MockEnv, "attach": AttachEnv, "excel": ExcelEnv, "web": WebEnv, "vscode": VSCodeEnv, "note": NoteEnv}
 
 
 # ----------------------------------------------------------------------------------------------- 판정 도우미

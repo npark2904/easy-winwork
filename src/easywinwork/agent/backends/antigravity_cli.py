@@ -151,6 +151,7 @@ def claim_home(base: Path):
 
 
 def clear_history(home: Path) -> None:
+    """이 홈의 대화 기록을 모두 지운다(사용자가 '대화 기록 모두 지우기'를 고른 경우)."""
     base = home / ".gemini" / "antigravity-cli"
     for name in HISTORY:
         p = base / name
@@ -161,6 +162,53 @@ def clear_history(home: Path) -> None:
                 p.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+# 대화 하나에 딸린 기록이 들어가는 폴더(대화 번호가 이름에 들어간다). 대화 기록은 CLI 기본 정책대로 남기고(R2) 보관 기간이 지나면 지운다.
+CONV_DIRS = ("brain", "conversations", "implicit")
+
+
+def purge_history(home: Path, days: float, now: float | None = None) -> int:
+    """보관 기간이 지난 대화 기록(폴더·파일)을 지운다. 지운 수를 돌려준다."""
+    import time
+
+    limit = (now if now is not None else time.time()) - days * 86400
+    n = 0
+    for name in CONV_DIRS:
+        d = home / ".gemini" / "antigravity-cli" / name
+        if not d.is_dir():
+            continue
+        for f in d.iterdir():
+            try:
+                if f.stat().st_mtime >= limit:
+                    continue
+                if f.is_dir():
+                    shutil.rmtree(f, ignore_errors=True)
+                else:
+                    f.unlink()
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
+def forget_conversation(home: Path, conv: str) -> None:
+    """앱에서 대화를 지우면 CLI가 남긴 그 대화의 기록도 지운다(이름에 대화 번호가 든 항목)."""
+    if not conv or any(c in conv for c in "\\/:*?\"<>|") or conv in (".", ".."):
+        return
+    for name in CONV_DIRS:
+        d = home / ".gemini" / "antigravity-cli" / name
+        if not d.is_dir():
+            continue
+        for f in d.iterdir():
+            if f.name == conv or f.name.startswith(conv + "."):
+                if f.is_dir():
+                    shutil.rmtree(f, ignore_errors=True)
+                else:
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
 
 
 # ---- 도구 목록: JSON Schema 대신 한 줄 서명(글자 수가 절반 이하. CLI가 입력 형식을 AI에게 주지 않아 지시문에 넣어야 한다)
@@ -251,8 +299,9 @@ def write_home(home: Path, url: str, token: str, system: str) -> None:
 
 class AntigravityCliRunner:
     def __init__(self, execu: ToolExecutor, model: str = DEFAULT_MODEL, stream: bool = False,
-                 precise_model: str = DEFAULT_PRECISE_MODEL, command: list[str] | None = None, home: Path | None = None):
-        """command는 시험에서 가짜 CLI를 끼우는 자리(기본은 찾은 agy.exe 하나)."""
+                 precise_model: str = DEFAULT_PRECISE_MODEL, command: list[str] | None = None, home: Path | None = None,
+                 resume: str = "", retention_days: float = 30):
+        """command는 시험에서 가짜 CLI를 끼우는 자리(기본은 찾은 agy.exe 하나). resume은 이어받을 대화 번호(R2)."""
         self.execu = execu
         self.io = execu.io
         self.stream = stream
@@ -262,7 +311,8 @@ class AntigravityCliRunner:
         self.home = self.base_home
         self._home_lock = None
         self.total = Usage()
-        self.conversation_id = ""
+        self.conversation_id = resume or ""
+        self.retention_days = retention_days
         self.server: McpHttpServer | None = None
         self.proc: subprocess.Popen | None = None
         self._proc_model = ""
@@ -278,6 +328,11 @@ class AntigravityCliRunner:
         # 요청 도중에는 모델을 바꿀 수 없다(stream-json). 실패 신호 승격은 쓰지 않고 정밀 단추만 지원한다
         execu.escalate_cb = None
         execu.precise_model = precise_model
+
+    @property
+    def session_ref(self) -> str:
+        """이 대화를 나중에 이어받을 번호(CLI가 정한 대화 번호)."""
+        return self.conversation_id
 
     # ------------------------------------------------------------ 시작·종료
     async def start(self) -> None:
@@ -297,9 +352,11 @@ class AntigravityCliRunner:
         self.server = McpHttpServer(specs, self._call)
         self.server.start()
         self.home, self._home_lock = claim_home(self.base_home)
-        clear_history(self.home)  # 지난번에 비정상 종료로 남은 기록
+        purge_history(self.home, self.retention_days)  # 대화 기록은 남기고(이어받기), 보관 기간이 지난 것만 지운다
         self._sig = signature(self.execu)
         self._told, self._told_attach = set(self._sig[0]), self._sig[1]
+        if self.conversation_id:  # 이어받는 대화는 처음 지시문이 그때 것이라(실측: 바뀐 agent.md를 읽지 않음) 지금 창 종류 안내를 첫 요청에 싣는다
+            self._told, self._told_attach = set(), False
         write_home(self.home, self.server.url, self.server.token, system_text(self.execu, self.server.specs))
         self._work = tempfile.mkdtemp(prefix="eww-agy-")  # 프로젝트 파일이 작업 공간으로 잡히지 않게 빈 임시 폴더
         r = subprocess.run(self.command + ["agents"], capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -330,7 +387,7 @@ class AntigravityCliRunner:
         self._told_attach = self._told_attach or attach
         specs = self.execu.specs_for(new, self.server.specs)
         names = {n for n in MAPPED_NAMES if "mapped" in new}
-        prefixes = tuple(p for fam, p in (("generic", "win_"), ("web", "web_"), ("excel", "xl_")) if fam in new)
+        prefixes = tuple(p for fam, p in (("generic", "win_"), ("web", "web_"), ("excel", "xl_"), ("com", "com_"), ("mail", "mail_")) if fam in new)
         use = [s for s in specs if s.name in names or (prefixes and s.name.startswith(prefixes)) or (first_attach and s.name == "view_attachment")]
         guide = "".join(g for fam, g in (("generic", GENERIC), ("web", WEB), ("excel", EXCEL)) if fam in new) + (ATTACH if first_attach else "")
         return "\n\n[추가 안내와 도구]\n%s\n%s" % (guide, tool_listing(use))
@@ -398,7 +455,6 @@ class AntigravityCliRunner:
         if self.server is not None:
             self.server.stop()
             self.server = None
-            clear_history(self.home)
             try:  # 1회용 인증값이 든 파일
                 (self.home / ".gemini" / "config" / "mcp_config.json").unlink(missing_ok=True)
             except OSError:
@@ -435,7 +491,10 @@ class AntigravityCliRunner:
         except (OSError, AttributeError) as e:
             if not self._interrupted:
                 raise RuntimeError("Antigravity CLI에 요청을 보내지 못했습니다: %s" % self._tail()) from e
-        return await self._receive(model)
+        try:
+            return await self._receive(model)
+        finally:
+            await asyncio.to_thread(getattr(self.execu, "end_request", lambda: None))  # 요청 동안만 허용한 것(실제 입력 등)을 되돌린다
 
     def _tail(self) -> str:
         return " / ".join(self._stderr)[-500:] or "오류 내용 없음"

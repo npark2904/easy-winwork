@@ -10,7 +10,9 @@ Rectangle {
     signal openMapEditor()
     ColumnLayout {
         anchors.fill: parent; anchors.margins: 12; spacing: 10
-        AppButton { Layout.fillWidth: true; text: "새 대화"; iconName: "plus"; primary: true; onClicked: controller.newChat() }
+        AppButton { Layout.fillWidth: true; text: "새 대화"; iconName: "plus"; primary: true; onClicked: controller.newChat()
+                    ToolTip.visible: hovered; ToolTip.delay: 600
+                    ToolTip.text: "화면의 대화를 비우고 AI의 기억도 비웁니다(입력창에 /clear를 쳐도 같음). 지금 대화는 아래 목록에 남습니다." }
         Text { text: "이전 대화"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily; Layout.topMargin: 4; leftPadding: 4 }
         AppTextField { id: convSearch; objectName: "convSearch"; Layout.fillWidth: true; placeholderText: "대화 검색"; font.family: Theme.fontFamily
                        visible: controller.settingsMap.history_enabled

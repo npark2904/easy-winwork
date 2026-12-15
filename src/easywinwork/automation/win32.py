@@ -1017,6 +1017,42 @@ def clipboard_put(items: list[tuple[int, bytes]]) -> bool:
         CloseClipboard()
 
 
+def png_to_dib(png: bytes) -> bytes | None:
+    """8비트 RGB/RGBA PNG(비월 아님)를 CF_DIB(BITMAPINFOHEADER + 아래에서 위로 BGR 줄)로. 그 밖의 형식은 None."""
+    from ..imgutil import png_decode
+
+    dec = png_decode(png)
+    if dec is None:
+        return None
+    W, H, bpp, rows = dec
+    pad = (4 - (W * 3) % 4) % 4
+    out = bytearray()
+    for line in reversed(rows):
+        bgr = bytearray(W * 3)
+        bgr[0::3] = line[2::bpp]
+        bgr[1::3] = line[1::bpp]
+        bgr[2::3] = line[0::bpp]
+        out += bgr + b"\x00" * pad
+    return struct.pack("<IiiHHIIiiII", 40, W, H, 1, 24, 0, len(out), 2835, 2835, 0, 0) + bytes(out)
+
+
+def clipboard_put_image(data: bytes, mime: str = "image/png") -> bool:
+    """그림을 클립보드에 넣는다: PNG 형식(오피스·브라우저가 받음) + 가능하면 CF_DIB(일반 프로그램)."""
+    items: list[tuple[int, bytes]] = []
+    if mime == "image/png":
+        items.append((RegisterClipboardFormatW("PNG"), data))
+        dib = png_to_dib(data)
+        if dib:
+            items.append((8, dib))  # CF_DIB
+    elif mime == "image/jpeg":
+        items.append((RegisterClipboardFormatW("JFIF"), data))
+    elif mime == "image/gif":
+        items.append((RegisterClipboardFormatW("GIF"), data))
+    if not items:
+        return False
+    return clipboard_put(items)
+
+
 def clipboard_put_text(text: str) -> bool:
     return clipboard_put([(CF_UNICODETEXT, (text + "\0").encode("utf-16-le"))])
 

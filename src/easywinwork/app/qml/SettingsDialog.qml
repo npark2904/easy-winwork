@@ -179,6 +179,12 @@ Dialog {
                     Label { text: "엑셀에 코드 실행" }
                     AppSwitch { checked: dlg.s.allow_excel_code; onToggled: controller.setSetting("allow_excel_code", checked)
                              text: checked ? "허용(실행마다 승인)" : "차단(읽기·셀 쓰기만)" }
+                    Label { text: "웹 페이지에 코드 실행" }
+                    AppSwitch { objectName: "setWebCode"; checked: dlg.s.allow_web_code; onToggled: controller.setSetting("allow_web_code", checked)
+                             text: checked ? "허용(실행마다 승인)" : "차단(웹 도구만)" }
+                    Label { text: "워드·파워포인트·원노트에 코드 실행" }
+                    AppSwitch { objectName: "setComCode"; checked: dlg.s.allow_com_code; onToggled: controller.setSetting("allow_com_code", checked)
+                             text: checked ? "허용(실행마다 승인)" : "차단" }
                     Label { text: "실제 키보드·마우스 입력" }
                     AppSwitch { objectName: "setRealInput"; checked: dlg.s.allow_real_input; onToggled: controller.setSetting("allow_real_input", checked)
                              text: checked ? "허용(창이 앞으로 나옴)" : "금지(창 메시지만)" }

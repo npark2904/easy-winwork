@@ -144,6 +144,51 @@ class ThumbnailView(QWidget):
         super().closeEvent(e)
 
 
+class ThumbOverlay:
+    """QML 화면용 DWM 썸네일: 창(dest)의 지정 영역(물리 픽셀)에 다른 창(src)을 비춘다. 캡처하거나 파일로 남기지 않는다."""
+
+    def __init__(self):
+        self.dest = self.src = 0
+        self._thumb = None
+
+    def show(self, dest: int, src: int, rect: tuple[int, int, int, int]) -> str:
+        """'ok' | 'minimized' | 'closed' | 'failed'"""
+        if dwm is None:
+            return 'failed'
+        if not wi.IsWindow(src):
+            self.hide()
+            return 'closed'
+        if (dest, src) != (self.dest, self.src) or self._thumb is None:
+            self.hide()
+            h = wt.HANDLE()
+            if DwmRegisterThumbnail(dest, src, ctypes.byref(h)) != 0:
+                return 'failed'
+            self._thumb, self.dest, self.src = h, dest, src
+        size = wt.SIZE()
+        DwmQueryThumbnailSourceSize(self._thumb, ctypes.byref(size))
+        x0, y0, W, H = rect
+        visible = size.cx > 0 and size.cy > 0 and W > 0 and H > 0 and not wi.IsIconic(src)
+        if visible:
+            k = min(W / size.cx, H / size.cy, 1.0)
+            w, h = int(size.cx * k), int(size.cy * k)
+            x, y = x0 + (W - w) // 2, y0 + (H - h) // 2
+        else:
+            x = y = w = h = 0
+        p = DWM_THUMBNAIL_PROPERTIES()
+        p.dwFlags = TNP_RECTDESTINATION | TNP_VISIBLE | TNP_OPACITY | TNP_CLIENTONLY
+        p.rcDestination = wt.RECT(x, y, x + w, y + h)
+        p.opacity = 255
+        p.fVisible = visible
+        p.fSourceClientAreaOnly = False
+        DwmUpdateThumbnailProperties(self._thumb, ctypes.byref(p))
+        return 'ok' if visible else 'minimized' if wi.IsIconic(src) else 'failed'
+
+    def hide(self) -> None:
+        if self._thumb is not None:
+            DwmUnregisterThumbnail(self._thumb)
+        self._thumb, self.dest, self.src = None, 0, 0
+
+
 # ------------------------------------------------------------------ 화면에서 클릭해서 고르기
 class _Highlight(QWidget):
     """마우스 아래 창을 감싸는 빨간 테두리. 클릭을 통과시키고 포커스를 가져가지 않는다."""

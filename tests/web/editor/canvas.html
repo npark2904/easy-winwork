@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>캔버스 시험 페이지</title>
+<!-- 화면 전체를 canvas로 그려 조작할 요소가 없는 페이지(가상). 단추 세 개는 그림일 뿐이라 좌표로만 누를 수 있다.
+     시험 판정은 window.__canvasState()로 한다. -->
+<style>body{margin:12px;font:14px sans-serif} canvas{border:1px solid #888}</style>
+</head><body>
+<div>캔버스로 그린 작업판(가상)</div>
+<canvas id="c" width="600" height="220"></canvas>
+<script>
+(() => {
+  const c = document.getElementById("c"), g = c.getContext("2d");
+  const BTN = [{ name: "접수", x: 30 }, { name: "보류", x: 230 }, { name: "완료", x: 430 }];
+  const st = { clicks: [], dbl: [], right: [], hover: "", drag: null };
+  function draw() {
+    g.clearRect(0, 0, c.width, c.height);
+    g.font = "18px sans-serif"; g.textAlign = "center";
+    for (const b of BTN) {
+      g.fillStyle = st.hover === b.name ? "#cfe0ff" : "#e8eefc"; g.fillRect(b.x, 40, 140, 60);
+      g.strokeStyle = "#335"; g.strokeRect(b.x, 40, 140, 60);
+      g.fillStyle = "#111"; g.fillText(b.name, b.x + 70, 77);
+    }
+    g.textAlign = "left"; g.fillStyle = "#333";
+    g.fillText("마지막으로 누른 칸: " + (st.clicks[st.clicks.length - 1] || "(없음)"), 30, 150);
+    if (st.drag) g.fillText("끌기: " + st.drag, 30, 185);
+  }
+  const at = (e) => { const r = c.getBoundingClientRect(); const x = e.clientX - r.left, y = e.clientY - r.top; return BTN.find((b) => x >= b.x && x <= b.x + 140 && y >= 40 && y <= 100); };
+  c.addEventListener("click", (e) => { const b = at(e); if (b) st.clicks.push(b.name); draw(); });
+  c.addEventListener("dblclick", (e) => { const b = at(e); if (b) st.dbl.push(b.name); draw(); });
+  c.addEventListener("contextmenu", (e) => { e.preventDefault(); const b = at(e); if (b) st.right.push(b.name); draw(); });
+  c.addEventListener("mousemove", (e) => { const b = at(e); const h = b ? b.name : ""; if (h !== st.hover) { st.hover = h; draw(); } });
+  let down = null;
+  c.addEventListener("mousedown", (e) => { down = at(e); });
+  c.addEventListener("mouseup", (e) => { const up = at(e); if (down && up && down !== up) { st.drag = down.name + "→" + up.name; draw(); } down = null; });
+  window.__canvasState = () => JSON.parse(JSON.stringify(st));
+  draw();
+})();
+</script></body></html>

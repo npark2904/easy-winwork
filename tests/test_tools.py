@@ -17,7 +17,7 @@ import pytest
 from conftest import MockApp, wait_until
 from easywinwork.automation import win32 as w
 from easywinwork.automation.client import VENV32_PY, launch_worker
-from easywinwork.automation.safety import ActionLog, Approvals
+from easywinwork.automation.safety import ActionLog, Approvals, read_action_log
 from easywinwork.automation.screenmap import load_app
 from easywinwork.automation.tools import Toolbox
 
@@ -188,11 +188,13 @@ def test_send_timeout_on_hung_window():
     assert time.time() - t < 1.0
 
 
-def test_action_log_masks_token(mock: MockApp, tmp_path):
+def test_action_log_is_sealed_and_masks_token(mock: MockApp, tmp_path):
     tb = toolbox(mock, log=ActionLog(tmp_path / "logs"))
     tb.call("set_field", {"field": "Style No", "value": "LOG-1"})
     tb.call("click", {"button": "등록", "approval": "secret-token"})
-    lines = [json.loads(x) for f in (tmp_path / "logs").glob("*.jsonl") for x in f.read_text(encoding="utf-8").splitlines()]
+    raw = "".join(f.read_text(encoding="utf-8") for f in (tmp_path / "logs").glob("*.jsonl"))
+    assert "LOG-1" not in raw and "secret-token" not in raw  # 입력값은 암호화되어 평문으로 남지 않는다
+    lines = [r for f in (tmp_path / "logs").glob("*.jsonl") for r in read_action_log(f)]
     assert [x["tool"] for x in lines] == ["set_field", "click"]
     assert lines[0]["ok"] and lines[0]["args"]["value"] == "LOG-1"
     assert lines[1]["args"]["approval"] == "***" and "secret-token" not in json.dumps(lines)

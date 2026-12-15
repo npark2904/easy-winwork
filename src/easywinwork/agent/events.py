@@ -21,6 +21,7 @@ TOOL_END = "tool_end"
 ASK = "ask"  # 질문 카드
 APPROVE = "approve"  # 승인 카드
 PICK = "pick"  # 지정 카드
+WINDOW_ASK = "window_ask"  # 창 고르기 카드(request_window)
 IMAGE = "image"  # 이미지 카드
 NOTICE = "notice"
 USAGE = "usage"
@@ -30,7 +31,7 @@ PROGRESS = "progress"  # 일괄 처리 진행: done/total/label (총 개수를 �
 ERROR = "error"
 CARD_STATE = "card_state"  # 카드가 닫힘: answered | cancelled | expired
 
-CARD_KINDS = (ASK, APPROVE, PICK)
+CARD_KINDS = (ASK, APPROVE, PICK, WINDOW_ASK)
 
 # ---- UI -> 코어 명령 (UI가 GuiIO / 컨트롤러의 같은 이름 메서드를 부른다)
 COMMANDS = ("send", "answer", "decide", "pick_result", "stop", "select_target", "new_chat")

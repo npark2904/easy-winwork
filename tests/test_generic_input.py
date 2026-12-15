@@ -82,6 +82,11 @@ def test_multiline_goes_into_standard_box_without_enter_or_approval(box):
 def test_multiline_that_needs_enter_keys_asks_once_with_full_text(box):
     g, n = box
     args = {"text": "안녕하세요\n확인 부탁드립니다", "control": n["button"]}
+    g.allow_real = False
+    r = g.call("win_type", args)  # 표준 입력칸이 아닌 곳의 줄바꿈은 창 메시지로 안 된다 → 글자를 넣기 전에 실제 입력이 필요하다고 알린다
+    assert r["error"]["code"] == "needs_foreground" and r["error"]["retry_real"], r
+    g.allow_real = True
+    args["paste"] = False  # 붙여넣기면 Enter 키를 누르지 않아 승인이 없다. 키로 누를 때만 글 전체를 보여 주고 승인
     r = g.call("win_type", args)
     assert r["error"]["code"] == "needs_approval", r
     detail = "\n".join(r["error"]["detail"])
@@ -89,7 +94,10 @@ def test_multiline_that_needs_enter_keys_asks_once_with_full_text(box):
     token = g.approvals.issue(r["error"]["action"], "")
     other = g.call("win_type", dict(args, text="다른 글\n입니다", approval=token))
     assert other["error"]["code"] == "needs_approval", "승인은 보여 준 글에만 통해야 한다"
-    assert g.call("win_type", dict(args, approval=g.approvals.issue(r["error"]["action"], "")))["ok"]
+    done = g.call("win_type", dict(args, approval=g.approvals.issue(r["error"]["action"], "")))
+    if done.get("ok") is False and done["error"]["code"] in ("foreground_failed", "user_busy", "user_interrupted"):
+        pytest.skip("이 PC에서 시험 창을 맨 앞으로 가져오지 못함")
+    assert done["ok"], done
 
 
 def test_delete_in_standard_box_needs_no_approval(box):

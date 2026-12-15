@@ -4,7 +4,7 @@
   const ok = (name, cond, extra) => { out.checks.push(name); if (!cond) out.failed.push(name + (extra ? " :: " + JSON.stringify(extra) : "")); };
   try {
     const A = globalThis.__eww;
-    ok("loaded", !!A && A.version === 2);
+    ok("loaded", !!A && A.version === 3);
     const snap = A.snapshot({});
     ok("snapshot ok", snap.ok && snap.elements.length >= 7, snap.elements.length);
     const by = (label) => snap.elements.find((e) => e.label.includes(label));
@@ -24,6 +24,15 @@
     ok("fill newline refused", A.fill({ ref: buyer.ref, text: "a\nb" }).error.code === "newline");
     ok("fill password refused", A.fill({ ref: pw.ref, text: "x" }).error.code === "secret");
     ok("password untouched", document.getElementById("pw").value === "dummy-secret");
+    {  // CSS로 ●처럼 가린 글 칸(type=text)도 비밀 칸으로 본다
+      const lab = document.createElement("label"); lab.textContent = "보안 번호 ";
+      const css = document.createElement("input"); css.type = "text"; css.id = "csspw"; css.value = "css-secret";
+      css.style.setProperty("-webkit-text-security", "disc"); lab.appendChild(css); document.body.appendChild(lab);
+      const e2 = A.snapshot({}).elements.find((e) => e.label.includes("보안 번호"));
+      ok("css-masked text is secret", e2 && e2.secret === true && e2.value === undefined, e2);
+      ok("css-masked fill refused", e2 && A.fill({ ref: e2.ref, text: "x" }).error.code === "secret");
+      lab.remove();
+    }
     ok("fill on select refused", A.fill({ ref: type.ref, text: "x" }).error.code === "wrong_kind");
     ok("fill memo with newline ok", A.fill({ ref: memo.ref, text: "1줄\n2줄" }).ok);
     const s = A.select({ ref: type.ref, option: "KS K 0850" });

@@ -167,7 +167,8 @@ class ChatController(QObject):
     _rateDone = Signal(int)
     quotaChanged = Signal()
     _quotaDone = Signal(str, object, str)
-    contextChanged = Signal()
+    windowPickerRequested = Signal()  # '창 추가' 팝업(WindowPickerDialog.qml)을 연다
+    windowClicked = Signal(int)  # '화면에서 클릭해서 고르기'로 고른 창(0 = 취소). 팝업이 그 줄을 고른다
     webOpenRequested = Signal()  # 창 추가 대화상자에서 '웹 브라우저 열기'를 골랐다 → 화면이 주소 입력창을 연다
     browserGuideRequested = Signal(str, int, str, str)  # 내 브라우저 설정 안내를 띄운다: (브라우저 종류, 기다리는 창 번호·0이면 설정만, 창 클래스, 창 제목)
     browserStatusChanged = Signal()
@@ -187,7 +188,10 @@ class ChatController(QObject):
         self._progress_total = 0
         self.attach = DictModel(["key", "name", "kind", "size", "state", "note"], self)
         self.use = DictModel(["name", "label", "title", "access", "kind", "alive", "note", "mode"], self)  # 지금 AI가 쓰는 창
-        self.openwins = DictModel(["hwnd", "title", "exe", "cls", "elevated", "badges", "mapped", "label"], self)  # 사용 중이 아닌 열린 창
+        self.openwins = DictModel(["hwnd", "title", "exe", "cls", "elevated", "badges", "minimized", "mapped", "name", "label"], self)  # 사용 중이 아닌 열린 창
+        self._clicked_hwnds: set[int] = set()  # 목록 규칙엔 안 맞지만 '화면에서 클릭해서 고르기'로 고른 창
+        self._thumb = None  # 창 추가 팝업의 실시간 미리보기(DWM)
+        self._clicker = None  # 화면에서 클릭해서 고르기(winpick.ClickPicker)
         self.runlog = DictModel(["ts", "label", "name", "ok", "elapsed", "args", "summary", "write", "done"], self)
         self.io = GuiIO(self._emit)
         self.session = AgentSession(self.io, self.settings)
@@ -201,6 +205,7 @@ class ChatController(QObject):
         self._lister = None  # 열린 창 조회 함수(시험에서 바꿔 끼운다). 기본은 winpick.list_windows
         self._alive = None  # 창이 아직 있는지 확인하는 함수(시험용)
         self._polling = False
+        self._window_cards: list[str] = []  # 답을 기다리는 창 고르기 카드
         self._win_timer = QTimer(self, interval=2500, timeout=self._poll_windows)
         self._store = store
         self.templates = TemplateStore(Path(settings_path).parent / "templates.json" if settings_path else TEMPLATES_PATH)
@@ -227,9 +232,9 @@ class ChatController(QObject):
         self._runner = None
         self._stop_turn = False  # 지금 요청에 중지를 눌렀는가(_pump가 보내기 전에 본다)
         self._reset_pending = False  # 작업 중에 바뀐 설정·AI: 끝나면 연결을 새로 만든다
-        self._ctx_long = False  # 대화가 길어졌다는 안내 띠를 보일지
-        self._ctx_dismissed = False  # 이 대화에서 사용자가 안내를 닫았는지
-        self._need_seed = False  # 다음 요청에 이전 대화 글을 참고용으로 붙인다(옛 대화 이어가기·AI 재연결 뒤)
+        self._need_seed = False  # 다음 요청은 새 AI 연결: CLI 이어받기로 잇고, 안 되면 이전 대화 글을 참고용으로 붙인다
+        self._cli_ref: dict | None = None  # 지금 대화의 AI(CLI) 쪽 대화 번호 {"provider", "id"}: 이어받기(resume)에 쓴다(R2)
+        self._turn_tools = 0  # 이번 요청에서 시작한 도구 수(이어받기가 실패했을 때 다시 보내도 되는지 판단)
         self._started_pump = False
         self._browser_rows: list[dict] = []  # 내 브라우저 연결 상태(설정 안내·마법사가 읽는다)
         self._web_access: dict[int, str] = {}  # 연결을 기다리는 창 → 연결한 뒤의 권한(없으면 조작)
@@ -285,36 +290,7 @@ class ChatController(QObject):
     # ----------------------------------------------------------------- 속성
     def _get_busy(self): return self._busy
 
-    # ---- 대화가 길어졌을 때 안내(너무 일찍 뜨지 않게: 요청 한 번의 입력이 10만 토큰을 넘으면 Haiku 단가가 약 5배라 그 직전에 알린다)
-    CONTEXT_WARN_TOKENS = 80_000
-    CONTEXT_WARN_GEMINI = 40_000  # Gemini는 캐시가 덜 걸려 긴 대화가 구독 한도를 빨리 깎는다
-
-    def _get_ctx_long(self): return self._ctx_long
-    contextLong = Property(bool, _get_ctx_long, notify=contextChanged)
-
-    def _set_ctx(self, on: bool) -> None:
-        if on != self._ctx_long:
-            self._ctx_long = on
-            self.contextChanged.emit()
-
-    @Slot()
-    def dismissContextHint(self) -> None:
-        self._ctx_dismissed = True
-        self._set_ctx(False)
-
-    @Slot()
-    def compactChat(self) -> None:
-        """대화 정리: 화면의 대화는 그대로 두고 AI의 기억만 비운 뒤, 다음 요청에 이전 대화 글(내 말·AI 답, 최근 6,000자)을 요약처럼 붙여 이어간다.
-        도구 결과·화면 읽기 내용이 빠져서 다음 요청부터 입력이 크게 줄어든다."""
-        if self._busy:
-            self.toast.emit("요청을 처리하는 중입니다. 끝난 뒤에 정리하세요.")
-            return
-        self.core.put(("reset",))
-        self._need_seed = True
-        self._ctx_dismissed = False
-        self._set_ctx(False)
-        self._add(kind="notice", level="info",
-                  text="대화를 정리했습니다. AI의 기억을 비우고, 다음 요청에 지금까지의 대화 글만 요약처럼 붙여 이어갑니다(화면 읽기·도구 결과는 빠져 비용이 줄어듭니다).")
+    # 대화가 길어지면 CLI가 스스로 정리한다(자동 정리, R2). 앱은 띠·정리 단추를 두지 않고, 정리됐다는 알림만 보인다.
     busy = Property(bool, _get_busy, notify=busyChanged)
 
     def _get_precise(self): return self._precise
@@ -606,7 +582,7 @@ class ChatController(QObject):
         model, precise = providers.current_models(s)
         return {"model": model, "effort": s.effort, "model_precise": precise, "auto_escalate": s.auto_escalate, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
-                "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "allow_clipboard_paste": s.allow_clipboard_paste, "allow_general_browser": s.allow_general_browser, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
+                "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "allow_web_code": s.allow_web_code, "allow_com_code": s.allow_com_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "allow_clipboard_paste": s.allow_clipboard_paste, "allow_general_browser": s.allow_general_browser, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "theme": s.theme, "font_scale": s.font_scale,
                 "always_on_top": s.always_on_top, "notify": s.notify, "plan_first": s.plan_first, "usd_krw": self._rate_of(s), "usd_krw_manual": s.usd_krw_manual,
                 "usd_krw_auto": s.usd_krw_auto, "usd_krw_date": s.usd_krw_date}
@@ -674,6 +650,17 @@ class ChatController(QObject):
                 self._store = None
                 self.toast.emit("대화 기록 저장소를 열지 못했습니다: %s" % type(e).__name__)
         self._refresh_convs()
+        days = self.settings.retention_days
+
+        def purge_cli() -> None:  # 두 CLI가 저장한 대화 중 보관 기간이 지난 것(SDK 경로에서는 CLI가 스스로 지우지 않음)
+            try:
+                from ..agent.backends import providers
+
+                providers.purge_sessions(days)
+            except Exception:  # noqa: BLE001 - 정리 실패가 앱 시작을 막지 않는다
+                pass
+
+        threading.Thread(target=purge_cli, name="purge-cli-sessions", daemon=True).start()
 
     def _refresh_convs(self) -> None:
         self.convs.clear()
@@ -750,7 +737,9 @@ class ChatController(QObject):
         if k == E.PROGRESS:
             self._set_progress(int(d.get("done", 0)), int(d.get("total", 0)))
             return
-        if k in (E.ASK, E.APPROVE, E.PICK):
+        if k == E.WINDOW_ASK:
+            self._window_cards.append(d.get("card_id", ""))
+        if k in E.CARD_KINDS:
             self._attention("EasyWinWork", "확인이 필요합니다. 창을 열어 답해 주세요.")
         if k == E.TURN_START:
             self._set_progress(0, 0)
@@ -780,12 +769,15 @@ class ChatController(QObject):
                 self._msg_rows.pop(mid, None)
                 self._msg_text.pop(mid, None)
         elif k == E.TOOL_START:
+            self._turn_tools += 1
             self._on_tool_start(d)
         elif k == E.TOOL_END:
             self._on_tool_end(d)
         elif k in E.CARD_KINDS:
             self._on_card(k, d)
         elif k == E.CARD_STATE:
+            if d.get("card_id") in self._window_cards:
+                self._window_cards.remove(d.get("card_id"))
             row = self.chat.find("cardId", d.get("card_id"))
             if row >= 0:
                 self.chat.update(row, state=d.get("state"), summary=d.get("summary", ""))
@@ -794,6 +786,15 @@ class ChatController(QObject):
             self._add(kind="image", imageId=key, text=d.get("caption", ""))
         elif k == E.NOTICE:
             self._add(kind="notice", text=d.get("text", ""), level=d.get("level", "warn"))
+        elif k == "cli_session":  # AI(CLI) 쪽 대화 번호가 정해짐: 이 대화를 나중에 이어받을 수 있게 저장한다
+            ref = {"provider": d.get("provider", ""), "id": d.get("id", "")}
+            if ref != self._cli_ref:
+                self._cli_ref = ref
+                if self._store is not None and self._conv_id not in (None, "memory"):
+                    try:
+                        self._store.set_cli_session(self._conv_id, ref)
+                    except Exception:  # noqa: BLE001 - 저장을 못 해도 대화는 계속된다(다음에 대화 글로 잇는다)
+                        pass
         elif k == E.ERROR:
             self._end_progress()
             self._add(kind="error", text=d.get("text", ""))
@@ -810,10 +811,6 @@ class ChatController(QObject):
                 if models:  # 답변마다 어느 모델이 처리했는지 작게 표시(정밀로 이어갔으면 둘 다)
                     txt += " · 모델 " + " → ".join(model_label(m) for m in models)
                 self._add(kind="footer", text=txt)
-                # 문맥 크기: 마지막 호출 값을 알면 그것(Gemini), 모르면 요청 안의 왕복 평균(실제보다 작게 나와 안내가 늦게 뜬다)
-                context = last or inp / max(1, int(d.get("num_turns", 1) or 1))
-                if context >= (self.CONTEXT_WARN_GEMINI if last else self.CONTEXT_WARN_TOKENS) and not self._ctx_dismissed:
-                    self._set_ctx(True)
                 if self.usage is not None:
                     try:
                         by_model = d.get("by_model") or {providers.current_models(self.settings)[0]: t}
@@ -939,6 +936,10 @@ class ChatController(QObject):
         text = text.strip()
         if self._busy or self._read_only:
             return False
+        if text.lower() in ("/clear", "/지우기") and not self.attach.items:  # CLI의 /clear처럼: 화면 대화와 AI 기억을 비운다(= 새 대화)
+            self.newChat()
+            self.toast.emit("대화를 지웠습니다. AI의 기억도 비웠습니다(지운 대화는 왼쪽 목록에 남습니다).")
+            return True
         ready = [self._prepared[a["key"]] for a in self.attach.items if a["key"] in self._prepared]
         if any(a["state"] == "읽는 중" for a in self.attach.items):
             self.toast.emit("첨부 파일을 읽는 중입니다. 잠시 후 다시 보내세요.")
@@ -946,7 +947,13 @@ class ChatController(QObject):
         if not text and not ready:
             return False
         self._ensure_conversation()  # 사용 중인 창이 없어도 보낸다: AI가 request_window로 어느 창인지 묻는다
-        seed = self._recap() if self._need_seed else ""  # 이번 요청 앞까지의 대화(TURN_START 전에 만든다)
+        # 새 AI 연결로 이어가야 할 때: 같은 제공사의 CLI 대화 번호가 있으면 이어받기(resume), 실패하면 이전 대화 글(seed)을 붙인다
+        seed, resume = "", ""
+        if self._need_seed:
+            seed = self._recap()  # 이번 요청 앞까지의 대화(TURN_START 전에 만든다)
+            ref = self._cli_ref
+            if ref and ref.get("id") and ref.get("provider") == self.settings.ai_provider:
+                resume = str(ref["id"])
         self._need_seed = False
         if self._title == "새 대화":
             self._title = " ".join((text or ready[0].att.name).split())[:30]
@@ -980,11 +987,12 @@ class ChatController(QObject):
         if precise:
             self.preciseChanged.emit()
         self._stop_turn = False  # 이 요청에 대한 중지 표시(연결 중에 눌러도 보내지 않게)
-        self.core.put(("turn", req, imgs, seed, precise))
+        self._turn_tools = 0
+        self.core.put(("turn", req, imgs, seed, precise, resume))
         self._refresh_convs()
         return True
 
-    RECAP_MAX_CHARS = 6000  # 이어가기 때 AI에 다시 전달하는 이전 대화 글의 상한(토큰 절약: 최근 것부터 채운다)
+    RECAP_MAX_CHARS = 6000  # 이어받기(resume)가 안 될 때만 AI에 다시 전달하는 이전 대화 글의 상한(최근 것부터 채운다)
 
     def _recap(self) -> str:
         """화면의 이전 대화(내 말·AI 답·카드 결과)를 AI에게 참고용으로 줄 글로 만든다. 도구 호출 내용·첨부 내용은 넣지 않는다."""
@@ -1030,26 +1038,61 @@ class ChatController(QObject):
                 continue
             if kind == "turn":
                 try:
-                    if self._runner is None:
-                        self._runner = self.session.make_runner(stream=True, dynamic=True)
-                        await self._runner.start()
+                    seed = cmd[3] if len(cmd) > 3 else ""
+                    resume = cmd[5] if len(cmd) > 5 else ""
+                    precise = bool(len(cmd) > 4 and cmd[4])
+                    fresh = self._runner is None
+                    resumed = False
+                    if fresh:
+                        resumed = await self._open_runner(resume)
                     if self._stop_turn:  # AI에 연결하는 사이 사용자가 중지했다: 보내지 않는다(워커도 멈춘 채로 둔다)
                         continue
                     await asyncio.to_thread(self.session.resume_workers)
-                    seed = cmd[3] if len(cmd) > 3 else ""
-                    body = (seed + cmd[1]) if seed else cmd[1]
-                    if len(cmd) > 4 and cmd[4]:
-                        await self._runner.send(body, cmd[2], precise=True)  # 정밀 단추를 켜고 보낸 요청
-                    else:
-                        await self._runner.send(body, cmd[2])
+                    body = cmd[1] if resumed else ((seed + cmd[1]) if seed else cmd[1])
+                    try:
+                        await self._runner.send(body, cmd[2], precise=precise)
+                    except Exception:
+                        # 이어받은 대화가 첫 요청에서 바로 실패(도구를 하나도 부르기 전): 새 대화로 다시 연결해 대화 글을 붙여 한 번 더 보낸다
+                        if not (resumed and self._turn_tools == 0 and not self._stop_turn):
+                            raise
+                        await self._close_runner()
+                        await self._open_runner("")
+                        self._emit(E.make(E.NOTICE, level="info", text="이전 AI 대화를 이어받지 못해, 지금까지의 대화 글을 참고로 붙여 새로 이어갑니다."))
+                        await self._runner.send((seed + cmd[1]) if seed else cmd[1], cmd[2], precise=precise)
+                    self._note_cli_session()
                 except Exception as e:  # noqa: BLE001
-                    # 연결이 끊긴 채 남은 Runner를 버린다: 그래야 다음 요청에서 새로 연결한다(AI는 기억을 잃으므로 대화 글을 다시 전달)
+                    # 연결이 끊긴 채 남은 Runner를 버린다: 다음 요청에서 새로 연결해 같은 CLI 대화를 이어받는다(안 되면 대화 글로)
+                    self._note_cli_session()
                     await self._close_runner()
                     self._need_seed = True
-                    self._emit(E.make(E.ERROR, text="AI 연결 오류: %s: %s. 다음 요청 때 다시 연결하고, 지금까지의 대화 글을 AI에 다시 전달해 이어갑니다."
+                    self._emit(E.make(E.ERROR, text="AI 연결 오류: %s: %s. 다음 요청 때 다시 연결해 이 대화를 이어갑니다."
                                       % (type(e).__name__, e)))
                 finally:
                     self._turnFinished.emit()
+
+    async def _open_runner(self, resume: str) -> bool:
+        """새 AI 연결을 연다. resume(CLI 대화 번호)이 있으면 먼저 이어받기를 해 보고, 안 되면 새 대화로 연다. 이어받았으면 True."""
+        if resume:
+            r = self.session.make_runner(stream=True, dynamic=True, resume=resume)
+            try:
+                await r.start()
+                self._runner = r
+                return True
+            except Exception:  # noqa: BLE001 - 기록이 지워졌거나 다른 PC: 새 대화 + 대화 글로 잇는다
+                try:
+                    await r.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._emit(E.make(E.NOTICE, level="info", text="이전 AI 대화를 이어받지 못해, 지금까지의 대화 글을 참고로 붙여 새로 이어갑니다."))
+        self._runner = self.session.make_runner(stream=True, dynamic=True)
+        await self._runner.start()
+        return False
+
+    def _note_cli_session(self) -> None:
+        """(작업 스레드) 지금 연결의 CLI 대화 번호를 화면 쪽에 알린다. 화면 쪽이 지금 대화에 저장한다."""
+        sid = str(getattr(self._runner, "session_ref", "") or "") if self._runner is not None else ""
+        if sid:
+            self._emit(E.make("cli_session", provider=self.settings.ai_provider, id=sid))
 
     async def _close_runner(self) -> None:
         r, self._runner = self._runner, None
@@ -1092,6 +1135,18 @@ class ChatController(QObject):
     @Slot(str, str)
     def answer(self, card_id: str, text: str) -> None:
         self.io.answer(card_id, text)
+
+    @Slot(str, str, str)
+    def answerWindow(self, card_id: str, value: str, label: str) -> None:
+        """창 고르기 카드의 답: 후보 id / up:<이름> / __none__ / __refresh__."""
+        if value == "__refresh__":
+            self._poll_windows()
+        self.io.window_answer(card_id, value, label)
+
+    @Slot()
+    def pickWindowForCard(self) -> None:
+        """창 고르기 카드의 '미리 보며 고르기': '창 추가' 팝업을 열고, 거기서 고른 창을 카드의 답으로 쓴다(useWindow)."""
+        self.addWindowDialog()
 
     @Slot(str, bool, str)
     @Slot(str, bool, str, str)
@@ -1196,6 +1251,9 @@ class ChatController(QObject):
         used = {t.hwnd: t for t in self.session.targets if t.hwnd}
         closed = [t for t in self.session.targets if t.hwnd and not self._is_alive(t.hwnd)]
         for t in closed:
+            if self.session.execu is not None:  # 다음 창 고르기 카드가 "작업하던 창이 닫혔습니다"로 묻고 같은 프로그램을 추천한다
+                old = next((r for r in self.openwins.items if r["hwnd"] == t.hwnd), None)
+                self.session.execu.note_closed(t.name, old["exe"] if old else "")
             self.session.remove_target(t.name)
             self._add(kind="notice", level="warn",
                       text="'%s' 창이 닫혀서 사용 중인 창 목록에서 뺐습니다(대화는 그대로 이어집니다). 다시 열면 '＋ 창 추가'로 다시 고르세요." % t.name)
@@ -1206,19 +1264,9 @@ class ChatController(QObject):
             t = used.get(w.hwnd)
             if t is not None and w.title and w.title != t.title:
                 t.title, retitled = w.title, True
-        rows = []
-        known = _known_apps_cache()
-        for w in wins:
-            if w.hwnd in used:
-                continue
-            app = find_app_for_window(w.cls, w.title)
-            rows.append({"hwnd": int(w.hwnd), "title": w.title or "(제목 없음)", "exe": w.exe_name, "cls": w.cls,
-                         "elevated": bool(w.elevated), "badges": " · ".join(w.badges()),
-                         "mapped": (known.get(app, {}).get("title", app) if app else ""),
-                         "label": "%s — %s" % (w.title or "(제목 없음)", w.exe_name)})
-        rows.sort(key=lambda r: not r["mapped"])  # 화면 지도가 있는 프로그램을 위로(나머지는 화면 위쪽 창 순서 유지)
-        if [r["hwnd"] for r in rows] != [r["hwnd"] for r in self.openwins.items] or \
-                [r["title"] for r in rows] != [r["title"] for r in self.openwins.items]:
+        rows = self.session.window_choices(wins + [w for w in self._extra_wins() if w.hwnd not in {x.hwnd for x in wins}],
+                                           _known_apps_cache())  # '@' 목록·창 추가 팝업·request_window가 같은 함수(R11)
+        if rows != self.openwins.items:
             self.openwins.clear()
             for r in rows:
                 self.openwins.append(r)
@@ -1276,6 +1324,9 @@ class ChatController(QObject):
         row = next((r for r in self.openwins.items if r["hwnd"] == hwnd), None)
         if row is None:
             self.toast.emit("그 창은 이미 닫혔거나 목록에 없습니다.")
+            return
+        if self._window_cards:  # AI가 창을 묻는 중이면 팝업에서 고른 창을 그 질문의 답으로 쓴다(권한은 AI가 요청한 대로)
+            self.io.window_answer(self._window_cards[-1], str(hwnd), row.get("name") or row["title"])
             return
         # '창 추가'와 같은 절차: Chrome·Edge를 조작으로 고르면 내 브라우저 연결(허용 창)이나 설정 안내로 간다
         if access == "write" and self._my_browser_flow(SimpleNamespace(hwnd=hwnd, cls=row["cls"], title=row["title"])):
@@ -1345,32 +1396,74 @@ class ChatController(QObject):
             if not q or q in r["name"].casefold() or q in r["title"].casefold():
                 out.append({"kind": "use", "hwnd": 0, "name": r["name"], "label": r["label"],
                             "sub": "사용 중", "access": r["access"], "actions": ["write", "read", "release"]})
-        for r in self.openwins.items:
+        for r in self.openwins.items:  # 창 추가 팝업과 같은 목록·같은 순서·같은 이름(R11). 개수를 자르지 않는다(목록이 스크롤됨)
             if not q or q in r["title"].casefold() or q in r["exe"].casefold() or q in r["mapped"].casefold():
-                app = find_app_for_window(r["cls"], r["title"])
-                program = self.session.window_name(r["hwnd"], app) or app or ""
-                name = self.session.unique_name(self.session.display_name(r["title"], program))
-                sub = r["exe"] + (("  ·  화면 지도: " + r["mapped"]) if r["mapped"] else "")
-                out.append({"kind": "open", "hwnd": r["hwnd"], "name": name, "label": name,
+                sub = r["exe"] + (("  ·  화면 지도: " + r["mapped"]) if r["mapped"] else "") + ("  ·  최소화" if r["minimized"] else "")
+                out.append({"kind": "open", "hwnd": r["hwnd"], "name": r["name"], "label": r["name"],
                             "sub": sub, "access": "write", "actions": ["write", "read"]})
-        return out[:8]
+        return out
 
     @Slot()
     def addWindowDialog(self) -> None:
-        """'창 추가': 열린 창 목록 + 실시간 미리보기 + 화면에서 직접 찍기가 한 화면에 있는 선택기."""
-        from .target_dialog import TargetDialog
+        """'창 추가': QML 팝업(WindowPickerDialog)을 연다. 목록은 '@' 목록과 같은 openwins(R11).
+        고르면 화면이 useWindow(hwnd, 'read'|'write')를, 웹 브라우저 열기는 webOpenRequested를 부른다."""
+        self._poll_windows()
+        self.windowPickerRequested.emit()
 
-        used = {t.hwnd for t in self.session.targets if t.hwnd}
-        res = TargetDialog.choose(exclude_hwnds=used)
-        if res is None:
-            return
-        win, access = res
-        if access == "web":
-            self.webOpenRequested.emit()
-            return
-        if access == "write" and self._my_browser_flow(win):
-            return
-        self.attachWindow(win.hwnd, win.cls, win.title, bool(win.elevated), access)
+    @Slot(result=bool)
+    def pickWindowByClick(self) -> bool:
+        """'화면에서 클릭해서 고르기': 화면 전체 덮개를 씌우고 사용자가 클릭한 창을 windowClicked(hwnd)로 알린다(취소면 0).
+        목록 규칙에 안 맞는 창이어도 목록에 더한다."""
+        try:
+            from ..winpick.picker import ClickPicker
+        except Exception:  # noqa: BLE001 - 시험 환경 등
+            return False
+        if self._clicker is None:
+            self._clicker = ClickPicker(self)
+            self._clicker.picked.connect(self._on_window_clicked)
+            self._clicker.cancelled.connect(lambda: self.windowClicked.emit(0))
+        QTimer.singleShot(250, self._clicker.start)  # 앱 창이 내려간 뒤에 덮개를 씌운다
+        return True
+
+    def _on_window_clicked(self, hwnd: int) -> None:
+        self._clicked_hwnds.add(int(hwnd))
+        self._poll_windows()
+        self.windowClicked.emit(int(hwnd))
+
+    def _extra_wins(self) -> list:
+        from ..winpick.wininfo import window_info
+
+        out = []
+        for h in list(self._clicked_hwnds):
+            if not self._is_alive(h):
+                self._clicked_hwnds.discard(h)
+                continue
+            try:
+                out.append(window_info(h))
+            except OSError:
+                self._clicked_hwnds.discard(h)
+        return out
+
+    @Slot(QObject, int, float, float, float, float, result=str)
+    def previewWindow(self, window, hwnd: int, x: float, y: float, w: float, h: float) -> str:
+        """창 추가 팝업의 실시간 미리보기. 앱 창(window)의 (x,y,w,h) 물리 픽셀 영역에 고른 창을 DWM이 비춘다(캡처하지 않음).
+        hwnd 0이면 끈다. 돌려주는 값: 미리보기 대신 보일 안내 글('' = 비추는 중)."""
+        try:
+            from ..winpick.picker import ThumbOverlay
+        except Exception:  # noqa: BLE001
+            return "미리보기를 표시할 수 없습니다"
+        if self._thumb is None:
+            self._thumb = ThumbOverlay()
+        if not hwnd or window is None:
+            self._thumb.hide()
+            return "왼쪽 목록에서 창을 고르세요"
+        try:
+            dest = int(window.winId())
+        except Exception:  # noqa: BLE001
+            return "미리보기를 표시할 수 없습니다"
+        state = self._thumb.show(dest, int(hwnd), (int(x), int(y), int(w), int(h)))
+        return {"ok": "", "minimized": "최소화된 창입니다. 고르면 그대로 추가되고, 작업할 때 AI가 창을 엽니다.",
+                "closed": "창이 닫혔습니다"}.get(state, "미리보기를 표시할 수 없습니다")
 
     # ----------------------------------------------------------------- 내 브라우저에 연결(N1). 명세: doc/WEB_BROWSER.md
     def _browser_status_of(self, kind: str) -> dict:
@@ -1608,10 +1701,9 @@ class ChatController(QObject):
         self._reset_view()
         self._conv_id = None
         self._recorder = HistoryRecorder(None, None, enabled=False)
-        self.core.put(("reset",))  # AI 기억을 비운다
+        self.core.put(("reset",))  # AI 기억을 비운다(다음 요청은 새 CLI 대화)
         self._need_seed = False
-        self._ctx_dismissed = False
-        self._set_ctx(False)
+        self._cli_ref = None
         self._refresh_convs()
 
     def _reset_view(self) -> None:
@@ -1635,9 +1727,8 @@ class ChatController(QObject):
         self._reset_view()
         self._conv_id = cid
         self._recorder = HistoryRecorder(None, None, enabled=False)
-        self.core.put(("reset",))  # 이전에 하던 AI 연결의 기억은 비운다(아래에서 대화 글로 이어간다)
-        self._ctx_dismissed = False
-        self._set_ctx(False)
+        self.core.put(("reset",))  # 지금 AI 연결은 닫고, 다음 요청 때 이 대화의 CLI 대화를 이어받는다(안 되면 대화 글로)
+        self._cli_ref = self._store.cli_session(cid)
         info = next((c for c in self._store.conversations() if c["id"] == cid), None)
         self._title = (info["title"] if info else "") or "이전 대화"
         self.titleChanged.emit()
@@ -1668,7 +1759,7 @@ class ChatController(QObject):
                                   "payload": payload, "summary": d.get("summary", "")})
             elif k in ("notice", "error"):
                 self.chat.append({"kind": k, "text": d.get("text", ""), "level": "info"})
-        # 이어가기: 같은 대화에 계속 기록하고, 다음 요청 때 AI에게 이전 대화 글을 참고용으로 다시 전달한다
+        # 이어가기: 같은 대화에 계속 기록하고, 다음 요청 때 CLI의 이어받기로 잇는다(안 되면 이전 대화 글을 참고용으로 전달)
         self._set("_read_only", False, self.readOnlyChanged)
         self._need_seed = True
         if self._store is not None and self.settings.history_enabled:
@@ -1677,7 +1768,8 @@ class ChatController(QObject):
         self._refresh_convs()
         self.scrollToEnd.emit()
         self._add(kind="notice", level="info",
-                  text="이전 대화를 불러왔습니다. 이어서 요청하면 AI가 위 대화 글을 참고합니다. 이전에 쓰던 창과 첨부 파일은 연결되어 있지 않으니 필요하면 다시 추가하세요.")
+                  text="이전 대화를 불러왔습니다. 이어서 요청하면 AI가 그 대화를 이어받습니다(이어받을 수 없으면 위 대화 글을 참고합니다). "
+                       "이전에 쓰던 창과 첨부 파일은 연결되어 있지 않으니 필요하면 다시 추가하세요.")
 
     @Slot(str)
     def deleteConversation(self, cid: str) -> None:
@@ -1686,6 +1778,7 @@ class ChatController(QObject):
         if cid == self._conv_id and self._busy:  # 지우면 그 뒤 기록이 지운 대화 이름으로 계속 쌓인다
             self.toast.emit("AI가 작업 중인 대화는 지울 수 없습니다. 끝나거나 중지한 뒤 지우세요.")
             return
+        self._forget_cli([self._store.cli_session(cid)])
         self._store.delete(cid)
         if cid == self._conv_id:
             self.newChat()
@@ -1697,11 +1790,20 @@ class ChatController(QObject):
             self.toast.emit("AI가 작업 중일 때는 대화 기록을 지울 수 없습니다. 끝나거나 중지한 뒤 지우세요.")
             return
         if self._store is not None:
+            self._forget_cli(self._store.cli_sessions())
             self._store.delete_all()
         if self._conv_id not in (None, "memory"):
             self.newChat()
         self._refresh_convs()
         self.toast.emit("저장된 대화를 모두 지웠습니다.")
+
+    def _forget_cli(self, refs: list) -> None:
+        """앱에서 지운 대화의 CLI 쪽 기록(CLI가 디스크에 저장한 대화)도 지운다."""
+        for ref in refs:
+            try:
+                providers.forget_session(ref)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ----------------------------------------------------------------- 첨부
     @Slot("QVariantList")
@@ -1752,8 +1854,14 @@ class ChatController(QObject):
                             "state": "읽는 중", "note": ""})
 
         def work():
+            nonlocal att
             try:
+                note = ""
+                if att.legacy:  # 옛 형식은 그 PC의 오피스·한글로 새 형식으로 바꿔서 읽는다(T3·T7)
+                    att, note = A.convert_legacy(att)
                 pr = A.prepare(att, _qimage_loader, _qimage_shrink)
+                if note:
+                    pr.notes.insert(0, note)
                 pr.meta = S.describe(Path(att.path), att.kind)  # 목록 정보(시트 이름 등)도 여기서 미리 만든다
                 self._attReady.emit(key, pr, "")
             except Exception as e:  # noqa: BLE001

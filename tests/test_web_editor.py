@@ -29,7 +29,7 @@ RICH = ("<h1>시험 제목</h1><p>첫 문단 <strong>굵게</strong>와 <a href=
         "<ul><li>항목 하나</li><li>항목 둘</li></ul>"
         "<table><tr><th>이름</th><th>수량</th></tr><tr><td>가상상사</td><td>3</td></tr><tr><td>예시무역</td><td>5</td></tr></table>"
         "<pre>print('코드')</pre>")
-EXPECT = {"headings": 1, "list_items": 2, "tables": 1, "rows": 3, "links": 1, "code_blocks": 1, "quotes": 0}
+EXPECT = {"headings": 1, "list_items": 2, "tables": 1, "rows": 3, "links": 1, "code_blocks": 1, "quotes": 0, "images": 0, "drawings": 0}
 
 
 def serve():

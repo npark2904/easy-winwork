@@ -42,7 +42,7 @@ class FakePage:
             {"ref": 9, "kind": "button", "tag": "button", "label": "삭제", "submit": False},
             {"ref": 10, "kind": "link", "tag": "a", "label": "도움말", "href": "https://example.test/help"},
             {"ref": 11, "kind": "edit", "tag": "input", "label": "비활성", "disabled": True},
-        ]
+        ] + ([{"ref": 12, "kind": "button", "tag": "button", "label": "결과 닫기"}] if getattr(self, "extra", False) else [])
 
     def request(self, cmd, args=None, timeout=20.0):
         args = args or {}
@@ -77,6 +77,19 @@ class FakePage:
             return {"ok": True, "clicked": True, "url_before": self.url}
         if cmd == "press":
             return {"ok": True, "pressed": args["key"], "submitted": args["key"] == "Enter"}
+        if cmd == "focus_info":  # ref 3(메모)는 여러 줄 칸, 나머지는 한 줄 칸·단추
+            ref = args.get("ref", getattr(self, "focused", 1))
+            self.focused = ref
+            if ref == 2:
+                return {"ok": True, "tag": "input", "secret": True}
+            return {"ok": True, "tag": "textarea" if ref == 3 else "input", "multiline": ref == 3, "search": ref == 8, "secret": False}
+        if cmd == "type_sim":
+            return {"ok": True, "typed": len(args["text"]), "simulated": True}
+        if cmd == "view_info":
+            return {"ok": True, "url": self.url, "sx": 0, "sy": getattr(self, "scroll", 0), "w": 800, "h": 600, "dpr": 1,
+                    "at": {"tag": "button", "label": getattr(self, "at_label", "그림판")}}
+        if cmd == "mouse_sim":
+            return {"ok": True, "simulated": True}
         if cmd == "navigate":
             self.url = args["url"]
             return {"ok": True, "url": args["url"]}
@@ -168,8 +181,11 @@ def test_click_invalidates_refs():
     page, ap, tb = make()
     tb.call("web_snapshot")
     tb.grant_until = time.time() + 100
-    assert tb.call("web_click", ref=6, label="조회")["ok"]
-    assert tb.call("web_fill", ref=1, text="x")["error"]["code"] == "unknown_ref"  # 페이지가 바뀌었을 수 있다
+    page.extra = True  # 누른 뒤 새 요소가 생긴다
+    r = tb.call("web_click", ref=6, label="조회")
+    assert r["ok"] and [e["ref"] for e in r["changed"]["added"]] == [12] and r["changed"]["added"][0]["label"] == "결과 닫기"
+    assert tb.call("web_click", ref=12, label="결과 닫기")["ok"]  # 다시 web_snapshot을 부르지 않고 새 번호를 바로 쓴다
+    assert tb.call("web_fill", ref=1, text="x")["ok"]  # 같은 요소는 번호가 그대로
 
 
 def test_press_navigate_wait_screenshot_and_tabs():
@@ -292,3 +308,63 @@ def test_danger_click_card_shows_the_real_element_name():
     tb.grant_until = time.time() + 100
     r = tb.call("web_click", ref=9, label="다음")
     assert r["error"]["code"] == "needs_approval" and "삭제" in r["error"]["action"] and "다음" in r["error"]["action"], r
+
+
+# ------------------------------------------------------------------ R4·R6: 키·글자·좌표·코드 실행
+def test_enter_delete_free_in_multiline_but_asked_in_single_line_and_combos():
+    page, ap, tb = make()
+    tb.call("web_snapshot")
+    tb.grant_until = time.time() + 100
+    assert tb.call("web_press", key="Enter", ref=3)["ok"]  # 여러 줄 칸(textarea·편집기) 안의 Enter는 묻지 않는다
+    assert tb.call("web_press", key="Delete", ref=3)["ok"]
+    assert tb.call("web_press", key="Enter", ref=1)["error"]["code"] == "needs_approval"  # 한 줄 칸은 제출일 수 있다
+    assert tb.call("web_press", key="Ctrl+Enter", ref=3)["error"]["code"] == "needs_approval"  # 전송 조합은 어디서든
+    assert tb.call("web_press", key="Ctrl+S", ref=3)["error"]["code"] == "needs_approval"
+    r = tb.call("web_press", key="Ctrl+A", ref=3)
+    assert r["ok"] and "흉내" in r["note"]  # 확장 방식은 흉내 키 이벤트라고 알린다
+    assert tb.call("web_press", key="Shift+ArrowLeft", ref=1)["ok"]
+    assert tb.call("web_press", key="a", ref=2)["error"]["code"] == "secret"
+
+
+def test_type_respects_single_line_and_secret():
+    page, ap, tb = make()
+    tb.call("web_snapshot")
+    tb.grant_until = time.time() + 100
+    assert tb.call("web_type", text="첫 줄\n둘째 줄", ref=1)["error"]["code"] == "newline"
+    r = tb.call("web_type", text="첫 줄\n둘째 줄", ref=3)
+    assert r["ok"] and r["typed"] == 8
+    assert tb.call("web_type", text="/html", ref=3)["ok"]
+    assert tb.call("web_type", text="x", ref=2)["error"]["code"] == "secret"
+
+
+def test_mouse_needs_fresh_screenshot_and_asks_for_danger():
+    page, ap, tb = make()
+    tb.grant_until = time.time() + 100
+    assert tb.call("web_mouse", action="click", x=10, y=10, label="접수")["error"]["code"] == "need_screenshot"
+    assert tb.call("web_screenshot")["ok"]
+    assert tb.call("web_mouse", action="click", x=10, y=10, label="접수")["ok"]
+    assert tb.call("web_screenshot")["ok"]
+    page.scroll = 300  # 찍은 뒤 화면이 움직였다
+    assert tb.call("web_mouse", action="click", x=10, y=10, label="접수")["error"]["code"] == "screen_changed"
+    page.scroll = 0
+    assert tb.call("web_screenshot")["ok"]
+    page.at_label = "삭제"
+    assert tb.call("web_mouse", action="click", x=10, y=10, label="빈 곳")["error"]["code"] == "needs_approval"  # 실제 요소 이름도 본다
+    assert tb.call("web_mouse", action="drag", x=1, y=1, label="끌기")["error"]["code"] == "bad_args"
+
+
+def test_web_run_needs_approval_each_time_and_can_be_disabled():
+    page, ap, tb = make()
+    assert tb.call("web_run", code="1+1", description="계산")["error"]["code"] == "unsupported"  # 확장 방식은 코드 실행 없음
+    seen = []
+    page.evaluate_main = lambda expr, tab=None, timeout=30.0: seen.append(expr) or {"value": {"blocks": 3}}
+    r = tb.call("web_run", code="return window.blockEditor.blocks().length", description="블록 수 세기")
+    assert r["error"]["code"] == "needs_approval" and any("blockEditor" in ln for ln in r["error"]["detail"])
+    assert any("모든 내용에 닿을 수 있습니다" in ln for ln in r["error"]["detail"]) and not seen
+    tok = ap.issue(r["error"]["action"])
+    out = tb.call("web_run", code="return window.blockEditor.blocks().length", description="블록 수 세기", approval=tok)
+    assert out["ok"] and out["result"] == {"blocks": 3} and len(seen) == 1
+    again = tb.call("web_run", code="return window.blockEditor.blocks().length", description="블록 수 세기", approval=tok)
+    assert again["error"]["code"] == "needs_approval"  # 같은 코드도 매번 승인
+    tb.allow_code = False
+    assert tb.call("web_run", code="1", description="x")["error"]["code"] == "code_disabled"

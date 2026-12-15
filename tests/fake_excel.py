@@ -104,10 +104,95 @@ class FakeRange:
     def Formula(self, data):
         self._set(data, "f")
 
+    def ClearContents(self):
+        self.ws.wb.app._maybe_busy()
+        for r in range(self.r1, self.r2 + 1):
+            for c in range(self.c1, self.c2 + 1):
+                self.ws.cells.pop((r, c), None)
+        self.ws.wb.saved = False
+
+    # 서식: 칸마다 저장. 읽을 때 칸마다 값이 다르면 None(실제 엑셀처럼)
+    def _fmt(self, key):
+        vals = {self.ws.fmt.get((r, c), {}).get(key, FMT_DEFAULT[key]) for r in range(self.r1, self.r2 + 1) for c in range(self.c1, self.c2 + 1)}
+        return vals.pop() if len(vals) == 1 else None
+
+    def _setfmt(self, key, v):
+        if self.ws.protected:
+            raise FakeComError(-2146827284, "시트가 보호되어 있습니다")
+        for r in range(self.r1, self.r2 + 1):
+            for c in range(self.c1, self.c2 + 1):
+                self.ws.fmt.setdefault((r, c), {})[key] = v
+
+    @property
+    def Font(self):
+        return _Props(self, {"Bold": "bold", "Italic": "italic", "Size": "size", "Color": "color"})
+
+    @property
+    def Interior(self):
+        return _Props(self, {"Color": "fill"})
+
+    NumberFormat = property(lambda self: self._fmt("numfmt"), lambda self, v: self._setfmt("numfmt", v))
+    HorizontalAlignment = property(lambda self: self._fmt("align"), lambda self, v: self._setfmt("align", v))
+    WrapText = property(lambda self: self._fmt("wrap"), lambda self, v: self._setfmt("wrap", v))
+
+    @property
+    def EntireRow(self):
+        return _Shift(self.ws, "row", self.r1, self.r2)
+
+    @property
+    def EntireColumn(self):
+        return _Shift(self.ws, "col", self.c1, self.c2)
+
+
+FMT_DEFAULT = {"bold": False, "italic": False, "size": 11.0, "color": 0, "fill": 16777215, "numfmt": "General", "align": 1, "wrap": False}
+
+
+class _Props:
+    def __init__(self, rng, names):
+        object.__setattr__(self, "_rng", rng)
+        object.__setattr__(self, "_names", names)
+
+    def __getattr__(self, k):
+        return self._rng._fmt(self._names[k])
+
+    def __setattr__(self, k, v):
+        self._rng._setfmt(self._names[k], v)
+
+
+class _Shift:
+    """행·열 넣기·삭제: 아래(오른쪽) 칸을 민다."""
+
+    def __init__(self, ws, kind, a, b):
+        self.ws, self.kind, self.a, self.b = ws, kind, a, b
+
+    def _move(self, delta, drop):
+        i = 0 if self.kind == "row" else 1
+        new = {}
+        for key, v in self.ws.cells.items():
+            if drop and self.a <= key[i] <= self.b:
+                continue
+            if key[i] >= self.a and not (drop and key[i] <= self.b):
+                key = (key[0] + delta, key[1]) if i == 0 else (key[0], key[1] + delta)
+            new[key] = v
+        self.ws.cells = new
+        self.ws.wb.saved = False
+
+    def Insert(self):
+        self._move(self.b - self.a + 1, False)
+
+    def Delete(self):
+        self._move(-(self.b - self.a + 1), True)
+
 
 class FakeSheet:
     def __init__(self, wb, name: str):
         self.wb, self.Name, self.cells, self.protected = wb, name, {}, False
+        self.fmt: dict = {}
+
+    def Delete(self):
+        if self.wb.app.DisplayAlerts:
+            raise FakeComError(-2147418111, "삭제 확인 창이 떠 있습니다(DisplayAlerts)")
+        self.wb.sheets.remove(self)
 
     @property
     def ProtectContents(self):
@@ -143,7 +228,14 @@ class FakeSheet:
     def Range(self, a, b=None):
         if isinstance(a, FakeRange):
             return FakeRange(self, a.r1, a.c1, b.r2 if b else a.r2, b.c2 if b else a.c2)
-        m = re.fullmatch(r"\$?([A-Za-z]+)\$?(\d+)(?::\$?([A-Za-z]+)\$?(\d+))?", str(a).strip())
+        t = str(a).strip()
+        mr = re.fullmatch(r"(\d+):(\d+)", t)
+        if mr:  # 행 전체
+            return FakeRange(self, int(mr.group(1)), 1, int(mr.group(2)), 16384)
+        mc = re.fullmatch(r"([A-Za-z]+):([A-Za-z]+)", t)
+        if mc:  # 열 전체
+            return FakeRange(self, 1, col_num(mc.group(1)), 1048576, col_num(mc.group(2)))
+        m = re.fullmatch(r"\$?([A-Za-z]+)\$?(\d+)(?::\$?([A-Za-z]+)\$?(\d+))?", t)
         if not m:
             raise FakeComError(-2146827284, "범위 주소가 잘못됐습니다: %s" % a)
         c1, r1 = col_num(m.group(1)), int(m.group(2))
@@ -171,12 +263,22 @@ class _Sheets:
                 return s
         raise FakeComError(-2147352567, "첨자가 범위를 벗어났습니다")
 
+    def Add(self, before=None, after=None):
+        n = len(self.wb.sheets) + 1
+        while any(s.Name == "Sheet%d" % n for s in self.wb.sheets):
+            n += 1
+        ws = FakeSheet(self.wb, "Sheet%d" % n)
+        i = self.wb.sheets.index(after) + 1 if after is not None else (self.wb.sheets.index(before) if before is not None else 0)
+        self.wb.sheets.insert(i, ws)
+        return ws
+
 
 class FakeApp:
     def __init__(self):
         self.busy = 0
         self.edits = 0
         self.protected_views = 0
+        self.DisplayAlerts = True
         self.ProtectedViewWindows = _Count(0)
         self.selection = None
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import threading
 import time
@@ -65,10 +66,10 @@ class FakeExec:
         return self.result
 
 
-def make(tmp_path, stream=False, ex=None):
+def make(tmp_path, stream=False, ex=None, resume=""):
     ex = ex or FakeExec()
     r = A.AntigravityCliRunner(ex, "m-base", stream=stream, precise_model="m-precise",
-                               command=[sys.executable, FAKE], home=tmp_path / "home")
+                               command=[sys.executable, FAKE], home=tmp_path / "home", resume=resume)
     return ex, r
 
 
@@ -98,7 +99,7 @@ def test_tool_call_goes_through_executor_with_usage(tmp_path):
     assert ex.escalate_cb is None and ex.begun == [False]  # 대화 도중 모델을 못 바꾸므로 승격 신호는 끈다
 
 
-def test_home_config_restricts_tools_and_history_is_removed(tmp_path):
+def test_home_config_restricts_tools_and_history_is_kept(tmp_path):
     ex, r = make(tmp_path)
     home = tmp_path / "home"
 
@@ -114,10 +115,44 @@ def test_home_config_restricts_tools_and_history_is_removed(tmp_path):
         assert server["serverUrl"].startswith("http://127.0.0.1:") and server["headers"]["Authorization"].startswith("Bearer ")
         await r.send("ECHO hi")
         assert list((cli / "brain").iterdir())
+        conv = r.session_ref
         await r.close()
-        assert not (cli / "brain").exists() and not (cfg / "mcp_config.json").exists()
+        # 대화 기록은 CLI 기본 정책대로 남긴다(이어받기용, R2). 1회용 인증값 파일만 지운다
+        assert (cli / "brain" / conv).is_dir() and not (cfg / "mcp_config.json").exists()
 
     run(go())
+
+
+def test_resume_continues_saved_conversation_and_old_history_is_purged(tmp_path):
+    ex, r = make(tmp_path)
+
+    async def first():
+        await r.start()
+        await r.send("ECHO one")
+        conv = r.session_ref
+        await r.close()
+        return conv
+
+    conv = run(first())
+    cli = tmp_path / "home" / ".gemini" / "antigravity-cli"
+    old = cli / "brain" / "conv-old"
+    old.mkdir(parents=True)
+    t = time.time() - 40 * 86400
+    os.utime(old, (t, t))
+    ex2, r2 = make(tmp_path, resume=conv)
+
+    async def again():
+        await r2.start()  # 시작할 때 보관 기간(30일)이 지난 기록만 지운다
+        assert not old.exists() and (cli / "brain" / conv).is_dir()
+        await r2.send("ECHO two")
+        assert r2.session_ref == conv  # 같은 대화(--conversation)로 이어 붙였다
+        await r2.close()
+
+    run(again())
+    lines = (cli / "brain" / conv / "transcript.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    A.forget_conversation(tmp_path / "home", conv)  # 앱에서 대화를 지우면 CLI 기록도 지운다
+    assert not (cli / "brain" / conv).exists()
 
 
 def test_second_instance_uses_another_home(tmp_path):
@@ -345,13 +380,14 @@ def test_real_instructions_are_compact():
     ex = ToolExecutor([], IO(), catalogs=AgentSession.catalogs())
     specs = ex.specs() + [A.IMAGES_TOOL]
     # 일반 모드 8800: 작업 요령 규칙(약 50토큰)을 더함. 요령 하나가 도구 호출을 몇 번만 줄여도 그보다 훨씬 많이 아낀다(SCENARIOS.md)
-    for fam, limit in (([], 5000), (["mapped"], 8000), (["generic"], 8800), (["web"], 8500), (["excel"], 7000)):
+    # 2차 개선(R4~R7): 웹 도구 7개(타자·조합키·마우스·블록·그림·코드)와 창 도구 2개(조합키·그림)를 더해 설명을 줄인 뒤의 크기로 올림
+    for fam, limit in (([], 5000), (["mapped"], 8000), (["generic"], 9300), (["web"], 9700), (["excel"], 7000)):
         text = A._guides(ex, specs, set(fam), False)
         assert len(text) < limit, (fam, len(text))
         assert ("win_click" in text) == ("generic" in fam) and ("web_fill" in text) == ("web" in fam)
         assert ("xl_write" in text) == ("excel" in fam) and ("set_fields(" in text) == ("mapped" in fam)
     full = A._guides(ex, specs, {"mapped", "generic", "web", "excel"}, True)
-    assert len(full) < 20000
+    assert len(full) < 23000  # 3차 개선(T1): 엑셀 xl_plan·xl_undo 두 도구를 더해 올림
     for s in specs:  # 줄인 표기에도 모든 인자 이름이 남아 있어야 한다
         line = A.tool_line(s)
         assert all(k in line for k in (s.input_schema.get("properties") or {}) if k != "program"), line

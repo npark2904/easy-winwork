@@ -159,10 +159,16 @@ def test_view_pdf_without_scan_image_explains(store, tmp_path):
     assert imgs == [] and "그림으로 꺼낼 수 없음" in text
 
 
-def test_unsupported_old_formats_get_guidance(tmp_path):
-    p = tmp_path / "old.hwp"
+def test_old_formats_are_accepted_for_conversion_and_others_get_guidance(tmp_path):
+    """T3·T7: 옛 형식은 받아서 그 PC의 오피스·한글로 바꿔 읽는다(바꾸기는 test_t3_legacy). 모르는 형식은 안내."""
+    for name, kind in (("old.hwp", "doc"), ("old.xls", "sheet"), ("old.doc", "doc"), ("old.ppt", "doc")):
+        p = tmp_path / name
+        p.write_bytes(b"x")
+        att = A.check(p)
+        assert att.legacy and att.kind == kind
+    p = tmp_path / "x.exe"
     p.write_bytes(b"x")
-    with pytest.raises(A.AttachmentError, match="PDF로 인쇄"):
+    with pytest.raises(A.AttachmentError, match="hwpx"):
         A.check(p)
 
 

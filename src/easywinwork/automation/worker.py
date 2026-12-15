@@ -25,6 +25,8 @@ from .screenmap import load_app
 from .tools import TOOL_SPECS, Toolbox
 from ..web.tools import TOOL_SPECS as WEB_SPECS
 from .excel import TOOL_SPECS as XL_SPECS
+from .com import TOOL_SPECS as COM_SPECS
+from .outlook import TOOL_SPECS as MAIL_SPECS
 
 
 class Worker:
@@ -43,6 +45,10 @@ class Worker:
         self.use_hotkey = bool(hotkey)
         self.xl = None  # 엑셀 COM 도구 모음(attach_excel)
         self.allow_excel_code = True  # 설정 allow_excel_code(GUI가 set_excel_options로 바꿈)
+        self.xl_auto_cells = 50  # 설정 xl_auto_cells: xl_plan이 승인 없이 바로 쓰는 빈 칸 수 상한
+        self.allow_web_code = True  # 설정 allow_web_code(web_run)
+        self.allow_com_code = True  # 설정 allow_com_code(com_run)
+        self.com = None  # 워드·파워포인트·원노트 COM 코드 실행(일반 모드 창이 그 프로그램일 때)
         self.lock = threading.Lock()
         self.hotkey = self.stop.start_hotkey() if hotkey else False
         self.running = True
@@ -88,11 +94,27 @@ class Worker:
             res["warning"] = "대상 프로그램이 관리자 권한입니다. 일반 권한 워커로는 입력이 막힙니다(관리자 워커 필요)."
         return res
 
-    def m_attach_generic(self, hwnd):
-        """화면 지도가 없는 창을 일반 모드로 연결한다(명세: doc/specs/adapters.md)."""
+    def m_attach_generic(self, hwnd, backup_dir=None):
+        """화면 지도가 없는 창을 일반 모드로 연결한다(명세: doc/specs/adapters.md).
+        워드·파워포인트·원노트 창이면 COM 코드 실행(com_state·com_run)도 함께 준비한다(그 창의 프로세스에 묶음, 명세: tools.md)."""
+        from .adapters import exe_name
+        from .com import ComToolbox, kind_of
+
         with self.lock:
             res = self.generic.attach(int(hwnd))
             self.mode = "generic"
+            exe = exe_name(int(hwnd)).lower()
+            kind = kind_of(exe)
+            if exe == "outlook.exe":  # 아웃룩은 코드 실행 없이 정해진 메일 도구만(T4)
+                from .outlook import OutlookToolbox
+
+                self.com = OutlookToolbox(int(hwnd), log=self.generic.log, approvals=self.generic.approvals, stop=self.stop)
+                res["com"] = "outlook"
+                return res
+            self.com = (ComToolbox(int(hwnd), kind, log=self.generic.log, approvals=self.generic.approvals, stop=self.stop,
+                                   backup_dir=backup_dir, allow_code=self.allow_com_code) if kind else None)
+            if kind:
+                res["com"] = kind
             return res
 
     def m_attach_web(self, wait=0.0, allow_screenshots=True):
@@ -110,6 +132,7 @@ class Worker:
                 self.web = WebToolbox(self.web_bridge, log=self.tools.log, approvals=self.tools.approvals, stop=self.stop,
                                       allow_screenshots=bool(allow_screenshots))
             self.web.allow_screenshots = bool(allow_screenshots)
+            self.web.allow_code = self.allow_web_code
         connected = self.web_bridge.wait_connected(float(wait))
         if not connected:
             return {"connected": False, "adapter": "브라우저 확장 미연결"}
@@ -134,6 +157,7 @@ class Worker:
             self.web_bridge.stop_event = self.stop.event
             self.web = WebToolbox(self.web_bridge, log=self.tools.log, approvals=self.tools.approvals, stop=self.stop,
                                   allow_screenshots=bool(allow_screenshots))
+            self.web.allow_code = self.allow_web_code
             self.mode = "web"
         info = self.web_bridge.info()
         return {"connected": True, "extension": info, "title": "웹 브라우저 (%s)" % info.get("browser"),
@@ -178,6 +202,7 @@ class Worker:
             self.web_bridge = bridge
             self.web = self.browser_webs[h] = WebToolbox(bridge, log=self.tools.log, approvals=self.tools.approvals, stop=self.stop,
                                                          allow_screenshots=bool(allow_screenshots))
+            self.web.allow_code = self.allow_web_code
             self.mode = "web"
             if self.use_hotkey and not self.hotkey:
                 self.hotkey = self.stop.start_hotkey()
@@ -226,6 +251,7 @@ class Worker:
 
         xl = ExcelToolbox(hwnd=int(hwnd), log=self.tools.log, approvals=self.tools.approvals, stop=self.stop, backup_dir=backup_dir,
                           allow_code=self.allow_excel_code)
+        xl.auto_cells = self.xl_auto_cells
         try:
             st = xl.call("xl_state")
         except Exception as e:  # noqa: BLE001
@@ -238,6 +264,24 @@ class Worker:
         wbk = st["workbook"]
         return {"connected": True, "title": "엑셀: %s" % wbk["name"], "workbook": wbk["name"], "sheets": [x["name"] for x in st["sheets"]],
                 "protected_view": st.get("protected_view", False), "adapter": "엑셀 COM(통합 문서를 직접 읽고 씀, 정확도 높음)", "generic": True, "excel": True}
+
+    def m_set_code_options(self, excel=None, web=None, com=None, xl_auto_cells=None):
+        """사용자 설정: AI가 쓴 코드 실행 허용(엑셀 xl_run · 웹 web_run · COM com_run). GUI만 부르는 특권 메서드."""
+        if excel is not None:
+            self.m_set_excel_options(bool(excel))
+        if xl_auto_cells is not None:
+            self.xl_auto_cells = max(0, int(xl_auto_cells))
+            if getattr(self, "xl", None) is not None:
+                self.xl.auto_cells = self.xl_auto_cells
+        if web is not None:
+            self.allow_web_code = bool(web)
+            for wt in {id(x): x for x in [self.web, *getattr(self, "browser_webs", {}).values()] if x is not None}.values():
+                wt.allow_code = self.allow_web_code
+        if com is not None:
+            self.allow_com_code = bool(com)
+            if getattr(self, "com", None) is not None:
+                self.com.allow_code = self.allow_com_code
+        return {"excel": self.allow_excel_code, "web": self.allow_web_code, "com": self.allow_com_code}
 
     def m_set_excel_options(self, allow_code=True):
         """사용자 설정: 엑셀 코드 실행(xl_run) 허용. GUI만 부르는 특권 메서드(에이전트 도구 목록에는 없음)."""
@@ -264,6 +308,13 @@ class Worker:
             if self.mode == "excel":
                 return self.xl.call(name, args or {})
             if self.mode == "generic":
+                if str(name).startswith(("com_", "mail_")) and (getattr(self, "com", None) is None
+                                                               or str(name).startswith("mail_") != (getattr(self.com, "label", "") == "아웃룩")):
+                    return {"ok": False, "error": {"code": "unsupported", "message": "이 창에서는 쓸 수 없는 도구입니다: %s" % name}}
+                if str(name).startswith(("com_", "mail_")):
+                    if getattr(self, "com", None) is None:
+                        return {"ok": False, "error": {"code": "unsupported", "message": "이 창은 COM 코드 실행 대상(워드·파워포인트·원노트)이 아닙니다."}}
+                    return self.com.call(name, args or {})
                 return self.generic.call(name, args or {})
             return self.tools.call(name, args or {})
 
@@ -362,7 +413,9 @@ class Worker:
 
     def m_list_tools(self):
         specs = (WEB_SPECS if self.mode == "web" else XL_SPECS if self.mode == "excel"
-                 else GENERIC_SPECS if self.mode == "generic" else TOOL_SPECS)
+                 else (list(GENERIC_SPECS) + (([] if getattr(self, "com", None) is None
+                                               else list(MAIL_SPECS) if getattr(self.com, "label", "") == "아웃룩" else list(COM_SPECS))))
+                 if self.mode == "generic" else TOOL_SPECS)
         return [{"name": n, "description": d, "input_schema": s} for n, d, s in specs]
 
     def m_issue_approval(self, action, screen=None):

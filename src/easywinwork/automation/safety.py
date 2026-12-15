@@ -101,32 +101,86 @@ class StopSwitch:
 
 
 # ---------------------------------------------------------------- 동작 로그
+def _blob(data: bytes):
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(data, len(data))
+    return DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), buf, DATA_BLOB
+
+
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    """Windows DPAPI(현재 사용자 계정에 묶인 암호화). 대화 기록(agent/history.py)과 같은 방식이며, 워커가 32비트여도 돌도록 ctypes로 부른다."""
+    import ctypes
+
+    inp, _keep, DATA_BLOB = _blob(data)
+    out = DATA_BLOB()
+    c = ctypes.windll.crypt32
+    fn = c.CryptProtectData if protect else c.CryptUnprotectData
+    ok = fn(ctypes.byref(inp), None, None, None, None, 0, ctypes.byref(out))
+    if not ok:
+        raise OSError("DPAPI 실패(%d)" % ctypes.GetLastError())
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def seal_record(obj: dict) -> str:
+    import base64
+
+    return base64.b64encode(_dpapi(json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"), True)).decode("ascii")
+
+
+def open_record(text: str) -> dict:
+    import base64
+
+    return json.loads(_dpapi(base64.b64decode(text), False).decode("utf-8"))
+
+
+def read_action_log(path: Path) -> list[dict]:
+    """암호화된 동작 기록 파일을 풀어 읽는다(같은 Windows 사용자만 풀림). 보기: scripts/read_actions.py"""
+    out = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if "sealed" in rec:
+            rec.update(open_record(rec.pop("sealed")))
+        out.append(rec)
+    return out
+
+
 class ActionLog:
-    def __init__(self, directory: Path | None = LOG_DIR, mask_values=False):
+    """도구 호출 기록. 시각·도구 이름·성공 여부·걸린 시간만 평문이고, 인자·결과·오류는 DPAPI로 암호화한다(입력한 업무 값이 들어 있으므로).
+    승인 토큰은 암호화 전에 ***로 가린다."""
+
+    def __init__(self, directory: Path | None = LOG_DIR):
         self.dir = Path(directory) if directory else None
-        self.mask = mask_values
         self._lock = threading.Lock()
 
     def write(self, tool: str, args: dict, result: dict, elapsed: float):
         if not self.dir:
             return
         self.dir.mkdir(parents=True, exist_ok=True)
-        rec = {"time": dt.datetime.now().isoformat(timespec="milliseconds"), "tool": tool,
-               "args": self._clean(args), "ok": result.get("ok"), "elapsed_ms": int(elapsed * 1000)}
+        body = {"args": self._clean(args)}
         if not result.get("ok"):
-            rec["error"] = result.get("error")
+            body["error"] = result.get("error")
         else:
-            rec["result"] = self._clean({k: v for k, v in result.items() if k not in ("ok", "png_base64", "text")})
+            body["result"] = self._clean({k: v for k, v in result.items() if k not in ("ok", "png_base64", "text")})
+        rec = {"time": dt.datetime.now().isoformat(timespec="milliseconds"), "tool": tool,
+               "ok": result.get("ok"), "elapsed_ms": int(elapsed * 1000)}
+        try:
+            rec["sealed"] = seal_record(body)
+        except OSError:
+            rec["sealed_failed"] = True  # 암호화하지 못하면 값은 남기지 않는다
         path = self.dir / ("actions-%s.jsonl" % dt.date.today().strftime("%Y%m%d"))
         with self._lock, open(path, "a", encoding="utf-8") as fp:
             fp.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
 
-    def _clean(self, d: dict) -> dict:
-        out = {}
-        for k, v in d.items():
-            if k in ("approval", "token"):
-                v = "***"
-            elif self.mask and k in ("value", "values", "keyword", "option", "rows", "items"):
-                v = "(가림)"
-            out[k] = v
-        return out
+    @staticmethod
+    def _clean(d: dict) -> dict:
+        return {k: ("***" if k in ("approval", "token") else v) for k, v in d.items()}

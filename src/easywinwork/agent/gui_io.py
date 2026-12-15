@@ -89,6 +89,15 @@ class GuiIO:
         state, res = self.broker.open(E.ASK, {"question": question, "options": list(options)})
         return res if state == "answered" else CANCELLED_TEXT
 
+    def ask_window(self, payload: dict) -> str:
+        """창 고르기 카드(request_window). 답: 후보 id / "up:<이름>" / "__none__" / "__refresh__". 닫히거나 중지되면 ""."""
+        state, res = self.broker.open(E.WINDOW_ASK, dict(payload))
+        return str(res) if state == "answered" else ""
+
+    def window_answer(self, card_id: str, value: str, label: str = "") -> bool:
+        summary = {"__none__": "목록에 없음", "__refresh__": "목록 새로 고침"}.get(value) or ("고른 창: " + label if label else "창을 고름")
+        return self.broker.resolve(card_id, str(value), summary)
+
     def approve(self, title: str, lines: list[str], reject: str = "action") -> tuple[bool, str]:
         """reject: 카드의 거절 선택지 종류. "action"(고쳐서 다시·건너뛰기·중단) / "plan"(고쳐서 다시·중단) / "rule"(안 함)."""
         state, res = self.broker.open(E.APPROVE, {"title": title, "lines": list(lines), "danger": True, "reject": reject},

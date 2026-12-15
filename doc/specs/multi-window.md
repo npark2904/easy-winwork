@@ -18,9 +18,9 @@
 
 ## 채팅 UX (세 가지 길, 모두 같은 목록을 쓴다)
 1. **입력창 위 "사용 중인 창" 칩 줄** — 항상 보인다. 칩 = 창 이름 + `✋ 조작` / `📖 참조`. 칩을 누르면 조작↔참조 전환, 사용 끝. `＋ 창 추가` 칩 → 창 선택기. **키보드만으로**: `Ctrl+Shift+W` → 칩 줄로 이동, ←→ 칩 사이 이동, Enter 메뉴(조작·참조·사용 끝), Delete 사용 끝, Esc 입력창으로.
-2. **`＋ 창 추가` = 창 선택기(미리보기 대화상자)** — 열린 창 목록 + 실시간 미리보기 + "화면에서 클릭해서 고르기"가 한 화면에 있다(2026-12-13: 예전의 QML 목록 `WindowPopup`을 없애고 이것으로 통합). 아래 `참조로 추가` / `조작으로 추가`(더블클릭=조작) / `웹 브라우저 열기…`. 이미 쓰는 창은 목록에서 빠진다. 코드: `app/target_dialog.py`, `winpick/picker.py`.
+2. **`＋ 창 추가` = 창 선택 팝업(QML, 메인 창과 같은 테마)** — 열린 창 목록 + 거르기 칸 + 미리보기(DWM 썸네일, 최소화된 창은 "최소화돼 미리보기 없음") + 고른 창 정보 + `화면에서 클릭해서 고르기`. 아래 `참조로 추가` / `조작으로 추가`(더블클릭=조작) / `웹 브라우저 열기…`. **`@` 목록과 같은 목록**(같은 함수 `AgentSession.window_choices`: 같은 순서·같은 이름, 화면 지도가 있는 창이 먼저, 최소화된 창도 "최소화" 표시와 함께 나옴, 개수 제한 없음). 이미 쓰는 창은 빠진다. 테마를 바꾸면 열려 있는 팝업도 바로 바뀐다. 코드: `app/qml/WindowPickerDialog.qml`, `winpick/picker.py`(`ThumbOverlay`·`ClickPicker`). (2026-12-15: 예전 Qt 위젯 대화상자 `target_dialog.py`를 없앰. `@` 목록이 8개로 잘려 최소화된 창이 빠지던 문제를 함께 고침)
 3. **입력창에서 `@`** — 메시지를 쓰다가 `@`를 치면 사용 중인 창·열린 창 후보가 뜬다(↑↓로 창 고르기). **줄 오른쪽에 동작 단추 `조작` `참조`(사용 중인 창은 `해제`도)가 있고 ←→로 고른다, Enter 확정, Esc 닫기.** 사용 중인 창은 지금 권한이 처음 선택돼 있고 `✓`로 표시된다. `해제`를 고르면 그 창 사용을 끝낸다(마우스 없이 창 정리). 조작·참조를 고르면 `@이름`이 글에 들어가고, 아직 안 쓰던 창이면 그 동작으로 추가된다. "**@메모장** 내용을 **@fiti** 비고에 넣어 줘"처럼 쓴다.
-4. **AI가 요청** — 필요한 창이 목록에 없으면 AI가 `request_window`를 불러 질문 카드가 뜬다("읽기만/입력·클릭 포함"을 밝히고, 열린 창 후보를 사용자에게만 보여 줌). 고른 창만 추가된다.
+4. **AI가 요청** — 필요한 창이 목록에 없거나 작업하던 창이 닫혔으면 AI가 `request_window`를 불러 **창 고르기 카드**가 뜬다(문구·모양은 [chat-ui.md](chat-ui.md) 3장: 고정된 쉬운 질문, 세로 목록에 프로그램 이름과 창 제목, `추천`, 5개 + 더 보기, 미리 보며 고르기·목록 새로 고침·목록에 없음). 열린 창 후보는 사용자에게만 보인다. 고른 창만 추가된다. AI는 창을 고르게 할 때 `ask_user`에 창 이름을 늘어놓지 않는다(도구 설명에 적음).
 
 창을 안 골라도 요청은 보낼 수 있다(AI가 어느 창인지 묻는다). 처음 쓰는 사람은 `＋ 창 추가`, 익숙해지면 `@`가 빠르다.
 
@@ -28,7 +28,7 @@
 - `agent/toolexec.py`: 동적 모드(`catalogs=`), `add_target/remove_target/set_access/window_brief`, `request_window`, 참조 전용 검사, 일반 모드 창에서 `propose_plan/pick_target` 거절
 - `agent/session.py`: `unique_name`, `remove_target`, `set_access`, `candidates/attach`(창 서비스), `make_runner(dynamic=True)`
 - `app/controller.py`: 열린 창 조회·모델(`openwins`, `use`), `useWindow/setAccess/releaseWindow/mentionSearch`, 닫힌 창 정리
-- `app/qml/WindowBar.qml`(칩·키보드 이동), `InputBar.qml`(@ 멘션 + 동작 고르기), `RightPanel.qml`("사용 창" 탭), `app/target_dialog.py`(창 선택기)
+- `app/qml/WindowBar.qml`(칩·키보드 이동), `InputBar.qml`(@ 멘션 + 동작 고르기), `RightPanel.qml`("사용 창" 탭), `WindowPickerDialog.qml`(창 선택 팝업)
 - 시험: `tests/test_multi_window.py`(실행층·실제 워커 2개), `tests/ui_scenarios.py` `multi_window`·`window_watch_real`
 
 ## 한계·다음 후보

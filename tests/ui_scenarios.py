@@ -21,7 +21,7 @@ if SCEN not in ("overlay", "focus_real", "input_warning"):
     os.environ["QT_QUICK_BACKEND"] = "software"
     os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 
-from PySide6.QtCore import QCoreApplication, QMetaObject, Qt  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QMetaObject, QObject, Qt  # noqa: E402
 from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -183,6 +183,7 @@ def s_stream_history(tmp):
         io.event(Event("usage", {"turn": Usage(100, 50, 0, 20), "total": Usage(100, 50, 0, 20), "num_turns": 2}))
 
     runner = FakeRunner(script)
+    runner.session_ref = "sess-1"  # CLI가 정한 대화 번호(이어받기용)
     install(ctl, runner)
     ctl.send("처음 요청입니다")
     assert ctl.busy
@@ -206,18 +207,13 @@ def s_stream_history(tmp):
     assert "요청 1회" in rows[0]["text"] and "입력 150" in rows[0]["text"] and "출력 20" in rows[0]["text"] and "원)" in rows[0]["text"]
     ctl.setSetting("usd_krw", 1500)
     assert ctl.settingsMap["usd_krw"] == 1500
-    # 대화가 길어졌다는 안내: 요청 한 번의 왕복 평균 입력이 8만 토큰 이상일 때만 뜬다(작으면 안 뜸), 닫으면 다시 안 뜬다
-    assert not ctl.contextLong  # 위 요청은 입력 150이라 안 뜸
-    ctl._apply(Event("usage", {"turn": Usage(60000, 90000, 0, 100), "total": Usage(), "num_turns": 3}))  # 평균 5만/왕복
-    assert not ctl.contextLong
-    ctl._apply(Event("usage", {"turn": Usage(100000, 200000, 0, 100), "total": Usage(), "num_turns": 3}))  # 평균 10만/왕복
-    assert ctl.contextLong
-    ctl.dismissContextHint()
+    # 대화가 길어져도 앱은 띠·정리 단추를 띄우지 않는다(CLI가 스스로 정리, R2). 큰 사용량이 와도 대화는 그대로
+    n_items = ctl.chat.rowCount()
     ctl._apply(Event("usage", {"turn": Usage(100000, 200000, 0, 100), "total": Usage(), "num_turns": 3}))
-    assert not ctl.contextLong  # 닫은 뒤에는 이 대화에서 다시 안 뜬다
-    ctl.compactChat()  # 정리: 화면 대화는 그대로, AI 기억은 비우고 다음 요청에 대화 글을 붙인다
-    assert ctl._need_seed and not ctl._ctx_dismissed and any("대화를 정리했습니다" in (it.get("text") or "") for it in ctl.chat.items)
-    assert "처음 요청입니다" in ctl._recap() and "대화를 정리했습니다" not in ctl._recap()
+    assert not hasattr(ctl, "compactChat") and not hasattr(ctl, "contextLong")
+    assert ctl.chat.rowCount() == n_items + 1 and kinds(ctl)[-1] == "footer"
+    assert gui.window.findChild(QObject, "ctxBanner") is None
+    assert "처음 요청입니다" in ctl._recap()
     # 진행 줄 하나, 실행 기록 하나
     assert kinds(ctl).count("progress") == 1 and ctl.runlog.rowCount() == 1 and ctl.runlog.items[0]["done"]
     # 대화 기록(암호화 저장소)에 남았고 제목이 붙었다
@@ -225,30 +221,50 @@ def s_stream_history(tmp):
     cid = ctl.convs.items[0]["id"]
     items = ctl._store.load(cid)
     assert [i["kind"] for i in items] == ["user", "tool", "ai", "card", "ai"], [i["kind"] for i in items]
-    # 이전 대화 열기 = 이어가기: 같은 대화에 계속 기록하고, 다음 요청에 이전 대화 글이 참고용으로 붙는다
+    # 첫 대화의 CLI 대화 번호가 기록에 저장됐다(다음에 이어받기용, R2)
+    assert ctl._store.cli_session(cid) == {"provider": ctl.settings.ai_provider, "id": "sess-1"}, ctl._store.cli_session(cid)
+    # 이전 대화 열기 = 이어받기: 같은 CLI 대화 번호로 연결하고, 대화 글은 붙이지 않는다
     ctl.newChat()
-    assert ctl.chat.rowCount() == 0 and not ctl.readOnly
+    assert ctl.chat.rowCount() == 0 and not ctl.readOnly and ctl._cli_ref is None
     ctl.openConversation(cid)
     assert not ctl.readOnly and kinds(ctl) == ["user", "progress", "ai", "ask", "ai", "notice"], kinds(ctl)
+    runner_r = FakeRunner(lambda r, t, i: asyncio.sleep(0))
+    asked: list = []
+    ctl.session.make_runner = lambda stream=True, **kw: (asked.append(kw.get("resume", "")), runner_r)[1]
+    ctl.send("이어받는 요청")
+    pump(lambda: not ctl.busy, what="이어받기 요청 끝")
+    assert asked == ["sess-1"] and runner_r.seen[0][0] == "이어받는 요청", (asked, runner_r.seen[:1])
+    # 이어받기가 안 되면(CLI 기록이 지워짐 등) 새 연결 + 이전 대화 글을 참고용으로 붙인다
+    ctl.newChat()
+    ctl.openConversation(cid)
+
+    class NoResume(FakeRunner):
+        async def start(self):
+            raise RuntimeError("No conversation found")
+
     runner2 = FakeRunner(lambda r, t, i: asyncio.sleep(0))
-    ctl.session.make_runner = lambda stream=True, **kw: runner2
+    made = [NoResume(lambda r, t, i: asyncio.sleep(0)), runner2]
+    ctl.session.make_runner = lambda stream=True, **kw: made.pop(0)
     ctl.send("이어서 하는 요청")
     pump(lambda: not ctl.busy, what="이어가기 요청 끝")
     seen = runner2.seen[0][0]
     assert "[이전 대화 기록" in seen and "처음 요청입니다" in seen and seen.rstrip().endswith("이어서 하는 요청"), seen[:200]
     assert "사용자: 이어서 하는 요청" not in seen  # 이번 요청은 기록에 중복해서 넣지 않는다
-    assert [i["kind"] for i in ctl._store.load(cid)][-1] == "user" and ctl._store.load(cid)[-1]["data"]["text"] == "이어서 하는 요청"
+    assert any("이어받지 못해" in (it.get("text") or "") for it in ctl.chat.items)
+    users = [i for i in ctl._store.load(cid) if i["kind"] == "user"]
+    assert users[-1]["data"]["text"] == "이어서 하는 요청"  # 같은 대화에 이어 기록(뒤에 '이어받지 못해' 알림)
     assert ctl.convs.rowCount() == 1  # 새 대화가 생기지 않고 같은 대화에 이어 기록
     ctl.send("세 번째")  # 이미 연결돼 있으면 이전 글을 또 붙이지 않는다
     pump(lambda: not ctl.busy, what="세 번째 요청 끝")
     assert "[이전 대화 기록" not in runner2.seen[1][0]
-    # 연결이 끊기면(터미널을 닫는 등) Runner를 버리고 다음 요청에서 다시 연결하며 대화 글을 다시 전달한다
+    # 연결이 끊기면(터미널을 닫는 등) Runner를 버리고 다음 요청에서 다시 연결해 같은 CLI 대화를 이어받는다
     async def boom(r, t, i):
         raise ConnectionError("CLI 종료됨")
     runner3 = FakeRunner(boom)
     runner4 = FakeRunner(lambda r, t, i: asyncio.sleep(0))
     runners = [runner3, runner4]
-    ctl.session.make_runner = lambda stream=True, **kw: runners.pop(0)
+    resumes: list = []
+    ctl.session.make_runner = lambda stream=True, **kw: (resumes.append(kw.get("resume", "")), runners.pop(0))[1]
     ctl.core.put(("reset",))
     pump(lambda: ctl._runner is None, what="Runner 버림")
     ctl.send("끊길 요청")
@@ -256,7 +272,10 @@ def s_stream_history(tmp):
     assert ctl._runner is None and ctl._need_seed
     ctl.send("다시 시도")
     pump(lambda: not ctl.busy and runner4.seen, what="재연결")
-    assert "[이전 대화 기록" in runner4.seen[0][0] and "끊길 요청" in runner4.seen[0][0]
+    assert resumes == ["", "sess-1"] and runner4.seen[0][0] == "다시 시도", (resumes, runner4.seen[:1])  # 이어받아 대화 글을 붙이지 않음
+    # /clear: 화면 대화와 AI 기억을 비운다(새 대화와 같음)
+    assert ctl.send("/clear") and ctl.chat.rowCount() == 0 and ctl._cli_ref is None
+    ctl.openConversation(cid)
     for _ in range(20):
         QCoreApplication.processEvents()
         time.sleep(0.02)
@@ -1131,11 +1150,16 @@ def s_browser_guide(tmp):
     브라우저·워커는 가짜로 대체한다(사용자의 실제 브라우저 설정은 읽지도 않는다)."""
     import easywinwork.app.controller as C
     from PySide6.QtCore import QObject
-    from easywinwork.app.target_dialog import TargetDialog
-
     gui, ctl = make_gui(tmp)
     check_qml(gui)
     fake = {"state": "need_setup"}
+    shown: list = []
+    ctl._lister = lambda: list(shown)
+
+    def pick(w, access="write"):  # 창 추가 팝업에서 그 창을 고른 것과 같다(팝업은 useWindow를 부른다)
+        shown[:] = [w]
+        pump(lambda: ctl.refreshWindows() or [r["hwnd"] for r in ctl.openwins.items] == [w.hwnd], 5, "열린 창 목록")
+        ctl.useWindow(w.hwnd, access)
 
     def status(kind):
         base = {"kind": kind, "name": {"chrome": "Chrome", "edge": "Edge"}[kind], "address": kind + "://inspect/#remote-debugging",
@@ -1147,7 +1171,6 @@ def s_browser_guide(tmp):
     ctl._browser_status_fn = status
     C.browser_kind = lambda hwnd: "chrome"
     win = FakeWin(201, "업무 포털 - Google Chrome", "chrome.exe", cls="Chrome_WidgetWin_1")
-    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win, "write"))
     connected = []
 
     def fake_connect(hwnd, title_hint="", wait=90.0, status_fn=None, access="write"):
@@ -1164,7 +1187,7 @@ def s_browser_guide(tmp):
     # 1) 설정이 안 된 브라우저 → 안내 대화상자가 열린다
     asked = []
     ctl.browserGuideRequested.connect(lambda *a: asked.append(a))
-    ctl.addWindowDialog()
+    pick(win)
     assert asked == [("chrome", 201, "Chrome_WidgetWin_1", "업무 포털 - Google Chrome")], asked
     guide = gui.window.findChild(QObject, "guideDlg")
     pump(lambda: guide.property("visible") is True, 5, "안내 대화상자")
@@ -1188,19 +1211,17 @@ def s_browser_guide(tmp):
     # 3) 이미 설정돼 있으면 안내 없이 바로 연결(허용 창만 남음)
     asked.clear(); connected.clear()
     win2 = FakeWin(202, "메일 - Google Chrome", "chrome.exe", cls="Chrome_WidgetWin_1")
-    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win2, "write"))
-    ctl.addWindowDialog()
+    pick(win2)
     assert asked == []
     pump(lambda: connected == [(202, "메일 - Google Chrome")], 5, "바로 연결")
 
     # 4) 정책 차단: 안내에 이유가 보이고, 전용 브라우저 단추가 기존 '웹 열기'를 부른다
     fake["state"] = "blocked"
     win3 = FakeWin(203, "문서 - Google Chrome", "chrome.exe", cls="Chrome_WidgetWin_1")
-    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win3, "write"))
     opened = []
     ctl.session.open_web_browser = lambda url=None: opened.append(url) or {"title": "웹 브라우저", "web": True, "generic": True, "adapter": "웹 모드",
                                                                              "name": "웹 브라우저", "access": "write"}
-    ctl.addWindowDialog()
+    pick(win3)
     pump(lambda: guide.property("visible") is True, 5, "차단 안내")
     pump(lambda: "정책" in (guide.findChild(QObject, "guideState").property("text") or ""), 5, "차단 문구")
     assert guide.findChild(QObject, "guideAddr") is None or not guide.findChild(QObject, "guideAddr").property("visible")
@@ -1211,23 +1232,20 @@ def s_browser_guide(tmp):
     # 5) 나중에: 기존 방식으로 더하고, 이번 실행에서는 같은 브라우저 안내를 다시 띄우지 않는다
     fake["state"] = "need_setup"
     win4 = FakeWin(204, "보고서 - Google Chrome", "chrome.exe", cls="Chrome_WidgetWin_1")
-    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win4, "write"))
     asked.clear()
-    ctl.addWindowDialog()
+    pick(win4)
     pump(lambda: guide.property("visible") is True, 5, "안내")
     QMetaObject.invokeMethod(guide.findChild(QObject, "guideLater"), "click", Qt.ConnectionType.DirectConnection)
     pump(lambda: attached == [(204, "write")], 5, "기존 방식으로 더함")
     assert "chrome" in ctl._guide_later
     asked.clear()
     win5 = FakeWin(205, "다른 - Google Chrome", "chrome.exe", cls="Chrome_WidgetWin_1")
-    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win5, "write"))
-    ctl.addWindowDialog()
+    pick(win5)
     assert asked == [] and attached[-1] == (205, "write")
 
     # 6) 참조(읽기)로 고르면 안내가 뜨지 않는다
-    TargetDialog.choose = staticmethod(lambda parent=None, exclude_hwnds=(): (win5, "read"))
     asked.clear()
-    ctl.addWindowDialog()
+    pick(win5, "read")
     assert asked == []
 
     # 7) 설정 화면의 '브라우저 연결' 목록
@@ -1395,6 +1413,134 @@ class FakeWin:
         return []
 
 
+def s_window_picker(tmp):
+    """R11: '@' 목록과 '창 추가' 팝업이 같은 목록(같은 순서·같은 이름, 최소화된 창 포함, 8개 넘어도 자르지 않음)을 보이고,
+    팝업이 테마 토큰을 따라 열린 채로 테마를 바꿔도 바로 바뀐다. EWW_SHOT_DIR이 있으면 두 테마를 캡처한다."""
+    gui, ctl = make_gui(tmp)
+    wins = [FakeWin(300 + i, "문서 %d - 메모" % i, "note%d.exe" % i) for i in range(10)]
+    wins[9].minimized = True  # 최소화된 창은 창 순서상 맨 뒤에 온다(예전 '@' 목록은 앞의 8개만 보여 빠졌다)
+    ctl._lister = lambda: list(wins)
+    pump(lambda: ctl.refreshWindows() or len(ctl.openwins.items) == 10, 5, "열린 창 목록")
+    at = [g for g in ctl.mentionSearch("") if g["kind"] == "open"]
+    assert [g["hwnd"] for g in at] == [r["hwnd"] for r in ctl.openwins.items] == [w.hwnd for w in wins]
+    assert [g["name"] for g in at] == [r["name"] for r in ctl.openwins.items]
+    assert at[9]["hwnd"] == 309 and "최소화" in at[9]["sub"] and ctl.openwins.items[9]["minimized"] is True
+    assert [r["hwnd"] for r in ctl.session.window_choices(wins)] == [w.hwnd for w in wins]  # request_window 후보와 같은 함수
+    dlg = gui.window.findChild(QObject, "winPickDlg")
+    ctl.addWindowDialog()
+    pump(lambda: dlg.property("opened") is True, 5, "창 추가 팝업")
+    lst = gui.window.findChild(QObject, "winPickList")
+    pump(lambda: lst.property("count") == 10, 5, "팝업 목록 %s" % lst.property("count"))
+    dlg.setProperty("curHwnd", 309)
+    for _ in range(10):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    detail = gui.window.findChild(QObject, "winPickDetail")
+    write = gui.window.findChild(QObject, "winPickWrite")
+    colors = {}
+    for th in ("quiet", "dark"):
+        ctl.setSetting("theme", th)  # 열린 채로 테마를 바꾼다
+        for _ in range(15):
+            QCoreApplication.processEvents()
+            time.sleep(0.02)
+        colors[th] = (dlg.property("background").property("color").name(), detail.property("color").name())
+        shot(gui, "window_picker_" + th)
+    assert colors["quiet"] != colors["dark"], colors
+    assert colors["dark"][0] == "#151a21" or colors["dark"][0] != colors["quiet"][0]
+    check_qml(gui)
+    dlg.setProperty("filter", "문서 9")
+    for _ in range(10):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    assert write.property("enabled") is True  # 최소화된 창도 고를 수 있다
+    QMetaObject.invokeMethod(dlg, "close")
+    pump(lambda: dlg.property("visible") is False, 5, "닫힘")
+
+
+
+def s_window_ask(tmp):
+    """T8: AI가 창을 물으면 전용 '창 고르기' 카드(세로 목록·쉬운 프로그램 이름·추천·정해진 문구)가 뜨고,
+    줄을 누르거나 '미리 보며 고르기' 팝업에서 고르면 그 창이 답이 된다. 작업하던 창이 닫힌 뒤에는 문구가 바뀐다."""
+    import threading
+    from easywinwork.agent.toolexec import ToolExecutor
+
+    gui, ctl = make_gui(tmp)
+    wins = [FakeWin(401, "접수대장.xlsx - Excel", "EXCEL.EXE"), FakeWin(402, "제목 없음 - 메모장", "notepad.exe")]
+    wins += [FakeWin(410 + i, "문서 %d" % i, "note.exe") for i in range(6)]
+    ctl._lister = lambda: list(wins)
+    pump(lambda: ctl.refreshWindows() or len(ctl.openwins.items) == 8, 5, "열린 창 목록")
+    attached = []
+
+    class Svc:
+        def candidates(self, hint=""):
+            return ctl.session.candidates.__func__(ctl.session, hint) if False else [
+                {"id": r["hwnd"], "label": r["label"], "hit": bool(hint) and hint.casefold() in r["label"].casefold(),
+                 "title": r["title"], "exe": r["exe"], "mapped": r["mapped"], "badges": r["badges"],
+                 "minimized": r["minimized"], "elevated": r["elevated"]} for r in ctl.session.window_choices(wins)]
+
+        def attach(self, hwnd, access):
+            attached.append((hwnd, access))
+            return {"name": "창%d" % hwnd, "access": access}
+
+    ex = ToolExecutor([], ctl.io, catalogs={})
+    ex.windows = Svc()
+    out = {}
+
+    def ask(key, args):
+        out[key] = ex._request_window(args)
+
+    th = threading.Thread(target=ask, args=("a", {"hint": "접수대장", "reason": "접수대장 합계를 읽으려고 " + "아주 " * 40, "mode": "read"}))
+    th.start()
+    pump(lambda: any(r.get("kind") == "window_ask" and r.get("state") == "active" for r in ctl.chat.items), 5, "창 고르기 카드")
+    card = next(r for r in ctl.chat.items if r.get("kind") == "window_ask")
+    p = card["payload"]
+    assert p["question"] == "이 일을 어느 창에서 할까요?" and p["access"] == "AI가 이 창을 보기만 합니다."
+    assert len(p["reason"]) <= 60 and p["reason"].endswith("…")
+    assert p["rows"][0]["program"] == "엑셀" and p["rows"][0]["hit"] is True and p["rows"][1]["program"] == "메모장"
+    check_qml(gui)
+    names = set()
+
+    def walk(it):
+        for c in it.childItems():
+            names.add(c.objectName())
+            walk(c)
+    walk(gui.window.contentItem())
+    assert "winAskQuestion" in names and "winAskRow_4" in names and "winAskRow_5" not in names, sorted(n for n in names if n.startswith("winAsk"))  # 5개까지
+    shot(gui, "window_ask")
+    ctl.answerWindow(card["cardId"], "__refresh__", "")  # 새로 고침 → 같은 질문을 새 목록으로 다시
+    pump(lambda: sum(1 for r in ctl.chat.items if r.get("kind") == "window_ask") == 2, 5, "새로 고친 카드")
+    card2 = [r for r in ctl.chat.items if r.get("kind") == "window_ask"][-1]
+    ctl.answerWindow(card2["cardId"], "401", "엑셀 — 접수대장.xlsx - Excel")
+    th.join(5)
+    assert attached == [(401, "read")] and out["a"].is_error is False
+    pump(lambda: "고른 창: 엑셀" in ([r for r in ctl.chat.items if r.get("kind") == "window_ask"][-1].get("summary") or ""), 5, "답 요약")
+
+    # 작업하던 창이 닫힌 뒤: 문구가 바뀌고 같은 프로그램을 추천, '미리 보며 고르기' 팝업에서 고른 창이 답이 된다
+    ex.note_closed("접수대장.xlsx - Excel — 엑셀", "excel.exe")
+    th = threading.Thread(target=ask, args=("b", {"reason": "계속하려고", "mode": "write"}))
+    th.start()
+    pump(lambda: sum(1 for r in ctl.chat.items if r.get("kind") == "window_ask" and r.get("state") == "active") == 1, 5, "둘째 카드")
+    card3 = [r for r in ctl.chat.items if r.get("kind") == "window_ask"][-1]
+    assert card3["payload"]["question"].startswith("작업하던 '접수대장.xlsx - Excel — 엑셀' 창이 닫혔습니다")
+    assert card3["payload"]["rows"][0]["hit"] is True and "입력·클릭" in card3["payload"]["access"]
+    dlg = gui.window.findChild(QObject, "winPickDlg")
+    ctl.pickWindowForCard()
+    pump(lambda: dlg.property("opened") is True, 5, "미리 보며 고르기 팝업")
+    dlg.setProperty("curHwnd", 402)
+    QMetaObject.invokeMethod(gui.window.findChild(QObject, "winPickWrite"), "click", Qt.ConnectionType.DirectConnection)
+    th.join(5)
+    assert attached[-1] == (402, "write") and ctl.use.items == []  # 팝업은 카드의 답으로만 쓰였다(따로 추가하지 않음)
+    # 목록에 없음 → 붙지 않는다
+    th = threading.Thread(target=ask, args=("c", {"reason": "x"}))
+    th.start()
+    pump(lambda: sum(1 for r in ctl.chat.items if r.get("kind") == "window_ask" and r.get("state") == "active") == 1, 5, "셋째 카드")
+    ctl.answerWindow([r for r in ctl.chat.items if r.get("kind") == "window_ask"][-1]["cardId"], "__none__", "")
+    th.join(5)
+    assert "고르지 않았습니다" in out["c"].text and len(attached) == 2
+    check_qml(gui)
+    ctl.shutdown()
+
+
 def s_wizard_cli(tmp):
     """AI 연결 설치기(N7) 화면: CLI가 없으면 설치 상자와 받는 주소가 보이고, [설치] → 진행률 → 설치됨 → 로그인 줄.
     실패하면 원인과 수동 설치 안내, 취소 단추. 실제 내려받기 대신 install()을 가짜로 바꿔 끼운다."""
@@ -1528,23 +1674,21 @@ def s_multi_window(tmp):
     assert [r["exe"] for r in ctl.openwins.items][:3] and ctl.use.items == []
     check_qml(gui)
 
-    # 창 추가 = 미리보기·직접 찍기가 있는 선택기 하나(대화상자는 시험에서 바꿔 끼운다)
-    from easywinwork.app.target_dialog import TargetDialog
-    asked = {}
-
-    def fake_choose(parent=None, exclude_hwnds=()):
-        asked["exclude"] = set(exclude_hwnds)
-        return asked["answer"]
-
-    TargetDialog.choose = staticmethod(fake_choose)
-    asked["answer"] = None
-    ctl.addWindowDialog()  # 취소하면 아무 일도 없다
-    assert ctl.use.items == []
+    # 창 추가 = QML 팝업 하나(R11): '@' 목록과 같은 openwins를 같은 순서·같은 이름으로 보인다
+    dlg = gui.window.findChild(QObject, "winPickDlg")
+    ctl.addWindowDialog()
+    pump(lambda: dlg.property("opened") is True, 5, "창 추가 팝업")
+    check_qml(gui)
+    QMetaObject.invokeMethod(dlg, "close")
+    pump(lambda: dlg.property("visible") is False, 5, "닫힘")
+    assert ctl.use.items == []  # 닫으면 아무 일도 없다
     web_asked = []
     ctl.webOpenRequested.connect(lambda: web_asked.append(1))
-    asked["answer"] = (None, "web")
     ctl.addWindowDialog()
-    assert web_asked == [1]
+    pump(lambda: dlg.property("opened") is True, 5, "창 추가 팝업")
+    QMetaObject.invokeMethod(gui.window.findChild(QObject, "winPickWeb"), "click", Qt.ConnectionType.DirectConnection)
+    pump(lambda: web_asked == [1], 5, "웹 브라우저 열기")
+    pump(lambda: dlg.property("visible") is False, 5, "닫힘")
 
     # 사용 창 두 개: 하나는 조작, 하나는 참조. 실제 워커 대신 가짜 연결을 쓴다.
     def fake_add(hwnd, app, elevated=False, name=None, title_hint="", access="write"):
@@ -1556,12 +1700,12 @@ def s_multi_window(tmp):
     ctl.session.add_target = fake_add
     ctl.session.window_name = staticmethod(lambda h, app=None: {101: "fiti", 102: "notepad", 103: "calc"}.get(h))
     # 선택기에서 고른 창은 참조/조작 그대로 추가되고, 이미 쓰는 창은 선택기 목록에서 빠진다
-    asked["answer"] = (wins[0], "write")
     ctl.addWindowDialog()
+    pump(lambda: dlg.property("opened") is True, 5, "창 추가 팝업")
+    dlg.setProperty("curHwnd", 101)  # 목록에서 그 줄을 고르고 [조작으로 추가]
+    QMetaObject.invokeMethod(gui.window.findChild(QObject, "winPickWrite"), "click", Qt.ConnectionType.DirectConnection)
     pump(lambda: len(ctl.use.items) == 1, 5, "첫 창 추가(선택기)")
-    asked["answer"] = None
-    ctl.addWindowDialog()
-    assert asked["exclude"] == {101}
+    pump(lambda: 101 not in [r["hwnd"] for r in ctl.openwins.items], 5, "사용 중인 창은 팝업 목록에서 빠진다")
     ctl.useWindow(102, "read")
     pump(lambda: len(ctl.use.items) == 2, 5, "둘째 창 추가")
     FITI, NOTE, CALC = "시험관리 - 접수 — fiti", "메모장 — notepad", "계산기 — calc"  # 이름 = 창 제목 — 프로그램(@ 목록에 보이는 글과 같다)
@@ -1582,7 +1726,6 @@ def s_multi_window(tmp):
     check_qml(gui)
 
     # 입력창에 @를 치면 후보가 뜨고, 고르면 이름이 들어가고 필요하면 창이 추가된다
-    from PySide6.QtCore import QObject
     bar = gui.window.findChild(QObject, "winBar")
     assert bar is not None
     inp = gui.window.findChild(QObject, "mentionPopup")
@@ -1594,7 +1737,7 @@ def s_multi_window(tmp):
     inp_text.setProperty("cursorPosition", 6)
     pump(lambda: inp.property("opened"), 5, "멘션 팝업")
     shot(gui, "multi_mention")
-    from PySide6.QtCore import QMetaObject, Qt, Q_ARG
+    from PySide6.QtCore import Q_ARG
     QMetaObject.invokeMethod(root_bar if False else gui.window.findChild(QObject, "inputBar"), "pickMention", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", 0))
     pump(lambda: "@" + CALC + " " in inp_text.property("text"), 5, "멘션 삽입(목록에 보인 이름 그대로)")
     pump(lambda: any(r["name"] == CALC for r in ctl.use.items), 5, "멘션으로 창 추가")
@@ -1635,7 +1778,6 @@ def s_multi_window(tmp):
 def s_convenience(tmp):
     """편의 기능: 글자 크기·시스템 테마, 입력 기록 ↑, 폴더 첨부, 긴 글 접기, 자주 쓰는 요청, 표·코드 복사,
     엑셀 저장, 다시 실행, 인용, 대화 고정·검색, 진행 막대, 알림, 규칙으로 저장."""
-    from PySide6.QtCore import QObject
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtWidgets import QFileDialog
 

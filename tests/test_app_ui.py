@@ -123,6 +123,14 @@ def test_multi_window_chips_popup_mention_and_closed_window():
     run("multi_window")
 
 
+def test_window_picker_same_list_and_theme():
+    run("window_picker")
+
+
+def test_window_ask_card_plain_question_vertical_list():
+    run("window_ask")
+
+
 def test_real_window_watch_lists_open_windows():
     run("window_watch_real")
 

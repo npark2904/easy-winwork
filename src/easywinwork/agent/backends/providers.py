@@ -67,12 +67,44 @@ def start_login(provider: str):
     return m.start_login()
 
 
-def make_runner(execu, settings, stream: bool):
+def make_runner(execu, settings, stream: bool, resume: str = ""):
+    """resume: 이어받을 CLI 대화 번호(같은 제공사에서 저장한 것만). 빈 글자면 새 대화."""
     model, precise = current_models(settings)
     if settings.ai_provider == "antigravity_cli":
         from .antigravity_cli import AntigravityCliRunner
 
-        return AntigravityCliRunner(execu, model, stream=stream, precise_model=precise)
+        return AntigravityCliRunner(execu, model, stream=stream, precise_model=precise, resume=resume,
+                                    retention_days=getattr(settings, "retention_days", 30))
     from .claude_cli import ClaudeCliRunner
 
-    return ClaudeCliRunner(execu, model, settings.effort, stream=stream, precise_model=precise)
+    return ClaudeCliRunner(execu, model, settings.effort, stream=stream, precise_model=precise, resume=resume)
+
+
+def purge_sessions(days: float) -> None:
+    """두 CLI가 저장한 대화 중 보관 기간이 지난 것을 지운다(앱 시작 때). CLI가 없거나 폴더가 없으면 아무것도 안 한다."""
+    from . import claude_cli
+
+    claude_cli.purge_sessions(days)
+    from . import antigravity_cli
+
+    base = antigravity_cli.home_dir()
+    for home in [base] + [base.with_name("%s-%d" % (base.name, i)) for i in range(2, 9)]:
+        if home.is_dir():
+            antigravity_cli.purge_history(home, days)
+
+
+def forget_session(ref: dict | None) -> None:
+    """앱에서 지운 대화의 CLI 쪽 기록도 지운다. ref = {"provider", "id"}."""
+    if not ref or not ref.get("id"):
+        return
+    if ref.get("provider") == "antigravity_cli":
+        from . import antigravity_cli
+
+        base = antigravity_cli.home_dir()
+        for home in [base] + [base.with_name("%s-%d" % (base.name, i)) for i in range(2, 9)]:
+            if home.is_dir():
+                antigravity_cli.forget_conversation(home, str(ref["id"]))
+        return
+    from . import claude_cli
+
+    claude_cli.forget_session(str(ref["id"]))

@@ -37,7 +37,7 @@ import traceback
 from contextlib import contextmanager
 
 from . import win32 as w
-from .adapters import detect_adapter, is_std_class
+from .adapters import detect_adapter, exe_name as adapter_exe_name, is_std_class
 from .safety import ActionLog, Approvals, StopSwitch
 from .screenmap import is_danger_text
 
@@ -50,6 +50,10 @@ KEYS = {"enter": (0x0D, 13), "tab": (0x09, 9), "escape": (0x1B, 27), "esc": (0x1
         "delete": (0x2E, None), "up": (0x26, None), "down": (0x28, None), "left": (0x25, None), "right": (0x27, None),
         "home": (0x24, None), "end": (0x23, None), "pageup": (0x21, None), "pagedown": (0x22, None), "space": (0x20, 32)}
 KEY_NEEDS_APPROVAL = {"enter", "delete"}
+MOD_VK = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12}
+# 닫기·저장·전송·인쇄가 될 수 있는 조합키: 매번 승인
+COMBO_NEEDS_APPROVAL = {"alt+f4", "ctrl+s", "ctrl+shift+s", "ctrl+enter", "ctrl+shift+enter", "alt+enter", "alt+s", "ctrl+w", "ctrl+p",
+                        "ctrl+q", "ctrl+f4", "shift+delete"}
 ES_MULTILINE = 0x0004
 PASTE_MIN = 30  # 이 글자 수부터(또는 여러 줄) 실제 입력에 붙여넣기를 쓴다
 PASTE_WAIT = 1.5  # 붙은 것을 읽어 확인할 수 없는 칸에서 클립보드를 되돌리기 전에 기다리는 시간(초)
@@ -91,8 +95,12 @@ TOOL_SPECS = [
      _obj({"label": S, "control": I, "x": N, "y": N, "double": B, "real": B, "approval": S}, ["label"])),
     ("win_type", "글자를 control(번호)의 입력칸에, 없으면 직전 클릭한 칸에 넣는다. replace=true면 기존 내용을 바꾼다. 여러 줄 글은 줄바꿈을 넣어 한 번에 보낸다. control을 주면 읽어서 확인한 값(verified)을 돌려준다. real=true는 실제 키보드(창 메시지가 안 될 때, 설정에서 허용한 경우)이고 긴 글은 붙여넣는다(안 먹으면 paste=false). newline은 그때의 줄바꿈 키(shift_enter 기본, enter).",
      _obj({"text": S, "control": I, "replace": B, "real": B, "paste": B, "newline": S, "approval": S}, ["text"])),
-    ("win_key", "키 하나를 보낸다: enter, tab, escape, backspace, delete, up, down, left, right, home, end, pageup, pagedown, space. enter와 delete는 그때마다 승인(표준 입력칸을 control로 지정한 delete는 제외). real=true는 창 메시지가 안 될 때만.",
+    ("win_key", "키나 조합키: enter, tab, escape, backspace, delete, 방향키(up/down/left/right), home, end, pageup, pagedown, space, f1~f12, "
+     "글자, ctrl+a·shift+end·ctrl+shift+left처럼 ctrl/shift/alt+키. enter·delete(control 지정한 표준 입력칸의 delete 제외)와 "
+     "alt+f4·ctrl+s·ctrl+enter 같은 닫기·저장·전송 조합은 매번 승인. Ctrl+글자 외의 조합은 real=true 필요.",
      _obj({"key": S, "control": I, "real": B, "approval": S}, ["key"])),
+    ("win_paste_image", "그림을 직전에 누른 자리에 붙인다(실제 Ctrl+V). file(작업 폴더 그림·첨부 번호) 또는 window(다른 창 이름)+region([x,y,w,h]).",
+     _obj({"file": S, "window": S, "region": {"type": "array", "items": N}, "approval": S})),
     ("win_uia_tree", "접근성(UI Automation) 요소를 이름·종류·값·가능한 동작과 함께 번호로 나열한다. 최신 앱(계산기, 설정, .NET 앱 등)은 "
      "그림 대신 이 도구로 정확히 읽고 조작할 수 있다. query로 이름을 걸러 보고, 결과가 비어 있거나 요소가 거의 없으면 win_screenshot 방식을 쓴다. "
      "번호는 다시 훑으면 바뀐다. 화면 밖 요소는 빠지고 수만 알려 준다(offscreen_skipped, 필요하면 include_offscreen=true). "
@@ -202,13 +210,73 @@ class GenericToolbox:
         self.uia.elems = {}  # 이전 창의 UIA 요소 번호는 버린다(다른 창의 요소를 누르지 않게)
         self.grant_until = 0.0
         self._adapter = detect_adapter(hwnd)
+        self._kinds: dict[int, str] = {}
         res = {"frame": hwnd, "title": w.caption(hwnd), "pid": self.pid, "adapter": self._adapter["summary"],
                "generic": True}
+        try:
+            res["input_check"] = self.input_check()
+        except Exception:  # noqa: BLE001 - 점검 실패는 '확인 안 됨'
+            res["input_check"] = "입력 방식 확인 안 됨"
         target_admin = w.is_elevated(self.pid)
         res["target_admin"] = target_admin
         if target_admin and not w.IsUserAnAdmin():
             res["warning"] = "대상 프로그램이 관리자 권한입니다. 일반 권한 워커로는 입력이 막힙니다(관리자 워커 필요)."
         return res
+
+    # ------------------------------------------------------------ 입력 점검(R8): 사용자 문서를 건드리지 않고 알 수 있는 것만
+
+    def _edit_kind(self, h: int) -> str:
+        """글을 넣을 칸의 종류: std_multi(표준 여러 줄) · std_single · document(UIA 문서·글 읽기 지원) · other."""
+        if h in getattr(self, "_kinds", {}):
+            return self._kinds[h]
+        kind = "other"
+        if h and h != self.cur and _kind(w.class_name(h), h) == "edit":
+            kind = "std_multi" if w.style(h) & ES_MULTILINE else "std_single"
+        else:
+            try:
+                info = self.uia.input_kind(h or self.cur)
+                if info.get("document"):
+                    kind = "document"
+            except Exception:  # noqa: BLE001
+                kind = "other"
+        self._kinds = getattr(self, "_kinds", {})
+        self._kinds[h] = kind
+        return kind
+
+    def _main_edit(self) -> int:
+        """창에서 글을 넣을 만한 가장 큰 보이는 자식 창(없으면 창 자신)."""
+        best, area = self.cur, 0
+        for h in w.children(self.cur):
+            if not w.IsWindowVisible(h):
+                continue
+            _, _, cw, ch = w.rect(h)
+            cls = w.class_name(h)
+            if cw * ch > area and not cls.lower().startswith(("button", "static", "scrollbar", "toolbar", "msctls_statusbar")):
+                best, area = h, cw * ch
+        return best
+
+    def input_check(self) -> str:
+        """창 설명에 넣을 한 줄: 줄바꿈을 창 메시지로 보낼 수 있는지, COM 자동화가 되는지."""
+        h = self._main_edit()
+        kind = self._edit_kind(h)
+        if kind == "std_multi":
+            text = "표준 여러 줄 입력칸: 줄바꿈은 창 메시지로 가능"
+        elif kind == "std_single":
+            text = "표준 한 줄 입력칸: 줄바꿈 없음"
+        elif kind == "document":
+            text = "문서 편집 영역(UI Automation): 줄바꿈은 창 메시지로 시도하고 읽어서 확인"
+        else:
+            text = "표준 입력칸이 아님(UI Automation 글 읽기 없음): 줄바꿈·조합키는 실제 입력으로만 가능(%s)" % (
+                "설정 켜짐" if self.allow_real else "설정 꺼짐 — 필요하면 앱이 이번 요청 동안 허용할지 묻는다")
+        from .com import ALLOWED
+
+        exe = adapter_exe_name(self.cur)
+        com = ALLOWED.get(exe, ("", "", ""))[1]
+        if exe == "outlook.exe":
+            text += ". 아웃룩 메일 도구 사용 가능(mail_list·mail_read로 읽기, mail_draft로 초안, 보내기는 mail_send 승인)"
+        elif com:
+            text += ". COM 자동화 가능(%s: 워드·파워포인트는 com_plan으로 읽고 고치기, 원노트·그 밖은 com_run)" % com
+        return text
 
     # ------------------------------------------------------------ 호출 입구
     def call(self, name: str, args: dict | None = None) -> dict:
@@ -298,9 +366,9 @@ class GenericToolbox:
 
     def _require_real(self):
         if not self.allow_real:
-            raise _Bad(_err("needs_foreground", "창 메시지 대신 실제 키보드·마우스로 보내려면 사용자가 설정에서 허용해야 합니다"
-                                                "(대상 창이 맨 앞으로 나오고 마우스 커서가 움직입니다). 사용자에게 알려 주세요.",
-                            setting="allow_real_input"))
+            raise _Bad(_err("needs_foreground", "창 메시지 대신 실제 키보드·마우스로 보내려면 실제 입력 허용이 필요합니다"
+                                                "(대상 창이 맨 앞으로 나오고 마우스 커서가 움직입니다).",
+                            setting="allow_real_input", retry_real=True))
 
     @contextmanager
     def _real_input(self):
@@ -649,6 +717,13 @@ class GenericToolbox:
         std_edit = h != self.cur and _kind(w.class_name(h), h) == "edit"
         if multi and std_edit and not w.style(h) & ES_MULTILINE:
             return _err("bad_args", "한 줄짜리 입력칸이라 줄바꿈을 넣을 수 없습니다.")
+        doc = multi and not std_edit and self._edit_kind(h) == "document"  # UI Automation으로 여러 줄 문서임이 확인됨
+        if multi and not std_edit and not doc and not real:
+            # 표준 입력칸도 문서 영역도 아닌 칸: 창 메시지 Enter는 무시되기 쉽다(실측: 원노트·가상 메모장). 글자를 넣기 전에 알린다
+            if not self.allow_real:
+                return _err("needs_foreground", "이 칸은 표준 입력칸이 아니어서 창 메시지로 보낸 줄바꿈(Enter)이 무시됩니다. 줄바꿈에는 실제 키보드 입력이 "
+                                                "필요합니다.", setting="allow_real_input", retry_real=True)
+            real = True
         if real:
             self._require_real()
         gate = self._session_gate(approval)
@@ -657,7 +732,7 @@ class GenericToolbox:
         saved = None
         if real and paste and self.allow_paste and (multi or len(text) >= PASTE_MIN) and not self._paste_blocked_here():
             saved = w.clipboard_snapshot()  # 그림·파일 등이 있으면 None → 타자로
-        if multi and saved is None and (real or not std_edit):
+        if multi and saved is None and (real or not std_edit) and not doc:
             need = self._need_multiline(approval, h, text, newline if real else "enter")
             if need:
                 return need
@@ -741,10 +816,36 @@ class GenericToolbox:
         except (w.CaptureError, OSError):
             return None
 
+    @staticmethod
+    def _parse_key(key: str):
+        """'ctrl+shift+left' → (조합 이름, [조합 가상 키], 기본 키 이름, 가상 키, 글자 코드). 모르는 키면 None."""
+        parts = [x for x in (key or "").strip().lower().replace(" ", "").split("+") if x]
+        mods = [m for m in ("ctrl", "shift", "alt") if m in parts or (m == "ctrl" and "control" in parts)]
+        rest = [x for x in parts if x not in MOD_VK]
+        if len(rest) != 1:
+            return None
+        b = rest[0]
+        if b in KEYS:
+            vk, ch = KEYS[b]
+        elif len(b) == 1 and b.isalnum():
+            vk, ch = ord(b.upper()), ord(b)
+        elif b.startswith("f") and b[1:].isdigit() and 1 <= int(b[1:]) <= 12:
+            vk, ch = 0x6F + int(b[1:]), None
+        else:
+            return None
+        return "+".join(mods + [b]), [MOD_VK[m] for m in mods], b, vk, ch
+
     def t_key(self, key: str, control=None, real: bool = False, approval=None) -> dict:
-        k = (key or "").strip().lower()
-        if k not in KEYS:
-            return _err("bad_args", "지원하지 않는 키입니다: %s (가능: %s)" % (key, ", ".join(sorted(KEYS))))
+        parsed = self._parse_key(key)
+        if parsed is None:
+            return _err("bad_args", "지원하지 않는 키입니다: %s (가능: %s, f1~f12, 글자, ctrl/shift/alt+키)" % (key, ", ".join(sorted(KEYS))))
+        combo, mods, k, vk, ch = parsed
+        if mods:
+            return self._key_combo(combo, mods, k, vk, control, real, approval)
+        if k not in KEYS:  # 글자·기능 키 하나
+            KEYS_EXTRA = (vk, ch)
+        else:
+            KEYS_EXTRA = None
         h, _ = self._typing_target(control)
         gate = self._session_gate(approval)
         if gate:
@@ -762,7 +863,13 @@ class GenericToolbox:
             need = self._need(approval, action, "%s 키는 전송·확정·삭제가 될 수 있어 그때마다 승인이 필요합니다." % k.upper())
             if need:
                 return need
-        vk, ch = KEYS[k]
+        vk, ch = KEYS_EXTRA or KEYS[k]
+        if k == "enter" and not real and h != self.cur and h == self._main_edit() and self._edit_kind(h) == "other":
+            # 표준 입력칸도 문서 영역도 아닌 편집 영역(원노트류): 창 메시지 Enter는 무시되고 성공처럼 보인다(재측정에서 확인) → 실제 입력으로
+            if not self.allow_real:
+                return _err("needs_foreground", "이 편집 영역은 창 메시지로 보낸 Enter를 무시합니다. 줄바꿈에는 실제 키보드 입력이 필요합니다.",
+                            setting="allow_real_input", retry_real=True)
+            real = True
         before = set(self._other_windows())
         if real:
             self._real_key(h, vk)
@@ -778,6 +885,78 @@ class GenericToolbox:
             res["hint"] = "새 창이 열렸을 수 있습니다. win_windows로 확인하세요."
         return res
 
+
+    def _key_combo(self, combo: str, mods: list[int], k: str, vk: int, control, real: bool, approval) -> dict:
+        h, _ = self._typing_target(control)
+        if w.is_password(h):
+            return _err("secret", "비밀번호 칸에는 키를 보내지 않습니다.")
+        gate = self._session_gate(approval)
+        if gate:
+            return gate
+        if combo in COMBO_NEEDS_APPROVAL or (k in KEY_NEEDS_APPROVAL and combo != "shift+enter"):
+            need = self._need(approval, "win_key:%s 키 입력" % combo.upper(),
+                              "%s 키는 닫기·저장·전송·삭제가 될 수 있어 그때마다 승인이 필요합니다." % combo.upper())
+            if need:
+                return need
+        before = set(self._other_windows())
+        res: dict = {"key": combo, "target_class": w.class_name(h)}
+        ctrl_letter = mods == [MOD_VK["ctrl"]] and len(k) == 1 and k.isalpha()
+        if not real and combo == "ctrl+a" and h != self.cur and _kind(w.class_name(h), h) == "edit":
+            w.send(h, 0x00B1, 0, -1)  # 표준 입력칸: EM_SETSEL로 전체 선택(확실함)
+            res["method"] = "select_all"
+        elif not real and ctrl_letter:
+            # 창 메시지로는 Ctrl 상태를 전할 수 없다 → 키 + 제어 글자(Ctrl+A=1, Ctrl+Z=26 …)를 보낸다. 받는 프로그램도 있고 아닌 것도 있다
+            self._post_key(h, vk, ord(k) - 96)
+            res["note"] = "창 메시지로 보냈습니다(Ctrl 상태는 전해지지 않음). 반응이 없으면 real=true(실제 입력)로 다시 하세요."
+        else:
+            if not real and not self.allow_real:
+                return _err("needs_foreground", "%s 조합키는 창 메시지로 보낼 수 없어 실제 키보드 입력이 필요합니다." % combo.upper(),
+                            setting="allow_real_input", retry_real=True)
+            with self._real_input():
+                if h and w.IsWindow(h):
+                    w.focus(h)
+                w.chord(*mods, vk)
+                w.hands_down()
+                time.sleep(0.15)
+            res["real"] = True
+        time.sleep(0.3)
+        if set(self._other_windows()) - before:
+            res["hint"] = "새 창이 열렸을 수 있습니다. win_windows로 확인하세요."
+        return res
+
+    def t_paste_image(self, png_base64=None, mime="image/png", approval=None, **_ignored) -> dict:
+        """그림을 클립보드에 넣고 실제 Ctrl+V 한 번. 클립보드가 비었거나 글자뿐일 때만 쓰고 끝나면 되돌린다(글자 붙여넣기 규칙과 같음)."""
+        if not png_base64:
+            return _err("bad_args", "그림(file 또는 window+region)을 주세요.")
+        if not self.allow_paste:
+            return _err("paste_off", "설정에서 클립보드 붙여넣기가 꺼져 있습니다.")
+        if self._paste_blocked_here():
+            return _err("paste_blocked", "명령 창·원격 창에는 붙여넣지 않습니다.")
+        h, _ = self._typing_target(None)
+        if w.is_password(h):
+            return _err("secret", "비밀번호 칸입니다.")
+        if not self.allow_real:
+            return _err("needs_foreground", "그림 붙여넣기(Ctrl+V)는 실제 키보드 입력이 필요합니다.", setting="allow_real_input", retry_real=True)
+        gate = self._session_gate(approval)
+        if gate:
+            return gate
+        saved = w.clipboard_snapshot()
+        if saved is None:
+            return _err("clipboard_in_use", "클립보드에 그림·파일 등 사용자 것이 있어 쓰지 않았습니다. 사용자에게 알려 주세요.")
+        data = base64.b64decode(png_base64)
+        try:
+            with self._real_input():
+                if h and w.IsWindow(h):
+                    w.focus(h)
+                if not w.clipboard_put_image(data, str(mime)):
+                    raise _Bad(_err("clipboard_busy", "클립보드를 쓸 수 없습니다(다른 프로그램이 사용 중이거나 그림 형식이 맞지 않음)."))
+                w.chord(w.VK_CONTROL, ord("V"))
+                w.hands_down()
+                time.sleep(PASTE_WAIT)
+        finally:
+            w.clipboard_put(saved)  # 사용자 클립보드를 되돌린다
+        return {"pasted": True, "real": True, "bytes": len(data),
+                "hint": "붙은 그림은 win_screenshot으로 확인하세요(프로그램에 따라 그림을 받지 않을 수 있음)."}
 
     # ------------------------------------------------------------ 스크롤
     def t_scroll(self, direction: str = "down", element=None, control=None, pages: int = 1) -> dict:

@@ -157,7 +157,7 @@ def test_cli_options_are_locked_down():
     assert o.tools == [] and o.setting_sources == [] and o.strict_mcp_config
     assert o.permission_mode == "dontAsk"
     assert o.model == "claude-haiku-5-5" and o.effort == "high"
-    assert "no-session-persistence" in o.extra_args  # 화면 데이터가 든 대화 기록을 디스크에 남기지 않음
+    assert "no-session-persistence" not in (o.extra_args or {})  # 대화 기록은 CLI 기본 정책대로 저장(2026-12-15 사용자 결정, R2)
     assert set(o.allowed_tools) == {"mcp__%s__%s" % (SERVER, s.name) for s in ex.specs()}
 
 
@@ -249,15 +249,15 @@ def test_howto_not_for_mapped_or_web_windows(tmp_path):
 def test_howto_save_hint_after_many_calls_once(tmp_path):
     ex, _, _ = _howto_exec(tmp_path)
     ex.begin_request()
-    assert not any("save_howto" in j(ex.run("read_field", {"field": "접수바이어"})) for _ in range(ex.HOWTO_HINT_CALLS + 3))  # 기본은 끔
+    assert not any("save_howto" in j(ex.run("read_field", {"field": "접수바이어", "n": i})) for i in range(ex.HOWTO_HINT_CALLS + 3))  # 기본은 끔
     ex.suggest_howto = True  # 측정 스크립트용
     ex.begin_request()
-    outs = [j(ex.run("read_field", {"field": "접수바이어"})) for _ in range(ex.HOWTO_HINT_CALLS + 3)]
+    outs = [j(ex.run("read_field", {"field": "접수바이어", "n": i})) for i in range(ex.HOWTO_HINT_CALLS + 3)]  # 인자가 달라 반복 가드에 안 걸림
     hinted = [i for i, o in enumerate(outs) if "save_howto" in o]
     assert hinted == [ex.HOWTO_HINT_CALLS] and "kind='howto'" in outs[hinted[0]]["save_howto"]
     ex.rules.add("howto", [], app="Code", note="- 줄 읽기: pagedown", by="user")
     ex.begin_request()  # 요령이 이미 있어도 다음 요청에서 길게 걸리면 다시 안내(합쳐 쓰라고)
-    assert any("save_howto" in j(ex.run("read_field", {"field": "접수바이어"})) for _ in range(ex.HOWTO_HINT_CALLS + 1))
+    assert any("save_howto" in j(ex.run("read_field", {"field": "접수바이어", "n": i})) for i in range(ex.HOWTO_HINT_CALLS + 1))
 
 
 def test_ai_howto_for_same_program_is_merged_not_added(tmp_path):

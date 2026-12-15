@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
+import base64
 import json
+import re
 import threading
 import time
 import urllib.request
@@ -15,7 +17,51 @@ from .bridge import BridgeError
 from .ws import WebSocket, WsError
 
 AGENT_PATH = Path(__file__).resolve().parents[3] / "webext" / "page_agent.js"
-PAGE_CMDS = {"snapshot", "text", "fill", "select", "check", "click", "press", "insert_rich"}
+PAGE_CMDS = {"snapshot", "text", "fill", "select", "check", "click", "press", "insert_rich", "focus_info", "type_sim", "mouse_sim", "view_info",
+             "blocks", "delete_block", "paste_image"}
+# 진짜 입력(CDP Input.*)으로 보내는 명령. 확장 방식(WebBridge)에는 없어 워커가 흉내 입력(type_sim·press·mouse_sim)으로 대신한다
+INPUT_CMDS = {"input_text", "input_key", "input_mouse"}
+_MODS = {"alt": 1, "ctrl": 2, "control": 2, "meta": 4, "win": 4, "cmd": 4, "shift": 8}
+_KEYS = {"Enter": ("Enter", 13, "\r"), "Tab": ("Tab", 9, ""), "Escape": ("Escape", 27, ""), "Backspace": ("Backspace", 8, ""),
+         "Delete": ("Delete", 46, ""), "ArrowDown": ("ArrowDown", 40, ""), "ArrowUp": ("ArrowUp", 38, ""), "ArrowLeft": ("ArrowLeft", 37, ""),
+         "ArrowRight": ("ArrowRight", 39, ""), "Home": ("Home", 36, ""), "End": ("End", 35, ""), "PageUp": ("PageUp", 33, ""),
+         "PageDown": ("PageDown", 34, ""), "Insert": ("Insert", 45, ""), "Space": ("Space", 32, " "), " ": ("Space", 32, " ")}
+
+
+def parse_key(spec: str) -> tuple[str, str, int, str, int] | None:
+    """'Ctrl+Shift+ArrowLeft' → (key, code, 가상 키 번호, 글자, 조합 비트). 모르는 키면 None."""
+    parts = [x.strip() for x in str(spec or "").split("+")]
+    if str(spec).endswith("+") and len(parts) >= 2 and parts[-1] == "":
+        parts[-1] = "+"
+    mods, key = 0, ""
+    for p in [x for x in parts if x]:
+        if p.lower() in _MODS:
+            mods |= _MODS[p.lower()]
+        else:
+            key = p
+    if not key:
+        return None
+    if key in _KEYS:
+        code, vk, text = _KEYS[key]
+        return (" " if key in ("Space", " ") else key), code, vk, text, mods
+    if len(key) == 1:
+        ch = key
+        if ch.isalpha():
+            return ch, "Key" + ch.upper(), ord(ch.upper()), ch, mods
+        if ch.isdigit():
+            return ch, "Digit" + ch, ord(ch), ch, mods
+        return ch, "", ord(ch) if ord(ch) < 128 else 0, ch, mods
+    if re.fullmatch(r"F([1-9]|1[0-2])", key):
+        return key, key, 111 + int(key[1:]), "", mods
+    return None
+
+
+def png_size(b64: str) -> tuple[int, int]:
+    try:
+        head = base64.b64decode(b64[:64])
+        return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+    except Exception:  # noqa: BLE001
+        return 0, 0
 
 
 def _http(port: int, path: str, method: str = "GET", timeout: float = 5.0):
@@ -83,6 +129,7 @@ def browser_command(port: int, method: str, params: dict | None = None):
 
 class CdpBridge:
     MODE = "dedicated"
+    REAL_INPUT = True  # Input.* 명령으로 진짜 키·마우스 입력을 보낼 수 있다(확장 방식 WebBridge에는 없음)
     LABEL = "전용 브라우저"  # 끊김 안내 문구에 쓰는 이름
 
     def __init__(self, port: int):
@@ -191,10 +238,75 @@ class CdpBridge:
             return {"ok": True, "url": url}
         if cmd == "screenshot":
             r = self._cdp(n, t).call("Page.captureScreenshot", {"format": "png"}, max(timeout, 30))
-            return {"png_base64": r.get("data")}
+            w, h = png_size(r.get("data") or "")
+            return {"png_base64": r.get("data"), "w": w, "h": h}
+        if cmd in INPUT_CMDS:
+            return self._input(self._cdp(n, t), cmd, args, timeout)
         if cmd in PAGE_CMDS:
             return self._page(n, t, cmd, {k: v for k, v in args.items() if k != "tab"}, timeout)
         raise BridgeError("unsupported", "지원하지 않는 명령: %s" % cmd)
+
+    # ------------------------------------------------------------ 진짜 입력(Input.*): 사이트가 사람의 키보드·마우스 입력으로 받는다
+    def _input(self, cdp: Cdp, cmd: str, args: dict, timeout: float) -> dict:
+        if cmd == "input_text":
+            lines = str(args.get("text", "")).split("\n")
+            for i, ln in enumerate(lines):
+                if self.stop_event is not None and self.stop_event.is_set():
+                    raise BridgeError("stopped", "비상정지로 입력을 멈췄습니다.")
+                if i:
+                    self._key(cdp, "Enter", "Enter", 13, "\r", int(args.get("newline_mods", 0)))
+                if ln:
+                    cdp.call("Input.insertText", {"text": ln}, timeout)
+                time.sleep(0.03)
+            return {"ok": True, "typed": len(str(args.get("text", ""))), "lines": len(lines)}
+        if cmd == "input_key":
+            k = parse_key(str(args.get("key", "")))
+            if k is None:
+                raise BridgeError("bad_key", "모르는 키입니다: %s" % args.get("key"))
+            key, code, vk, text, mods = k
+            self._key(cdp, key, code, vk, text if not mods & (1 | 2 | 4) else "", mods)
+            return {"ok": True, "pressed": str(args.get("key"))}
+        # input_mouse: x, y는 화면(CSS) 좌표
+        x, y = float(args["x"]), float(args["y"])
+        act = str(args.get("action", "click"))
+        ev = lambda typ, xx, yy, **kw: cdp.call("Input.dispatchMouseEvent", {"type": typ, "x": xx, "y": yy, **kw}, timeout)  # noqa: E731
+        ev("mouseMoved", x, y)
+        if act == "hover":
+            return {"ok": True}
+        if act == "drag":
+            x2, y2 = float(args["x2"]), float(args["y2"])
+            ev("mousePressed", x, y, button="left", clickCount=1, buttons=1)
+            for i in range(1, 11):
+                ev("mouseMoved", x + (x2 - x) * i / 10, y + (y2 - y) * i / 10, button="left", buttons=1)
+                time.sleep(0.02)
+            ev("mouseReleased", x2, y2, button="left", clickCount=1)
+            return {"ok": True}
+        button = "right" if act == "right" else "left"
+        for c in ((1, 2) if act == "double" else (1,)):
+            ev("mousePressed", x, y, button=button, clickCount=c, buttons=2 if button == "right" else 1)
+            ev("mouseReleased", x, y, button=button, clickCount=c)
+        return {"ok": True}
+
+    @staticmethod
+    def _key(cdp: Cdp, key: str, code: str, vk: int, text: str, mods: int) -> None:
+        base = {"key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": mods}
+        cdp.call("Input.dispatchKeyEvent", {"type": "keyDown" if text else "rawKeyDown", **base, **({"text": text, "unmodifiedText": text} if text else {})})
+        cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", **base})
+
+    def evaluate_main(self, expression: str, tab: int | None = None, timeout: float = 30.0) -> dict:
+        """페이지의 **기본 세계**(페이지 스크립트와 같은 곳)에서 식을 계산한다. 편집기 자체 객체에 닿아야 하는 web_run과 시험 판정용.
+        돌려주는 값: {"value": JSON 값} 또는 {"exception": 설명}."""
+        with self._lock:
+            try:
+                n, t = self._target_of({"tab": tab} if tab is not None else {})
+                r = self._cdp(n, t).call("Runtime.evaluate", {"expression": expression, "returnByValue": True, "awaitPromise": True,
+                                                              "userGesture": True, "timeout": int(timeout * 1000)}, timeout + 5)
+            except (WsError, OSError) as e:
+                raise BridgeError("extension_disconnected", "%s와 연결이 끊겼습니다: %s" % (self.LABEL, e)) from None
+        if "exceptionDetails" in r:
+            d = r["exceptionDetails"]
+            return {"exception": str((d.get("exception") or {}).get("description") or d.get("text") or "오류")[:2000]}
+        return {"value": (r.get("result") or {}).get("value")}
 
     def _activate(self, t: dict) -> None:
         _http(self.port, "/json/activate/" + t["id"])

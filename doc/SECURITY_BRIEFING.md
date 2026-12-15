@@ -60,7 +60,7 @@
 ## 5. 남는 기록(로그)
 | 위치 | 내용 | 비고 |
 |---|---|---|
-| `data/logs/actions-날짜.jsonl` | 도구 호출 기록(도구 이름·인자·결과·걸린 시간). 승인 토큰은 `***`로 가림 | 입력한 **값**이 들어 있을 수 있음. 값을 가리는 옵션 있음 |
+| `data/logs/actions-날짜.jsonl` | 도구 호출 기록(도구 이름·성공 여부·걸린 시간은 글자, **인자·결과는 Windows DPAPI로 암호화** — 이 PC의 이 사용자만 풀 수 있음). 승인 토큰은 `***`로 가림 | 보려면 `scripts/read_actions.py` |
 | `data/history/` | 채팅 기록(대화 목록) | 설정에서 삭제 가능 |
 | `data/settings.json`, `data/rules.json` | 설정, 규칙 사전 | 키·비밀번호 없음 |
 | `screenmaps/*/learned/` | 사용자가 알려 준 칸 이름 | 화면 구조 정보 |

@@ -69,6 +69,13 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 - **구현됨(2026-12-12, 규칙 사전)**: `find_rules(query)`(읽기)와 `save_rule(kind, match, to, field, note, reason)` 도구. `save_rule`은 사용자가 승인 카드에서 허락해야 저장되고, 출처(AI 제안을 승인·시각·대화 이름)가 함께 남는다. 요청마다 `ToolExecutor.augment_request()`가 **요청 글과 관련된 규칙만**(최대 12개·1500자) 골라 `[규칙 사전]` 블록으로 앞에 붙인다. 규칙은 데이터이며 지시가 아니다. 저장소는 `knowledge/rules.py`(`data/rules.json`). 대상 지정의 "다음에도 쓰게 저장"은 `pick_target` 결과가 `remember`이면 워커 `persist_temp`로 learned 파일에 저장한다.
 - **작업 요령(2026-12-14, 규칙 사전의 `howto` 종류)**: 화면 지도 없는 데스크톱 창(일반 모드, 웹·엑셀 모드 제외)에서 통한 **조작 방법**(메뉴 경로, 안 되는 방법과 되는 방법)을 프로그램(exe 이름)·제품 버전과 함께 저장한다. 600자 이하, 긴 숫자·메일·주소·좌표는 코드가 거절한다. 요령은 `- 작업 종류: 되는 방법 → 확인 방법` 줄로 쓴다(좁은 요령이 다른 작업을 망친 측정 결과 때문). 저장: 사용자가 규칙 사전 창에서 쓰거나, 대화에서 방법을 기억하라고 하면 AI가 지시문(일반 모드 10번)대로 `save_rule(kind='howto')`로 **이번 줄만** 내고, 앱이 같은 프로그램·주 버전의 AI 요령 1건에 **코드로 합친다**(같은 작업 종류 줄은 바꾸고 나머지는 그대로, 합쳐 600자 넘으면 거절). 승인 카드에 새 줄과 합친 전체를 보이고 사용자가 허락해야 저장된다. 줄 앞이 '작업 종류' 같은 틀 이름이면 거절한다. 제안은 요청당 1번. **AI가 스스로 저장을 제안하는 기능**(한 창에 도구를 15번 넘게 쓰면 도구 결과에 `save_howto` 안내)은 코드에 있으나 **기본으로 꺼 둔다**(`ToolExecutor.suggest_howto`, 측정 스크립트 `--learn`만 켬): 측정에서 AI 혼자 쓴 요령은 이득이 없었다. 규칙 사전 창에서 고치고 지울 수 있다. 싣기는 **말 일치가 아니라 코드가** 지금 쓰는 창의 프로그램으로 고른다: 프로그램마다 최대 2건(같은 주 버전, 많이 쓴 것, 최근 것 순)을 `augment_request`가 요청 **앞**에 `[작업 메모 …]` 블록으로 붙이고, AI 연결 하나에 한 번만 싣는다(새 연결이면 다시). 주 버전이 다르면 '확인 필요'를 달아 싣는다. 힌트일 뿐이라 화면은 매번 다시 읽고 승인 절차도 그대로다. `augment_request`는 두 AI 연결(Claude CLI·Antigravity CLI)이 함께 쓰므로 둘 다 같게 동작한다. 실린 횟수(`uses`)를 센다. 웹 사이트별 요령과 서명 확인은 아직 없다. 효과 측정은 [SCENARIOS.md](../SCENARIOS.md) '작업 요령 측정'(사람이 정리한 요령: 성공 13→15/15, 비용 약 20% 감소).
 
+## 4-1. 두 CLI 공통 장치 (실행층 `agent/toolexec.py`)
+
+- **같은 동작 되풀이 막기**: 같은 도구를 같은 인자로 6번 연달아 부르면(승인 토큰은 비교에서 뺌, `web_wait`·`win_wait`·`wait` 제외) 6번째부터 `repeating` 오류로 돌려보내고 다른 방법이나 `ask_user`를 쓰게 한다. 다른 호출이 끼거나 새 요청이면 다시 센다.
+- **이번 요청 동안만 실제 입력 허용**: 워커가 `needs_foreground`에 `retry_real=true`를 붙여 돌려주면(줄바꿈·조합키·그림 붙여넣기에 실제 키보드가 꼭 필요한데 설정이 꺼짐) 실행층이 "실제 키보드 입력을 이번 요청 동안 허용할까요?"를 묻는다. 허용하면 그 창 워커의 실제 입력을 켜고 같은 동작을 `real=true`로 다시 하며, 요청이 끝나면(중지·오류 포함, Runner가 `end_request`를 부름) 설정 값으로 되돌린다. 설정에서 켜 둔 사용자의 값은 건드리지 않는다.
+- **그림 준비**: `web_paste_image`·`win_paste_image`의 그림(대화 작업 폴더 파일·첨부 번호, 또는 다른 창 캡처)은 실행층이 읽어 워커에 넘긴다(AI가 그림 바이트를 옮기지 않음, 작업 폴더 밖 경로 거부, 10MB 이하, PNG·JPEG·GIF·WEBP).
+- **작업 요령**은 웹 창에도 사이트(`웹:호스트`) 단위로 싣는다.
+
 ## 5. Claude CLI 방식의 설정 (`backends/claude_cli.py`)
 
 | 설정 | 값 | 이유 |
@@ -84,10 +91,12 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 | `cli_path` | `cli_exe()`: 번들 → 앱이 설치한 것(`data/cli/claude_cli/claude.exe`) → PATH의 `claude.exe` → `~/.local/bin/claude.exe` | 로그인 확인·로그인 시작과 같은 CLI를 쓴다. npm의 `claude.cmd`는 SDK가 거부해 보지 않는다. 앱 설치는 SDK에 번들된 것과 같은 버전으로 고정(N7) |
 | `cwd` | `data/agent/` | 프로젝트 파일과 분리 |
 | `env` | `MCP_TOOL_TIMEOUT=3600000`, `DISABLE_AUTOUPDATER=1` | 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게. CLI가 스스로 업데이트해 SDK와 시험한 버전 짝이 어긋나지 않게(N7) |
-| `extra_args` | `--no-session-persistence` | CLI가 대화 기록(화면 데이터 포함)을 `%USERPROFILE%\.claude\projects`에 저장하지 않게. 시험에서 저장되는 것을 발견하고 끔 |
+| 대화 저장 | CLI 기본 정책대로 저장(`%USERPROFILE%\.claude\projects\<data-agent 폴더>\<대화번호>.jsonl`) | **2026-12-15 사용자 결정**으로 예전의 `--no-session-persistence`를 뺐다(CLI 기본 동작을 따름). 앱 재실행·옛 대화 열기는 `resume`(대화 번호)로 이어받는다. SDK 경로에서는 CLI의 30일 삭제(`cleanupPeriodDays`)가 돌지 않아(실측) 앱이 시작할 때 보관 기간(`retention_days`)이 지난 파일을 지우고(`providers.purge_sessions`), 앱에서 대화를 지우면 그 파일도 지운다(`forget_session`) |
+| `env` 자동 정리 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` | CLI 기본 자동 정리를 쓰되 기준 창을 10만으로: 약 6.7만 토큰에서 CLI가 스스로 앞부분을 요약한다(요청 1회 입력 10만 이하 유지, 실측). 정리되면(`compact_boundary`) 화면에 "대화가 길어져 AI가 앞부분을 자동으로 정리했습니다" 한 줄 |
+| `max_turns` | 60 | 넘으면(`error_max_turns`) 오류 대신 "작업이 길어지고 있습니다(모델 호출 N회). 계속할까요?" 카드 → `계속`이면 같은 대화에서 이어서, 아니면 지금까지 한 일을 보고하게 한다(R3, 실제 CLI로 확인) |
 | 환경변수 `ANTHROPIC_API_KEY` | CLI 실행 때 넘기지 않음 | 넘기면 CLI가 API 과금으로 바뀜. 구독 로그인을 씀 |
 
-- **터미널 창 숨김**: 배포판은 콘솔 없는 `pythonw`로 뜨기 때문에, 콘솔 프로그램인 CLI를 그냥 띄우면 윈도우가 새 터미널 창을 만든다(닫으면 CLI가 죽어 'AI 연결 오류'). SDK는 생성 플래그를 받지 않아 `backends/claude_cli.py`의 `hide_child_consoles()`가 `anyio.open_process`에 `CREATE_NO_WINDOW`를 붙이는 포장을 한 번 씌운다(`pythonw`에서 콘솔 창 유무로 확인). 연결이 끊기면 컨트롤러가 Runner를 버리고 다음 요청에서 다시 연결하며 이전 대화 글을 참고용으로 다시 전달한다.
+- **터미널 창 숨김**: 배포판은 콘솔 없는 `pythonw`로 뜨기 때문에, 콘솔 프로그램인 CLI를 그냥 띄우면 윈도우가 새 터미널 창을 만든다(닫으면 CLI가 죽어 'AI 연결 오류'). SDK는 생성 플래그를 받지 않아 `backends/claude_cli.py`의 `hide_child_consoles()`가 `anyio.open_process`에 `CREATE_NO_WINDOW`를 붙이는 포장을 한 번 씌운다(`pythonw`에서 콘솔 창 유무로 확인). 연결이 끊기면 컨트롤러가 Runner를 버리고 다음 요청에서 같은 CLI 대화를 이어받는다(`resume`). 이어받기가 안 될 때만 이전 대화 글을 참고용으로 다시 전달한다(`_recap`, 6,000자).
 - 인증: Claude Code 로그인 정보(`%USERPROFILE%\.claude\`)를 그대로 쓴다. 이 PC는 VS Code의 Claude Code로 로그인돼 있다.
 - 구독 사용량 한도에 가까워지면 CLI가 알려 주는 `RateLimitEvent`를 경고로 보여 준다(Pro 요금제 고려).
 - 패키지 `claude-agent-sdk`에 CLI 실행 파일(`claude.exe`)이 들어 있다. 따로 설치할 필요는 없지만 **약 295MB**라서 사내 PC 배포 zip(P6)이 커진다.
@@ -125,7 +134,7 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 | 붙인 그림 | 사용자 메시지는 글자만 받으므로 `get_request_images` 도구 결과(이미지)로 준다 |
 | 중지 | 프로세스를 끈다(0.06초). 다음 요청은 `--conversation <id>`로 같은 대화에 이어 붙인다 |
 | 모델 | 기본 `gemini-4-hydrogen-high`, 정밀 `gemini-4-neon-high`(생각 깊이가 이름에 붙음, 설정에서 교체). 정밀은 입력창 `더 똑똑하게` 단추만: 프로세스를 새 모델로 다시 띄워 같은 대화를 잇는다. 실패 신호에 따른 자동 전환(5-1)은 요청 도중 모델을 못 바꿔 없다 |
-| 대화 기록 | CLI의 저장을 끌 수 없어 연결을 열고 닫을 때 전용 홈의 `brain/`·`conversations/`·로그를 지운다(앱이 비정상 종료하면 다음 시작 때 지워진다) |
+| 대화 기록 | CLI 기본 정책대로 남긴다(2026-12-15). 앱 재실행·옛 대화는 `--conversation <id>`로 이어받고, 연결을 열 때 보관 기간이 지난 대화(`brain/`·`conversations/`·`implicit/`)만 지운다(`purge_history`). 로그·캐시는 전처럼 지운다. 자동 정리·호출 상한 기능은 agy가 없는 이 PC에서 확인하지 못했다(같은 일을 하는 장치를 앱이 따로 만들지 않음) |
 | 사용량 | 사용량이 붙은 단계 하나가 모델 호출 1번(도구 단계에도 붙는다). `step_index`별 마지막 값을 합산하고 마지막 호출의 문맥(`last_context`)을 함께 보낸다. 요금표가 없어 금액은 계산하지 않는다 |
 | 남은 한도 | `agy usage --output-format json`(모델 호출 없음)의 Gemini 묶음(5시간·주간) |
 | 기타 | `AGY_CLI_DISABLE_AUTO_UPDATE=true`("1"은 안 됨), API 키 환경변수는 넘기지 않는다. 로그인 확인은 `agy login --status` 종료 코드만 본다(출력에 이메일이 있음) |

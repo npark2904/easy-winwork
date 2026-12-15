@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import shutil
+import time
 from pathlib import Path
 
 from claude_agent_sdk import (
@@ -21,6 +24,7 @@ from claude_agent_sdk import (
     RateLimitEvent,
     ResultMessage,
     StreamEvent,
+    SystemMessage,
     TextBlock,
     create_sdk_mcp_server,
     tool,
@@ -36,6 +40,51 @@ DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_EFFORT = "high"  # Haiku 5.5 기본값은 medium이라 명시(사용자 결정)
 DEFAULT_PRECISE_MODEL = "claude-sonnet-5-5"  # 정밀 단추·실패 신호 때 쓰는 상위 모델(effort는 연결 때 정해져 대화 도중 못 바꿈: WORKLOG)
 WORK_DIR = Path(__file__).resolve().parents[4] / "data" / "agent"  # CLI 작업 폴더(프로젝트 파일과 분리)
+# CLI 자동 정리(autocompact)의 기준 창 크기. CLI가 이 값에서 여유분(약 3.3만)을 뺀 곳(약 6.7만 토큰)에서 스스로 정리한다(2026-12-15 실측).
+# 기본값(모델 문맥 100만)이면 96.7만에서야 정리해 요청 1회 입력 10만 토큰 규칙(PLAN 3장)을 넘는다. 요약은 CLI가 하고 우리는 기준만 정한다.
+AUTO_COMPACT_WINDOW = "100000"
+MAX_TURNS = 60  # 요청 한 번에 모델을 부르는 횟수 상한. 넘으면 '계속할까요?'를 묻고 같은 대화에서 잇는다(R3)
+CONTINUE = "계속"
+STOP_AND_REPORT = "멈추고 보고"
+
+
+def sessions_dir() -> Path:
+    """CLI가 대화를 저장하는 폴더(CLI 기본 정책: %USERPROFILE%\\.claude\\projects\\<작업 폴더 이름>). 작업 폴더가 우리 전용이라 우리 대화만 있다."""
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
+    return base / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(WORK_DIR))
+
+
+def forget_session(sid: str) -> None:
+    """앱에서 대화를 지우면 CLI가 저장한 그 대화 파일도 지운다."""
+    if not sid or not re.fullmatch(r"[A-Za-z0-9-]{8,80}", sid):
+        return
+    d = sessions_dir()
+    try:
+        (d / ("%s.jsonl" % sid)).unlink(missing_ok=True)
+    except OSError:
+        pass
+    shutil.rmtree(d / sid, ignore_errors=True)
+
+
+def purge_sessions(days: float, now: float | None = None) -> int:
+    """보관 기간이 지난 CLI 대화 파일을 지운다. SDK 경로에서는 CLI의 30일 자동 삭제(cleanupPeriodDays)가 돌지 않아서(2026-12-15 실측) 앱이 한다."""
+    limit = (now if now is not None else time.time()) - days * 86400
+    n = 0
+    d = sessions_dir()
+    if not d.is_dir():
+        return 0
+    for f in d.iterdir():
+        try:
+            if f.stat().st_mtime >= limit:
+                continue
+            if f.is_file() and f.suffix == ".jsonl":
+                f.unlink()
+                n += 1
+            elif f.is_dir():
+                shutil.rmtree(f, ignore_errors=True)
+        except OSError:
+            pass
+    return n
 
 
 _NO_WINDOW_DONE = False
@@ -143,10 +192,11 @@ def tool_names(execu: ToolExecutor) -> list[str]:
 
 
 def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
-                 max_turns: int = 60, stream: bool = False) -> ClaudeAgentOptions:
+                 max_turns: int = MAX_TURNS, stream: bool = False, resume: str = "") -> ClaudeAgentOptions:
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     env = {"MCP_TOOL_TIMEOUT": "3600000",  # 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게(ms)
-           "DISABLE_AUTOUPDATER": "1"}  # SDK와 시험한 짝인 CLI 버전을 유지(N7: 앱이 받은 CLI가 스스로 바뀌지 않게)
+           "DISABLE_AUTOUPDATER": "1",  # SDK와 시험한 짝인 CLI 버전을 유지(N7: 앱이 받은 CLI가 스스로 바뀌지 않게)
+           "CLAUDE_CODE_AUTO_COMPACT_WINDOW": AUTO_COMPACT_WINDOW}
     return ClaudeAgentOptions(
         cli_path=cli_exe(),  # 인증 확인·로그인과 같은 CLI를 쓴다(SDK 자체 탐색과 어긋나지 않게)
         system_prompt=system_for(execu),
@@ -161,19 +211,21 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
         max_turns=max_turns,
         cwd=str(WORK_DIR),
         env=env,
-        # 대화 기록을 디스크(%USERPROFILE%\.claude\projects)에 남기지 않는다: 화면 데이터(실제 업무에선 개인정보)가 들어감
-        extra_args={"no-session-persistence": None},
+        # 대화 기록은 CLI 기본 정책대로 디스크(%USERPROFILE%\.claude\projects)에 저장한다(2026-12-15 사용자 결정, R2).
+        # 앱을 다시 켜거나 옛 대화를 열면 그 번호로 이어받는다(resume). 보관 기간이 지난 파일은 앱이 지운다(purge_sessions).
+        resume=resume or None,
         include_partial_messages=stream,  # True면 글자가 늘어나는 대로(text_delta) 알린다
     )
 
 
 class ClaudeCliRunner:
     def __init__(self, execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
-                 stream: bool = False, precise_model: str = DEFAULT_PRECISE_MODEL):
+                 stream: bool = False, precise_model: str = DEFAULT_PRECISE_MODEL, resume: str = ""):
         self.execu = execu
         self.io = execu.io
         self.stream = stream
-        self.options = make_options(execu, model, effort, stream=stream)
+        self.options = make_options(execu, model, effort, stream=stream, resume=resume)
+        self.session_ref = resume  # CLI 대화 번호(첫 응답에서 정해진다). 앱이 저장해 두었다가 이어받기에 쓴다
         self.client: ClaudeSDKClient | None = None
         # 모델 계층화(N3): 기본 모델은 대화 내내, 정밀 모델은 요청 하나 동안만(요청이 끝나면 기본으로 되돌린다)
         self.base_model, self.precise_model, self.current = model, precise_model, model
@@ -224,6 +276,7 @@ class ClaudeCliRunner:
         try:
             return await self._send(text, images)
         finally:
+            await asyncio.to_thread(getattr(self.execu, "end_request", lambda: None))  # 요청 동안만 허용한 것(실제 입력 등)을 되돌린다
             if self.current != self.base_model and self.client is not None:  # 요청이 끝나면(중지·오류 포함) 기본 모델로 돌아온다
                 try:
                     await self._set_model(self.base_model)
@@ -242,7 +295,22 @@ class ClaudeCliRunner:
             await self.client.query(one())
         else:
             await self.client.query(text)
-        used = Usage()
+        total = Usage()
+        while True:
+            used, subtype = await self._receive()
+            total.add(used)
+            if subtype != "error_max_turns":
+                return total
+            # R3: 호출 상한에 닿으면 오류로 끝내지 않고 묻는다. 같은 연결(같은 대화)에 이어 보내므로 문맥이 유지된다
+            ans = await asyncio.to_thread(self.io.ask, "작업이 길어지고 있습니다(이번 요청에서 모델 호출 %d회). 계속할까요?"
+                                          % self.options.max_turns, [CONTINUE, STOP_AND_REPORT])
+            if ans == CONTINUE:
+                await self.client.query("(사용자가 계속하라고 했습니다. 하던 작업을 이어서 하세요.)")
+            else:
+                await self.client.query("(사용자가 여기서 멈추라고 했습니다. 도구를 더 부르지 말고, 지금까지 한 일과 남은 일을 짧게 보고하세요.)")
+
+    async def _receive(self) -> tuple[Usage, str]:
+        used, subtype = Usage(), ""
         self._open_block, self._streamed = None, 0
         async for msg in self.client.receive_response():
             if isinstance(msg, StreamEvent):
@@ -262,7 +330,17 @@ class ClaudeCliRunner:
                     self.io.event(Event("notice", {"text": "사용량 한도 %s: %s%s" % (
                         info.rate_limit_type or "", info.status,
                         " (사용률 %.0f%%)" % (info.utilization * 100) if info.utilization is not None else "")}))
+            elif isinstance(msg, SystemMessage):
+                if msg.subtype == "compact_boundary":  # CLI가 스스로 앞부분을 요약해 문맥을 줄였다
+                    self.io.event(Event("notice", {"text": "대화가 길어져 AI가 앞부분을 자동으로 정리했습니다(이어서 작업합니다).",
+                                                   "level": "info"}))
+                sid = (msg.data or {}).get("session_id") if isinstance(msg.data, dict) else None
+                if sid:
+                    self.session_ref = str(sid)
             elif isinstance(msg, ResultMessage):
+                if msg.session_id:
+                    self.session_ref = msg.session_id
+                subtype = msg.subtype or ""
                 u = msg.usage or {}
                 cost = None
                 if msg.total_cost_usd is not None:  # 연결 전체의 누적 값이므로 직전까지의 값을 빼서 이 요청 몫만 쓴다
@@ -274,11 +352,13 @@ class ClaudeCliRunner:
                 self.total.add(used)
                 self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": msg.num_turns,
                                               "by_model": by_model, "models": list(by_model)}))
+                if subtype == "error_max_turns":
+                    continue  # 오류가 아니라 '계속할까요?'를 묻는다(_send)
                 if msg.is_error:
                     self.io.event(Event("error", {"text": "작업이 끝나지 못했습니다: %s %s" % (
                         msg.subtype, "; ".join(msg.errors or []))}))
                 self.io.event(Event("done", {"subtype": msg.subtype}))
-        return used
+        return used, subtype
 
     def _by_model(self, mu: dict | None, fallback: Usage) -> dict[str, Usage]:
         """이 요청에서 모델별로 쓴 양. CLI가 주는 modelUsage는 연결 전체 누적이라 직전 값과의 차이를 낸다. 없으면 현재 모델 하나로 본다."""

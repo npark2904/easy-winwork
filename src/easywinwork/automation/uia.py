@@ -197,6 +197,33 @@ class UiaSession:
         return {"text": part, "offset": offset, "total_chars": len(full), "has_more": offset + len(part) < len(full),
                 "complete": complete}
 
+    def input_kind(self, hwnd: int, budget: float = 1.5) -> dict:
+        """창(또는 그 아래)의 글 넣는 곳이 문서(여러 줄 편집, 글 읽기 지원)인지 본다. 사용자 문서를 건드리지 않는 읽기만 한다."""
+        self._init()
+        U = self._U
+        root = self._ui.ElementFromHandle(hwnd)
+        iface = getattr(U, "IUIAutomationTextPattern", None)
+        end = time.time() + budget
+        walker = self._ui.ControlViewWalker
+        stack, seen = [root], 0
+        while stack and time.time() < end and seen < 300:
+            e = stack.pop()
+            seen += 1
+            try:
+                kind = CONTROL_TYPES.get(e.CurrentControlType, "other")
+            except Exception:  # noqa: BLE001
+                continue
+            if kind == "document" and iface is not None and self._pattern(e, P_TEXT, iface) is not None:
+                return {"document": True, "name": e.CurrentName or ""}
+            try:
+                c = walker.GetFirstChildElement(e)
+                while c is not None and len(stack) < 400:
+                    stack.append(c)
+                    c = walker.GetNextSiblingElement(c)
+            except Exception:  # noqa: BLE001
+                pass
+        return {"document": False}
+
     def _text_pattern(self, e) -> str | None:
         iface = getattr(self._U, "IUIAutomationTextPattern", None)
         p = self._pattern(e, P_TEXT, iface) if iface is not None else None

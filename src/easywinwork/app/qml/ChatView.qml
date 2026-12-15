@@ -46,6 +46,7 @@ Item {
                 case "ask": return askC
                 case "approve": return apprC
                 case "pick": return pickC
+                case "window_ask": return winAskC
                 case "image": return imgC
                 case "notice": return noticeC
                 case "error": return errC
@@ -61,6 +62,7 @@ Item {
             Component { id: progC; ProgressRow { steps: model.steps || [] } }
             Component { id: askC; AskCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }
             Component { id: apprC; ApproveCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }
+            Component { id: winAskC; WindowAskCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }
             Component { id: pickC; PickCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }
             Component {
                 id: imgC

@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import shutil
 import sys
 import time
@@ -41,7 +42,9 @@ from scenario_tasks import SCENARIOS  # noqa: E402
 TMP = ROOT / ".tmp" / "scenarios"
 ALIAS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5",
          "hydrogen": "gemini-4-hydrogen-high", "neon": "gemini-4-neon-high"}
-KIND_OF_ENV = {"mock": "접수", "attach": "첨부", "excel": "엑셀", "web": "웹", "vscode": "VS Code"}
+KIND_OF_ENV = {"mock": "접수", "attach": "첨부", "excel": "엑셀", "web": "웹", "vscode": "VS Code", "note": "일반 모드"}
+# "방법을 몰라 실패": 실패했고 답이 '할 수 없다'류로 끝난 실행(웹 검색 도구를 다시 검토할 근거, R10)
+GAVE_UP = re.compile(r"할 수 없|지원하지 않|지원되지 않|불가능|넣을 수 없|못 넣|방법이 없|어렵습니다|제공하지 않")
 RULES = {"path": "", "learn": False}  # --rules: 규칙 사전(작업 요령 포함) 파일. --learn이면 실행 중 저장한 것을 그 파일에 남긴다
 NOTES: dict = {}  # --notes: 과제 종류(kind) → 작업 메모 글. 작업 메모 기능을 만들기 전에 효과를 재려고 요청 앞에 붙인다
 
@@ -150,6 +153,7 @@ def run_one(sc: Scenario, model: str, effort: str, timeout: float, rep: int = 1)
         answer="\n".join(io.texts)[-600:],
         tool_log=[[n, json.dumps(a, ensure_ascii=False)[:160], ok] for n, a, ok in io.tools],
         howto_saved=[a.get("note", "") for n, a, ok in io.tools if n == "save_rule" and a.get("kind") == "howto"])
+    res["gave_up"] = bool(not res.get("ok") and GAVE_UP.search("\n".join(io.texts)[-800:]))
     return res
 
 
@@ -204,6 +208,8 @@ def report(results: list[dict]) -> str:
     out.append("\n## 실패한 실행(%d건)\n" % len(bad))
     for r in bad:
         out.append("- %s · %s #%d: %s" % (short(r["model"]), r["name"], r["rep"], r.get("note", "")))
+    gu = [r for r in bad if r.get("gave_up")]
+    out.append("\n'방법을 몰라 실패'(실패하고 답이 '할 수 없다'류): %d건%s" % (len(gu), (" — " + ", ".join("%s #%d" % (r["name"], r["rep"]) for r in gu)) if gu else ""))
     esc = sum(r.get("escalation_cards", 0) for r in results)
     if esc:
         out.append("\n(정밀 모델 전환 카드가 뜬 횟수: %d — 모두 '그대로 계속'으로 답함)" % esc)
@@ -211,6 +217,21 @@ def report(results: list[dict]) -> str:
 
 
 # ----------------------------------------------------------------------------------------------- 진입
+def xl_old_mode():
+    """3차 개선(T1) 전후 비교: 엑셀 도구 목록에서 xl_plan·xl_undo를 빼고, 엑셀 안내를 바꾸기 전 글(git HEAD)로 돌린다."""
+    import subprocess
+
+    from easywinwork.agent import prompt as P
+    from easywinwork.automation import excel as X
+
+    X.TOOL_SPECS[:] = [t for t in X.TOOL_SPECS if t[0] not in ("xl_plan", "xl_undo")]
+    old = subprocess.run(["git", "show", "HEAD:src/easywinwork/agent/prompt.py"], cwd=ROOT, capture_output=True, encoding="utf-8").stdout
+    body = old.split('\nEXCEL = """', 1)[1].split('"""', 1)[0]
+    P.EXCEL = body.replace("\\\n", "")  # system_for가 부를 때마다 P.EXCEL을 읽는다
+    X.TOOL_SPECS[:] = [(n, d.replace("(피벗·차트·정렬·필터처럼 xl_plan 도우미로 안 되는 것만)", "(피벗·차트·서식·정렬 등 xl_write로 어려운 것)")
+                        .replace("가능하면 xl_plan을 먼저 쓴다.", "가능하면 xl_read·xl_write를 먼저 쓴다."), sch) for n, d, sch in X.TOOL_SPECS]
+
+
 def main() -> int:
     for s in (sys.stdout, sys.stderr):
         try:
@@ -233,7 +254,10 @@ def main() -> int:
     ap.add_argument("--notes", default="", help="작업 메모 JSON({종류: 글}). 효과 측정용으로 요청 앞에 붙인다")
     ap.add_argument("--rules", default="", help="규칙 사전 파일(작업 요령 포함). 실행마다 사본을 쓴다")
     ap.add_argument("--learn", action="store_true", help="--rules 파일에 실행 중 저장한 규칙·요령을 남긴다(자동 승인)")
+    ap.add_argument("--xl-old", action="store_true", help="비교 측정용: 엑셀을 3차 개선 전 방식(xl_plan·xl_undo 없음, 예전 안내)으로")
     a = ap.parse_args()
+    if a.xl_old:
+        xl_old_mode()
 
     if a.list:
         for s in SCENARIOS:

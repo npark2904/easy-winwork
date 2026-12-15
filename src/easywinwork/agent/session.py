@@ -121,6 +121,8 @@ class AgentSession:
         if self.execu is not None:
             self.execu._announced = 0
             self.execu.reset_approvals()
+            self.execu.external_seen = False  # 외부 내용 기억(T5)도 대화마다
+            self.execu._ext_urls.clear()
 
     # ------------------------------------------------------------ 여러 창(GUI)
     @staticmethod
@@ -128,13 +130,15 @@ class AgentSession:
         """방식별 도구 목록(워커를 띄우지 않고 읽는다). 동적 모드의 도구 목록은 이것을 합쳐 한 번만 정한다."""
         from ..automation.generic import TOOL_SPECS as G
         from ..automation.tools import TOOL_SPECS as M
+        from ..automation.com import TOOL_SPECS as C
+        from ..automation.outlook import TOOL_SPECS as O
         from ..automation.excel import TOOL_SPECS as X
         from ..web.tools import TOOL_SPECS as W
 
         def conv(specs):
             return [{"name": n, "description": d, "input_schema": sc} for n, d, sc in specs]
 
-        return {"mapped": conv(M), "generic": conv(G), "web": conv(W), "excel": conv(X)}
+        return {"mapped": conv(M), "generic": conv(G), "web": conv(W), "excel": conv(X), "com": conv(C), "mail": conv(O)}
 
     @staticmethod
     def window_name(hwnd: int, app: str | None = None) -> str | None:
@@ -215,17 +219,44 @@ class AgentSession:
             self.execu.set_access(name, t.access)
         return True
 
-    # AI의 request_window 도구가 쓰는 창 서비스(ToolExecutor.windows)
-    def candidates(self, hint: str = "") -> list[dict]:
-        from ..winpick.wininfo import list_windows
+    _apps: dict | None = None
 
+    def window_choices(self, wins=None, known: dict | None = None) -> list[dict]:
+        """고를 수 있는 열린 창(사용 중인 창 제외) — '@' 목록·'창 추가' 팝업·AI의 request_window가 모두 이 목록을 쓴다(R11).
+        최소화된 창도 들어간다. 순서: 화면 지도가 있는 프로그램 먼저, 그다음 화면 위쪽(최근에 쓴) 창 순서.
+        name은 칩·'@'에 보이고 입력창에 들어가는 이름(창 제목 — 프로그램)이다."""
+        if wins is None:
+            from ..winpick.wininfo import list_windows
+
+            wins = list_windows()
+        if known is None:
+            if AgentSession._apps is None:
+                AgentSession._apps = known_apps()
+            known = AgentSession._apps
         used = {t.hwnd for t in self.targets if t.hwnd}
-        out = []
-        for w in list_windows():
+        rows = []
+        for w in wins:
             if w.hwnd in used:
                 continue
-            label = "%s — %s" % (w.title or "(제목 없음)", w.exe_name)
-            out.append({"id": w.hwnd, "label": label, "hit": bool(hint) and hint.casefold() in label.casefold()})
+            app = find_app_for_window(w.cls, w.title)
+            title = w.title or "(제목 없음)"
+            program = self.window_name(w.hwnd, app) or app or ""
+            rows.append({"hwnd": int(w.hwnd), "title": title, "exe": w.exe_name, "cls": w.cls, "elevated": bool(w.elevated),
+                         "badges": " · ".join(w.badges()), "minimized": bool(getattr(w, "minimized", False)),
+                         "mapped": (known.get(app, {}).get("title", app) if app else ""),
+                         "name": self.unique_name(self.display_name(w.title, program)),
+                         "label": "%s — %s" % (title, w.exe_name)})
+        rows.sort(key=lambda r: not r["mapped"])  # 정렬은 안정적이라 같은 무리 안에서는 화면 위쪽 창 순서가 유지된다
+        return rows
+
+    # AI의 request_window 도구가 쓰는 창 서비스(ToolExecutor.windows)
+    def candidates(self, hint: str = "") -> list[dict]:
+        out = []
+        for r in self.window_choices():
+            label = r["label"]
+            out.append({"id": r["hwnd"], "label": label, "hit": bool(hint) and hint.casefold() in label.casefold(),
+                        "title": r["title"], "exe": r["exe"], "mapped": r["mapped"], "badges": r["badges"],
+                        "minimized": r["minimized"], "elevated": r["elevated"]})
         out.sort(key=lambda c: not c["hit"])
         seen, uniq = set(), []
         for c in out:  # 같은 문구가 두 번이면 번호를 붙여 구별한다
@@ -334,9 +365,11 @@ class AgentSession:
         title = res.get("title", title_hint)
         limited = False
         if generic:
-            desc = "창 '%s' (일반 모드, 화면 지도 없음. 조작 방식: %s)" % (title, res.get("adapter", ""))
+            desc = "창 '%s' (일반 모드, 화면 지도 없음. 조작 방식: %s%s)" % (
+                title, res.get("adapter", ""), (". 입력 점검: " + res["input_check"]) if res.get("input_check") else "")
             t = self._register(Target(name or "프로그램", client, desc, generic=True, access=access, hwnd=int(hwnd), title=title,
-                                      program=program, browser=(browser_kind(hwnd) or "") if browser_win else ""))
+                                      program=program, browser=(browser_kind(hwnd) or "") if browser_win else "",
+                                      com=str(res.get("com") or "")))
             if access != "read" and self.general_browser_blocked(t):
                 self.set_access(t.name, "read")
                 limited = True
@@ -367,8 +400,7 @@ class AgentSession:
             client.close()
             return None
         self.clients.append(client)
-        with contextlib.suppress(Exception):
-            client.request("set_excel_options", allow_code=bool(self.settings.allow_excel_code))
+        self._push_code_options(client)
         desc = ("엑셀 통합 문서 '%s' (엑셀 모드: COM으로 셀을 직접 읽고 씀, 화면 지도 없음. 시트: %s)"
                 % (r.get("workbook", ""), ", ".join(r.get("sheets", [])[:12])))
         t = self._register(Target(name or "엑셀", client, desc, generic=True, excel=True, access=access, hwnd=int(hwnd),
@@ -519,6 +551,12 @@ class AgentSession:
         self.clients, self.targets = [], []
         self.execu = None
 
+    def _push_code_options(self, client) -> None:
+        """AI가 쓴 코드 실행 허용 설정(엑셀·웹·COM)을 워커에 알린다. 실행층이 아니라 워커가 막는다."""
+        with contextlib.suppress(Exception):
+            client.request("set_code_options", excel=bool(self.settings.allow_excel_code), web=bool(self.settings.allow_web_code),
+                           com=bool(self.settings.allow_com_code), xl_auto_cells=int(self.settings.xl_auto_cells))
+
     def _send_input_options(self, client) -> None:
         """새로 띄운 워커에 실제 입력 설정을 알린다(워커 기본값: 실제 입력 금지, 붙여넣기 허용)."""
         if self.settings.allow_real_input:
@@ -527,7 +565,7 @@ class AgentSession:
             client.request("set_allow_paste", allow=False)
 
     # ------------------------------------------------------------ AI 연결
-    def make_runner(self, stream: bool = True, dynamic: bool = False):
+    def make_runner(self, stream: bool = True, dynamic: bool = False, resume: str = ""):
         """현재 대상과 설정으로 Runner를 만든다. (SDK는 backends 안에서만 import)
 
         dynamic=True(GUI)면 창을 대화 중에 더하고 빼도 Runner를 다시 만들지 않는다(AI 대화 기억 유지).
@@ -561,15 +599,15 @@ class AgentSession:
                                          max(1, self.settings.escalate_tool_calls))
         execu.auto_escalate = self.settings.auto_escalate
         execu.backup_dir = str(execu.store.root / "excel-backups")  # 엑셀 쓰기·코드 실행 전 사본(대화 작업 폴더 안)
-        for c in self.clients:  # 엑셀 코드 실행 설정은 연결된 워커에 바로 반영
-            if any(t.client is c and t.excel for t in self.targets):
-                with contextlib.suppress(Exception):
-                    c.request("set_excel_options", allow_code=bool(self.settings.allow_excel_code))
+        for c in self.clients:  # 코드 실행 설정(엑셀·웹·COM)은 연결된 워커에 바로 반영
+            if any(t.client is c for t in self.targets):
+                self._push_code_options(c)
         execu.plan_first = self.settings.plan_first
+        execu.real_input_setting = bool(self.settings.allow_real_input)
         execu._announced = 0  # 새 AI 연결은 앞선 첨부를 모르므로 목록을 다시 알린다
         execu.rules = self.rules
         execu.conversation = self.conversation_name
-        return providers.make_runner(execu, self.settings, stream)
+        return providers.make_runner(execu, self.settings, stream, resume=resume)
 
     # ------------------------------------------------------------ 중지
     def stop_workers(self, reason: str = "사용자 중지") -> None:

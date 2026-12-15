@@ -11,6 +11,8 @@
 3. **모델**: 기본은 Haiku로 두고, 어려운 일만 상위 모델로 올린다. 기준은 측정으로 다듬는다.
 
 N0~N7은 모두 구현해 각 명세로 옮겼습니다(N7 AI 연결 설치기는 [agent.md](agent.md) 5-3).
+2차 개선 R1~R11(2026-12-15)도 구현해 각 명세(`tools.md`, `agent.md`, `chat-ui.md`, `multi-window.md`, `WEB_BROWSER.md`)와 [CONSTRAINTS.md](../CONSTRAINTS.md)로 옮겼습니다. 재측정은 [SCENARIOS.md](../SCENARIOS.md).
+3차 개선 T1~T8(2026-12-15)도 구현해 `tools.md`(엑셀 `xl_plan`·워드·파워포인트 `com_plan`·아웃룩·외부 내용·한글), `chat-ui.md`(창 고르기 카드), `multi-window.md`, `attachments.md`(옛 형식 변환), `WEB_BROWSER.md`로 옮겼습니다.
 
 공통 규칙(모든 항목):
 - 안전 판단은 도구 실행층·워커 코드에 둔다. 되돌릴 수 없는 동작(게시·제출·저장·삭제)은 승인 토큰이 있어야 실행된다.
@@ -20,4 +22,6 @@ N0~N7은 모두 구현해 각 명세로 옮겼습니다(N7 AI 연결 설치기�
 
 ---
 
-**지금 설계 중인 항목은 없습니다.** 남은 일은 [PLAN.md](../PLAN.md) 6장에 있습니다.
+---
+
+남은 일 전체는 [PLAN.md](../PLAN.md) 6장에 있습니다.
