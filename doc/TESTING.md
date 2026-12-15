@@ -57,7 +57,8 @@
 
 ### ④ (개발자용) 자동 테스트
 ```
-uv run pytest                    # 전체(약 2~3분, MockApp 창이 여러 번 뜨고 닫힘)
+uv run pytest tests/test_xxx.py  # 바꾼 것과 관련된 시험만(개선을 구현한 뒤 기본으로 이것만 돌린다)
+uv run pytest                    # 전체(지금은 약 20분, MockApp 창이 여러 번 뜨고 닫힘). 개발 중에는 **사용자에게 먼저 묻고** 허락받은 뒤에만 돌린다
 uv run pytest -m "not desktop"   # 실제 키보드·마우스를 쓰는 테스트 제외
 uv run python scripts/run_input_matrix.py   # 입력 방식 매트릭스 다시 측정 → doc/specs/input_matrix.md
 uv run python scripts/gen_mock_screenmap.py # MockApp 화면 지도 다시 생성

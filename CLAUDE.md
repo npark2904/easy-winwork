@@ -47,6 +47,7 @@
 - Agent SDK(`claude_agent_sdk`) 사용법은 공식 문서(code.claude.com/docs/en/agent-sdk)와 설치된 패키지의 `types.py`로 확인한다.
 - **기본 모델은 `claude-haiku-5-5`, effort `high`(명시 필수, Haiku 기본값은 medium)** — 사용자 결정. 설정으로 교체할 수 있게 한다. 상위 모델(`claude-sonnet-5-5`)로의 승격은 사용자의 정밀 단추와 코드가 세는 실패 신호로만 한다(`doc/specs/agent.md` 5-1).
 - 토큰 절약 규칙(PLAN.md 3장)을 지킨다. 특히 **요청 1회 입력 10만 토큰 이하**(초과하면 Haiku 단가 5배), 이미지는 필요한 영역만, 화면은 텍스트 우선.
+- **시험은 바꾼 것과 관련된 것만 돌린다(2026-12-15 사용자 결정).** 개선·수정을 구현한 뒤에는 그 변경이 닿는 시험 파일(이름·내용으로 `tests/`를 검색해 고름)만 실행한다. **전체 시험(`pytest` 전체, 약 20분)은 항상 사용자에게 먼저 묻고 허락받은 뒤에만 돌린다**(묶음을 끝냈을 때나 커밋 전이라도 마찬가지). 전체를 돌렸다고 보고할 때도 허락받은 것이어야 한다. 서브에이전트에게 전체 시험을 맡기는 것도 같다.
 - 검사기: `doc/EasyWinProbe/probe.py`. 실행은 `doc/EasyWinProbe/python/python.exe`(임베디드 3.12.8 64bit)로 한다.
 - Windows 셸 주의: Git Bash에서 한글 경로를 cmd로 넘기면 깨진다. Python `subprocess`(유니코드)로 실행한다.
 
