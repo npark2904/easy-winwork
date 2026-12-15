@@ -33,6 +33,7 @@ Popup {
     }
     function choose(access) {
         if (access !== "web" && !curHwnd) return
+        if (access !== "web" && controller.attachingHwnds.indexOf(curHwnd) >= 0) return   // 추가 중인 창은 다시 고를 수 없다(F14)
         var h = curHwnd
         stopPreview()
         dlg.close()
@@ -105,13 +106,15 @@ Popup {
                             for (var j = 0; j < count; j++) { var it = itemAtIndex(j); if (it && it.hwnd === dlg.curHwnd) i = j }
                             for (var n = i + d; n >= 0 && n < count; n += d) {
                                 var t = itemAtIndex(n)
-                                if (t && t.visible) { dlg.curHwnd = t.hwnd; positionViewAtIndex(n, ListView.Contain); return }
+                                if (t && t.visible && !t.adding) { dlg.curHwnd = t.hwnd; positionViewAtIndex(n, ListView.Contain); return }
                             }
                         }
                         delegate: Rectangle {
                             id: row
                             readonly property int hwnd: model.hwnd
                             readonly property bool sel: dlg.curHwnd === model.hwnd
+                            readonly property bool adding: controller.attachingHwnds.indexOf(model.hwnd) >= 0
+                            opacity: adding ? 0.55 : 1.0
                             readonly property string info: model.title + "\n프로그램: " + model.exe
                                 + (model.elevated ? "\n이 프로그램은 관리자 권한으로 실행 중입니다. 조작하려면 관리자 권한 확인이 필요합니다." : "")
                             objectName: "winPickRow_" + model.hwnd
@@ -120,7 +123,7 @@ Popup {
                             radius: Theme.radius - 2
                             color: sel ? Theme.accentWeak : (rowMouse.containsMouse ? Theme.hover : "transparent")
                             border.color: sel ? Theme.accent : "transparent"
-                            MouseArea { id: rowMouse; anchors.fill: parent; hoverEnabled: true
+                            MouseArea { id: rowMouse; anchors.fill: parent; hoverEnabled: !row.adding; enabled: !row.adding
                                         onClicked: { dlg.curHwnd = model.hwnd; winList.forceActiveFocus() }
                                         onDoubleClicked: { dlg.curHwnd = model.hwnd; dlg.choose("write") } }
                             RowLayout {
@@ -133,7 +136,7 @@ Popup {
                                            font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily; font.bold: row.sel }
                                     Text { width: parent.width; elide: Text.ElideRight; color: Theme.sub
                                            font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
-                                           text: [model.exe].concat(model.mapped ? ["화면 지도: " + model.mapped] : [])
+                                           text: (row.adding ? ["추가 중…"] : []).concat([model.exe]).concat(model.mapped ? ["화면 지도: " + model.mapped] : [])
                                                  .concat(model.minimized ? ["최소화"] : []).concat(model.badges ? [model.badges] : []).join("  ·  ") }
                                 }
                             }

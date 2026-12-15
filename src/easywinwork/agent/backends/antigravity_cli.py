@@ -529,6 +529,10 @@ class AntigravityCliRunner:
                 u = data.get("usage")
                 if u:
                     steps[data.get("step_index", len(steps))] = u
+                    self.io.event(Event("usage_live", {  # 요청 도중 사용량(F16): 단계마다 지금까지의 합
+                        "input": sum(s.get("input_tokens", 0) + s.get("cache_read_tokens", 0) for s in steps.values()),
+                        "output": sum(s.get("output_tokens", 0) + s.get("thinking_tokens", 0) for s in steps.values()),
+                        "calls": len(steps)}))
                 st = data.get("step_type")
                 if st == "tool":
                     name = data.get("tool_name")

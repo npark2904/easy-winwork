@@ -19,6 +19,14 @@ Item {
         return ""
     }
     readonly property var bodyLines: (payload.lines || []).filter(function (l) { return l.indexOf("대상: ") !== 0 })
+    // 코드 줄(4칸 들여쓰기)은 따로 모아 높이를 제한한 안쪽 스크롤 상자에 보인다(F12). 앞뒤 설명 줄은 상자 밖.
+    function isCode(l) { return l.indexOf("    ") === 0 }
+    readonly property int codeFirst: { for (var i = 0; i < bodyLines.length; i++) if (isCode(bodyLines[i])) return i; return -1 }
+    readonly property int codeLast: { for (var i = bodyLines.length - 1; i >= 0; i--) if (isCode(bodyLines[i])) return i; return -1 }
+    readonly property var linesBefore: codeFirst < 0 ? bodyLines : bodyLines.slice(0, codeFirst)
+    readonly property var linesAfter: codeFirst < 0 ? [] : bodyLines.slice(codeLast + 1)
+    readonly property string codeText: codeFirst < 0 ? "" : bodyLines.slice(codeFirst, codeLast + 1).map(function (l) { return l.substring(4) }).join("\n")
+    property bool codeOpen: true   // F13: 요약이 있으면 접어 둔다
     implicitHeight: card.height
     onActiveChanged: if (active) { root.focusReject() }
     Component.onCompleted: if (active) root.focusReject()
@@ -64,18 +72,42 @@ Item {
                 Item { Layout.fillWidth: true }
             }
             Column {
-                Layout.fillWidth: true; spacing: 3; visible: root.bodyLines.length > 0
+                Layout.fillWidth: true; spacing: 3; visible: root.linesBefore.length > 0
                 Repeater {
-                    model: root.bodyLines
-                    Text {
-                        width: col.width
-                        readonly property bool diff: modelData.indexOf("화면 값이 다름") >= 0
-                        text: (diff ? "주의 · " : "") + modelData
-                        wrapMode: Text.Wrap
-                        color: diff ? Theme.danger : Theme.sub
-                        font.bold: diff
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1
+                    model: root.linesBefore
+                    ApproveLine { width: col.width; line: modelData }
+                }
+            }
+            Rectangle {   // 코드: 높이 제한 + 안쪽 스크롤(고정폭 글꼴)
+                objectName: "approveCode"
+                visible: root.codeText !== "" && root.codeOpen
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(codeBody.implicitHeight + 16, 220)
+                radius: Theme.radius; color: Theme.codeBg; border.color: Theme.border; clip: true
+                Flickable {
+                    id: codeFlick
+                    objectName: "approveCodeFlick"
+                    anchors.fill: parent; anchors.margins: 8
+                    contentWidth: width; contentHeight: codeBody.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds; clip: true
+                    ScrollBar.vertical: ScrollBar { policy: codeFlick.contentHeight > codeFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded }
+                    TextEdit {
+                        id: codeBody
+                        width: codeFlick.width - 12
+                        text: root.codeText
+                        readOnly: true; selectByMouse: true
+                        wrapMode: TextEdit.WrapAnywhere
+                        color: Theme.text
+                        selectionColor: Theme.accent; selectedTextColor: Theme.accentInk
+                        font.family: Theme.monoFamily; font.pixelSize: Theme.fsSmall
                     }
+                }
+            }
+            Column {
+                Layout.fillWidth: true; spacing: 3; visible: root.linesAfter.length > 0
+                Repeater {
+                    model: root.linesAfter
+                    ApproveLine { width: col.width; line: modelData }
                 }
             }
             RowLayout {   // '고쳐서 다시'를 고른 뒤에만: 무엇을 고칠지(선택)

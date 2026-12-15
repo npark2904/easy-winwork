@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +94,7 @@ class AgentSession:
         self._browsers: dict[str, WorkerClient] = {}  # 브라우저 종류 → 연결을 붙든 워커. 앱이 도는 동안 남긴다
         self._browser_lock = threading.Lock()  # 창을 잇달아 골라도 연결(허용 창)은 하나만
         self.last_excel_note = ""  # 엑셀 COM 연결이 안 돼 일반 모드로 넘어갔을 때의 이유(GUI 안내용)
+        self.attach_timing: dict[int, dict[str, float]] = {}  # 창 번호 → 연결 단계별 걸린 초(F14, 화면이 기록 파일에 남긴다)
         self.rules = None  # RuleStore(GUI·콘솔이 설정). 없으면 규칙 사전 기능을 끈다
         self.conversation_name = ""
         self.execu: ToolExecutor | None = None  # 동적 모드(GUI)에서만: 창을 더하고 빼도 유지되는 실행층
@@ -320,7 +322,23 @@ class AgentSession:
         """창 하나를 대상으로 추가한다. 워커를 띄워 붙이고 attach 결과를 돌려준다.
 
         app이 None이면 화면 지도가 없는 프로그램으로 보고 **일반 모드**(doc/specs/adapters.md)로 연결한다.
+        단계별 걸린 초는 attach_timing[hwnd]에 남긴다(어디가 느린지 재기, F14).
         """
+        t0, marks = time.time(), {}
+        self.attach_timing[int(hwnd)] = marks
+
+        def mark(stage: str) -> None:
+            nonlocal t0
+            now = time.time()
+            marks[stage] = round(marks.get(stage, 0.0) + now - t0, 2)
+            t0 = now
+
+        try:
+            return self._add_target(hwnd, app, elevated, name, title_hint, access, mark)
+        finally:
+            mark("마무리")
+
+    def _add_target(self, hwnd, app, elevated, name, title_hint, access, mark) -> dict[str, Any]:
         old = next((t for t in self.targets if t.hwnd and t.hwnd == int(hwnd)), None)
         if old is not None:  # 이미 쓰는 창이면 새로 연결하지 않고 권한만 바꾼다
             self.set_access(old.name, access)
@@ -328,6 +346,7 @@ class AgentSession:
                     "limited": access == "write" and self.general_browser_blocked(old)}
         if access == "read" and app is None and not elevated:  # 참조로 고른 Chrome·Edge도 되면 웹 모드로(화면 밖까지 정확히 읽음)
             res = self._try_reading_web(int(hwnd), title_hint)
+            mark("브라우저 읽기 연결")
             if res is not None:
                 return res
         program = self.window_name(int(hwnd), app) or app or ""  # 프로그램 이름(화면 지도 앱 id 또는 exe 이름)
@@ -335,14 +354,17 @@ class AgentSession:
             name = self.display_name(title_hint, program)
         generic = app is None
         web_client = None
+        mark("창 확인")
         if generic and is_excel_window(hwnd):
             res = self._try_excel(hwnd, name, title_hint, elevated, access)
+            mark("엑셀 붙기")
             if res is not None:
                 return res
         browser_win = generic and is_browser_window(hwnd)
         allowed = [a.lower() for a in self.settings.allowed_apps or []]
         if browser_win and self.settings.use_web_extension and (not allowed or "web" in allowed):  # 허용 앱 목록이 있으면 'web'이 있어야
             web_client, web_res = self._try_web(hwnd, name, title_hint, elevated, access)
+            mark("웹 확장 연결")
             if web_res is not None:
                 web_res["name"] = self.targets[-1].name
                 return web_res
@@ -352,8 +374,10 @@ class AgentSession:
             raise WorkerError({"code": "app_not_allowed",
                                "message": "설정의 '허용 앱 목록'에 없는 프로그램입니다: %s" % (app or title_hint)})
         client = web_client or launch_worker("admin" if elevated else "normal", "generic" if generic else app)
+        mark("워커 띄우기")
         try:
             res = client.request("attach_generic", hwnd=hwnd) if generic else client.request("attach", hwnd=hwnd)
+            mark("창 붙기·화면 훑기")
             if browser_win:  # 평소 브라우저 창: 읽기 위주. 직접 조작은 전용 브라우저 버튼으로
                 res["adapter"] = ("평소 브라우저는 읽기 위주(정확도 보통). 직접 조작하려면 상단 '웹 열기'로 전용 브라우저를 쓰세요. — "
                                   + str(res.get("adapter", "")))

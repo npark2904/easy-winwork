@@ -44,6 +44,14 @@ def test_approve_card_reject_choices_and_new_content_button():
     run("approve_choices")
 
 
+def test_progress_steps_end_after_cards_and_code_box_scrolls():
+    run("progress_cards")
+
+
+def test_attach_same_window_twice_one_chip_and_skeleton():
+    run("attach_twice")
+
+
 def test_attachments_flow():
     run("attach")
 

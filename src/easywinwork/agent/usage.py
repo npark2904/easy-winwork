@@ -6,7 +6,6 @@
 """
 from __future__ import annotations
 
-import calendar
 import sqlite3
 import threading
 import time
@@ -86,16 +85,13 @@ class UsageStore:
                 "known": known > 0}
 
     def summary(self, now: float | None = None) -> dict:
-        """오늘·이번 달·전체 합계와 이번 달 예상 합계. 시각은 이 PC의 현지 시간 기준."""
+        """오늘·이번 달·전체 합계. 시각은 이 PC의 현지 시간 기준.
+        (이번 달 예상은 없앴다: 지금까지 쓴 양을 날짜로 나눠 곱하는 계산이라 믿을 수 없음, 2026-12-15 사용자 결정)"""
         now = now if now is not None else time.time()
         lt = time.localtime(now)
         day0 = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
         mon0 = time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1))
         today, month, total = self._agg(day0), self._agg(mon0), self._agg(None)
-        days_in_month = calendar.monthrange(lt.tm_year, lt.tm_mon)[1]
-        elapsed = max((now - mon0) / 86400.0, 1.0)  # 하루 미만이면 하루로 본다(첫날의 과대 예측 방지)
-        projected = month["cost"] / elapsed * days_in_month if month["requests"] else 0.0
         with self._lock:
             first = self._db.execute("SELECT MIN(ts) FROM turn").fetchone()[0]
-        return {"today": today, "month": month, "total": total, "projected_month": projected,
-                "days_in_month": days_in_month, "elapsed_days": elapsed, "since": first}
+        return {"today": today, "month": month, "total": total, "since": first}

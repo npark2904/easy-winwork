@@ -1,4 +1,4 @@
-"""사용 통계: 기록·합계·이번 달 예상·비용 추정(CLI가 비용을 안 줄 때)·숫자만 저장."""
+"""사용 통계: 기록·합계·비용 추정(CLI가 비용을 안 줄 때)·숫자만 저장."""
 import sqlite3
 import time
 
@@ -21,9 +21,7 @@ def test_summary_today_month_total_and_projection(tmp_path):
     assert r["month"]["requests"] == 2 and abs(r["month"]["cost"] - 0.08) < 1e-9
     assert r["total"]["requests"] == 3 and r["total"]["input"] == 1000 + 500 + 2000 + 2000
     assert r["total"]["output"] == 600
-    assert r["days_in_month"] == 31
-    # 12월 1일 0시~10일 18시 = 9.75일 경과, 비용 0.08 → 31일로 늘리면 약 0.254
-    assert abs(r["projected_month"] - 0.08 / 9.75 * 31) < 1e-6
+    assert "projected_month" not in r  # 이번 달 예상은 없앴다(믿을 수 없는 계산, 사용자 결정)
     assert s.summary(_at(2027, 1, 1))["month"]["requests"] == 0  # 달이 바뀌면 이번 달은 0
     s.clear()
     assert s.summary(now)["total"]["requests"] == 0

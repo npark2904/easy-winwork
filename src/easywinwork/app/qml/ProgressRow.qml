@@ -8,7 +8,7 @@ Item {
     property var steps: []
     property bool expanded: false
     implicitHeight: box.height
-    readonly property bool running: steps.length > 0 && !steps[steps.length - 1].done
+    readonly property bool running: { for (var i = 0; i < steps.length; i++) if (!steps[i].done) return true; return false }
     readonly property bool failed: { for (var i = 0; i < steps.length; i++) if (steps[i].done && !steps[i].ok) return true; return false }
     function summary() {
         var out = [], last = ""
@@ -58,7 +58,7 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true; elide: Text.ElideRight
-                        text: modelData.label + (modelData.done ? "  (" + modelData.elapsed + "초)" : "")
+                        text: modelData.label + (modelData.stopped ? "  (중단)" : modelData.done ? "  (" + modelData.elapsed + "초)" : "")
                         color: modelData.done && !modelData.ok ? Theme.danger : Theme.text
                         font.family: Theme.stepFamily; font.pixelSize: Theme.fsSmall
                     }

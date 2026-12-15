@@ -24,6 +24,12 @@
 
 창을 안 골라도 요청은 보낼 수 있다(AI가 어느 창인지 묻는다). 처음 쓰는 사람은 `＋ 창 추가`, 익숙해지면 `@`가 빠르다.
 
+**연결 중 표시와 중복 막기(F14, 2026-12-15 사용자 결정)**: 창 연결은 뒤(스레드)에서 하므로 몇 초~수십 초 걸릴 수 있다. 그동안
+- 칩 줄에 그 창의 **뼈대(스켈레톤) 칩**("창 제목 · 추가 중…", 깜빡임)이 보이고, 연결이 끝나면 진짜 칩으로 바뀐다(실패하면 사라지고 오류 안내).
+- 같은 창을 다시 고르면(창 추가 팝업·`@`·화면에서 클릭) **알림 없이 거절**한다(연결 중인 창 번호를 `ChatController._attaching`에 기억). 내 브라우저 연결(`connectMyBrowser`)도 같다.
+- 창 추가 팝업 목록에서 그 창은 흐리게 **"추가 중…"**으로 보이고 누를 수 없다. `@` 목록에서는 빠진다.
+- 연결 단계별 걸린 초(브라우저 읽기 연결·창 확인·엑셀 붙기·웹 확장 연결·워커 띄우기·창 붙기·화면 훑기·마무리)를 `data/logs/attach_times.jsonl`에 한 줄씩 남긴다(창 제목 앞 60자, 초만). 어디가 느린지는 사용자 PC의 이 기록으로 잰다.
+
 ## 코드 위치
 - `agent/toolexec.py`: 동적 모드(`catalogs=`), `add_target/remove_target/set_access/window_brief`, `request_window`, 참조 전용 검사, 일반 모드 창에서 `propose_plan/pick_target` 거절
 - `agent/session.py`: `unique_name`, `remove_target`, `set_access`, `candidates/attach`(창 서비스), `make_runner(dynamic=True)`

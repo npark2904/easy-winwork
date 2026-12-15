@@ -178,6 +178,7 @@ def s_stream_history(tmp):
             io.event(E.make(E.TEXT_DELTA, msg_id="m1", delta=part))
             await asyncio.sleep(0.05)
         io.event(E.make(E.TEXT_END, msg_id="m1"))
+        io.event(E.make(E.USAGE_LIVE, input=80, output=10, calls=1))  # 요청 도중 사용량(F16)
         ans = await asyncio.to_thread(io.ask, "어느 쪽?", ["A", "B"])
         io.event(E.make(E.TEXT, text="선택: " + ans))
         io.event(Event("usage", {"turn": Usage(100, 50, 0, 20), "total": Usage(100, 50, 0, 20), "num_turns": 2}))
@@ -196,14 +197,19 @@ def s_stream_history(tmp):
     card = next(it for it in ctl.chat.items if it["kind"] == "ask")
     assert card["state"] == "active" and card["payload"]["options"] == ["A", "B"]
     shot(gui, "stream_ask")
+    live = ctl.usageRows[0]
+    assert live["label"] == "처리 중인 요청" and "입력 80" in live["text"] and "호출 1회" in live["text"], live
+    changed = []
+    ctl.usageChanged.connect(lambda: changed.append(1))
     ctl.answer(card["cardId"], "B")
     pump(lambda: not ctl.busy, what="요청 끝")
+    assert changed  # 기록 직후 사용량 화면에 알린다(설정 창을 열어 둔 채로도 바뀜)
     assert card["state"] == "answered" and "B" in card["summary"]
     assert [it["text"] for it in ctl.chat.items if it["kind"] == "ai"][-1] == "선택: B"
     assert "footer" in kinds(ctl) and "입력 150" in ctl.statusText
-    # 사용 통계: 요청 한 건이 숫자로 기록되고 설정 창에 오늘·이번 달·전체·이번 달 예상이 나온다
+    # 사용 통계: 요청 한 건이 숫자로 기록되고 설정 창에 오늘·이번 달·전체가 나온다('이번 달 예상'은 없앰, F16)
     rows = ctl.usageRows
-    assert [r["label"] for r in rows] == ["오늘", "이번 달", "전체", "이번 달 예상"], rows
+    assert [r["label"] for r in rows] == ["오늘", "이번 달", "전체"], rows
     assert "요청 1회" in rows[0]["text"] and "입력 150" in rows[0]["text"] and "출력 20" in rows[0]["text"] and "원)" in rows[0]["text"]
     ctl.setSetting("usd_krw", 1500)
     assert ctl.settingsMap["usd_krw"] == 1500
@@ -499,6 +505,93 @@ def s_approve_choices(tmp):
     assert not btn.isVisible(), view.property("fromBottom")
     scroll_up(600)
     assert btn.isVisible() and view.property("stick") is False, view.property("fromBottom")
+    ctl.shutdown()
+
+
+def s_progress_cards(tmp):
+    """F11: 도구 실행 중에 승인·질문 카드가 떠도 그 도구가 끝나면 단계가 끝남으로 바뀌고,
+    끝남 소식이 없는 단계는 요청이 끝날 때 '중단'으로 끝난다. F12: 긴 코드는 높이 제한 상자 안에."""
+    gui, ctl = make_gui(tmp)
+    code = ["    x = %d" % i for i in range(60)]
+
+    async def script(r, text, images):
+        io = ctl.io
+        io.event(E.make(E.TOOL_START, name="xl_run", args={}))
+        await asyncio.to_thread(io.approve, "코드를 실행할까요?", ["대상: 시험", "하는 일: 값 넣기", "아래 코드를 실행합니다:"] + code + ["실행 전 사본을 만듭니다."])
+        io.event(E.make(E.TOOL_END, name="xl_run", ok=True, elapsed=0.5, summary="ok"))
+        io.event(E.make(E.TOOL_START, name="get_state", args={}))
+        await asyncio.to_thread(io.ask, "어느 쪽?", ["A", "B"])
+        io.event(E.make(E.TOOL_START, name="set_fields", args={}))  # 끝남 소식 없이 요청이 끝난다
+
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    ctl.send("해줘")
+    pump(lambda: any(it["kind"] == "approve" for it in ctl.chat.items), what="승인 카드")
+    for _ in range(30):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    box = _find_item(gui.window.contentItem(), "approveCode")
+    assert box is not None and box.isVisible() and 0 < box.height() <= 222, box.height() if box else None
+    flick = _find_item(box, "approveCodeFlick")
+    assert flick.property("contentHeight") > flick.height()  # 안쪽에서 스크롤된다
+    card = next(it for it in ctl.chat.items if it["kind"] == "approve")
+    ctl.decide(card["cardId"], True, "")
+    pump(lambda: any(it["kind"] == "ask" for it in ctl.chat.items), what="질문 카드")
+    ask = next(it for it in ctl.chat.items if it["kind"] == "ask")
+    ctl.answer(ask["cardId"], "A")
+    pump(lambda: not ctl.busy, what="요청 끝")
+    steps = [s for it in ctl.chat.items if it["kind"] == "progress" for s in it["steps"]]
+    assert [s["name"] for s in steps] == ["xl_run", "get_state", "set_fields"], steps
+    assert all(s["done"] for s in steps), steps
+    assert steps[0]["ok"] is True and not steps[0].get("stopped")  # 카드가 떴어도 끝남 소식으로 끝났다
+    assert steps[1].get("stopped") and steps[2].get("stopped")
+    assert all(it["done"] for it in ctl.runlog.items)
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_attach_twice(tmp):
+    """F14: 연결 중에 같은 창을 다시 골라도 연결은 한 번(알림 없음), 그동안 뼈대 칩, 끝나면 진짜 칩 하나. 걸린 시간은 기록 파일에."""
+    import threading as _t
+
+    from easywinwork.app import controller as C
+
+    C.ATTACH_LOG = tmp / "attach.jsonl"
+    gui, ctl = make_gui(tmp)
+    gate, calls = _t.Event(), []
+
+    def slow_add(hwnd, app, elevated=False, name=None, title_hint="", access="write"):
+        calls.append(hwnd)
+        ctl.session.attach_timing[int(hwnd)] = {"워커 띄우기": 0.1}
+        gate.wait(10)
+        ctl.session.targets.append(Target("메모장 — notepad", FakeClient(), "시험", generic=True, hwnd=int(hwnd), title="메모장"))
+        return {"name": "메모장 — notepad", "access": access, "generic": True, "adapter": "접근성(UIA)"}
+
+    ctl.session.add_target = slow_add
+    toasts = []
+    ctl.toast.connect(toasts.append)
+    n_items = ctl.chat.rowCount()
+    hw = 4242
+    ctl._is_alive = lambda h: True  # 가짜 창 번호를 '닫힌 창'으로 정리하지 않게
+    ctl.attachWindow(hw, "Notepad", "메모장")
+    ctl.attachWindow(hw, "Notepad", "메모장")  # 두 번째 시도: 조용히 거절
+    for _ in range(30):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    assert ctl.attachingHwnds == [hw] and len(ctl.attaching) == 1
+    sk = _find_item(gui.window.contentItem(), "winChipLoading")
+    assert sk is not None and sk.isVisible()
+    gate.set()
+    pump(lambda: not ctl.attachingHwnds, what="연결 끝")
+    for _ in range(20):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    assert calls == [hw], calls
+    assert [r["name"] for r in ctl.use.items] == ["메모장 — notepad"], (ctl.use.items, ctl.session.targets,
+                                                                     [it.get("text") for it in ctl.chat.items])
+    assert _find_item(gui.window.contentItem(), "winChipLoading") is None
+    assert not toasts and not any(it["kind"] == "error" for it in ctl.chat.items[n_items:])
+    import json as _j
+    rec = _j.loads((tmp / "attach.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert rec["stages"] == {"워커 띄우기": 0.1} and rec["secs"] >= 0
+    check_qml(gui)
     ctl.shutdown()
 
 

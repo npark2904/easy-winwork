@@ -25,6 +25,7 @@ WINDOW_ASK = "window_ask"  # 창 고르기 카드(request_window)
 IMAGE = "image"  # 이미지 카드
 NOTICE = "notice"
 USAGE = "usage"
+USAGE_LIVE = "usage_live"  # 요청 도중 지금까지 쓴 양(AI 응답 단위 누적: input/output/calls). 기록은 요청 끝의 USAGE로만 한다
 QUOTA = "quota"  # 구독 한도 알림(Claude CLI가 상태가 바뀔 때 준다)
 DONE = "done"
 PROGRESS = "progress"  # 일괄 처리 진행: done/total/label (총 개수를 알 때만 막대 길이가 정해진다)

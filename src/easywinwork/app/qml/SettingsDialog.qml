@@ -267,7 +267,12 @@ Dialog {
                 }
                 AppButton { text: "다시 확인"; onClicked: controller.refreshQuota() }
                 Line {}
-                Head { text: "이 프로그램에서 쓴 양" }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Head { text: "이 프로그램에서 쓴 양"; Layout.fillWidth: true }
+                    AppButton { objectName: "btnUsageRefresh"; text: "새로 고침"; iconName: "refresh"; plain: true
+                                onClicked: controller.refreshUsage() }
+                }
                 Repeater {
                     model: controller.usageRows
                     RowLayout {

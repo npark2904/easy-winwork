@@ -312,12 +312,20 @@ class ClaudeCliRunner:
     async def _receive(self) -> tuple[Usage, str]:
         used, subtype = Usage(), ""
         self._open_block, self._streamed = None, 0
+        live: dict[str, tuple[int, int]] = {}  # 응답 번호 → (입력, 출력): 요청 도중 사용량(F16). 같은 응답이 블록마다 오므로 번호로 묶는다
         async for msg in self.client.receive_response():
             if isinstance(msg, StreamEvent):
                 self._on_stream(msg)
             elif isinstance(msg, AssistantMessage):
                 if msg.error:
                     self.io.event(Event("error", {"text": "AI 응답 오류: %s" % msg.error}))
+                if msg.usage and msg.parent_tool_use_id is None:
+                    u = msg.usage
+                    live[msg.message_id or str(len(live))] = (
+                        int(u.get("input_tokens", 0)) + int(u.get("cache_read_input_tokens", 0)) + int(u.get("cache_creation_input_tokens", 0)),
+                        int(u.get("output_tokens", 0)))
+                    self.io.event(Event("usage_live", {"input": sum(a for a, _ in live.values()),
+                                                       "output": sum(b for _, b in live.values()), "calls": len(live)}))
                 streamed, self._streamed = self._streamed, 0
                 for b in msg.content:
                     if isinstance(b, TextBlock) and b.text.strip() and not streamed:

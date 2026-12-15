@@ -37,7 +37,7 @@ Rectangle {
 
         Text {
             height: 30; verticalAlignment: Text.AlignVCenter
-            visible: useModel.count > 0
+            visible: useModel.count > 0 || controller.attaching.length > 0
             text: "사용 중인 창"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
         }
         Repeater {
@@ -93,6 +93,30 @@ Rectangle {
                 }
             }
         }
+        Repeater {   // 연결 중인 창: 뼈대(스켈레톤) 칩. 연결이 끝나면 진짜 칩으로 바뀐다(F14)
+            model: controller.attaching
+            Rectangle {
+                objectName: "winChipLoading"
+                height: 30; width: loadRow.implicitWidth + 20; radius: 15
+                color: Theme.toolBg; border.color: Theme.border
+                Accessible.role: Accessible.StaticText
+                Accessible.name: modelData.title + " 추가 중"
+                SequentialAnimation on opacity {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { from: 1.0; to: 0.55; duration: 650 }
+                    NumberAnimation { from: 0.55; to: 1.0; duration: 650 }
+                }
+                RowLayout {
+                    id: loadRow; anchors.centerIn: parent; spacing: 6
+                    Icon { name: "spinner"; spin: true; size: 13; color: Theme.sub }
+                    Rectangle { width: Math.min(140, Math.max(60, loadText.implicitWidth)); height: 10; radius: 5; color: Theme.border
+                                visible: loadText.text === "" }
+                    Text { id: loadText; text: modelData.title; color: Theme.sub; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily
+                           elide: Text.ElideRight; Layout.maximumWidth: 220 }
+                    Text { text: "추가 중…"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+                }
+            }
+        }
         Rectangle {
             id: addChip
             objectName: "winAdd"
@@ -112,7 +136,7 @@ Rectangle {
                 id: addRow; anchors.centerIn: parent; spacing: 5
                 Icon { name: "plus"; size: 14; color: Theme.accent; weight: 2.4 }
                 Text { text: "창 추가"; color: Theme.accent; font.bold: true; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
-                Text { visible: useModel.count === 0; text: "AI가 쓸 창을 고르세요 (입력창에서 @로도 가능)"
+                Text { visible: useModel.count === 0 && controller.attaching.length === 0; text: "AI가 쓸 창을 고르세요 (입력창에서 @로도 가능)"
                        color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
             }
             MouseArea { id: addMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.addRequested() }

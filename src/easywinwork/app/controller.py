@@ -78,6 +78,23 @@ def _label(name: str) -> str:
     return TOOL_LABEL.get(name, name)
 
 
+ATTACH_LOG: Path | None = None  # 창 연결 시간 기록 파일(None이면 data/logs/attach_times.jsonl). 시험은 바꿔 끼운다
+
+
+def _log_attach_time(title: str, secs: float, stages: dict) -> None:
+    """창 연결에 걸린 시간과 단계별 초를 기록 파일에 한 줄 남긴다(어디가 느린지 재기, F14). 기록 실패는 무시."""
+    try:
+        from ..automation.safety import LOG_DIR
+
+        path = ATTACH_LOG or (LOG_DIR / "attach_times.jsonl")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "title": (title or "")[:60], "secs": round(secs, 2), "stages": stages}
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 - 기록은 부가 기능
+        pass
+
+
 def _qimage_loader(path: str) -> tuple[str, bytes]:
     """첨부 이미지를 AI에 보내기 좋게 줄인다(긴 변 1568px 이하, PNG)."""
     img = QImage(path)
@@ -142,6 +159,8 @@ class ChatController(QObject):
     _winsListed = Signal(object)  # 열린 창 목록(백그라운드 조회 결과)
     _saveAsk = Signal(str, object, object)  # 저장 창 요청(제안 파일 이름, 결과 상자, 완료 이벤트): 도구 스레드 → UI 스레드
     _useRefresh = Signal()  # 사용 중인 창이 바뀜(AI가 request_window로 더한 경우 포함, 어느 스레드에서든)
+    _attachEnd = Signal(int, float)  # 창 연결 작업이 끝남(창 번호, 걸린 초): 뼈대 칩을 지운다(F14)
+    attachingChanged = Signal()
 
     busyChanged = Signal()
     preciseChanged = Signal()
@@ -246,6 +265,9 @@ class ChatController(QObject):
         self._msg_text: dict[str, str] = {}
         self._dirty: set[str] = set()
         self._progress_row: int | None = None
+        self._open_steps: list[tuple[int, str]] = []  # (진행 줄 번호, 도구 이름): 끝남 소식을 아직 못 받은 단계
+        self._attaching: dict[int, str] = {}  # 연결 중인 창 번호 → 제목(같은 창의 두 번째 시도는 조용히 거절, 뼈대 칩, F14)
+        self._live_usage: dict | None = None  # 처리 중인 요청이 지금까지 쓴 양(F16)
         self._prepared: dict[str, A.Prepared] = {}
         self._clip_dir: str | None = None
         self._live = None
@@ -261,6 +283,7 @@ class ChatController(QObject):
         self._evt.connect(self._apply)
         self._attReady.connect(self._on_att_ready)
         self._targetDone.connect(self._on_target_done)
+        self._attachEnd.connect(self._on_attach_end)
         self._winsListed.connect(self._on_wins_listed)
         self._useRefresh.connect(self._on_use_refresh)
         self._saveAsk.connect(self._on_save_ask)
@@ -434,10 +457,10 @@ class ChatController(QObject):
             rows.append({"label": "모델별(이번 달)", "text": " / ".join(
                 "%s %s회 · %s" % (model_label(x["model"]), format(x["requests"], ","),
                                  "비용 알 수 없음" if x["cost"] is None else "$%.4f" % x["cost"]) for x in mm)})
-        if r["month"]["requests"] and r["month"]["known"]:
-            p = r["projected_month"]
-            rows.append({"label": "이번 달 예상", "text": "약 $%.2f (약 %s원) — 지금까지의 사용 속도로 %d일을 채운다고 가정%s" % (
-                p, format(int(round(p * krw)), ","), r["days_in_month"], " (쓴 기간이 짧아 많이 틀릴 수 있음)" if r["elapsed_days"] < 5 else "")})
+        lv = self._live_usage
+        if lv:  # 처리 중인 요청: 위 합계에는 요청이 끝날 때 더해진다
+            rows.insert(0, {"label": "처리 중인 요청", "text": "입력 %s · 출력 %s 토큰 · 모델 호출 %d회 (끝나면 아래 합계에 더해집니다)"
+                            % (format(lv["input"], ","), format(lv["output"], ","), lv["calls"])})
         return rows
 
     @Slot()
@@ -722,6 +745,23 @@ class ChatController(QObject):
     def _end_progress(self) -> None:
         self._progress_row = None
 
+    def _close_open_steps(self) -> None:
+        """요청이 끝나거나 중지되면 끝남 소식을 받지 못한 단계를 모두 '중단'으로 끝낸다(도는 표시가 남지 않게, F11).
+        뒤에서 도는 작업은 없다: 요청이 끝났으면 도구 호출도 끝난 것이다."""
+        rows = sorted({r for r, _ in self._open_steps})
+        self._open_steps.clear()
+        for row in rows:
+            if not (0 <= row < len(self.chat.items)) or self.chat.items[row].get("kind") != "progress":
+                continue
+            steps = [dict(s) for s in self.chat.items[row]["steps"]]
+            for s in steps:
+                if not s.get("done"):
+                    s.update(done=True, ok=False, stopped=True)
+            self.chat.update(row, steps=steps)
+        for i, it in enumerate(self.runlog.items):
+            if not it.get("done"):
+                self.runlog.update(i, done=True, ok=False, summary="중단(끝남 소식 없음)")
+
     def _add(self, **item) -> int:
         row = self.chat.append(item)
         self.scrollToEnd.emit()
@@ -817,6 +857,11 @@ class ChatController(QObject):
                         self.usage.record_request(by_model)
                     except Exception:  # noqa: BLE001 - 통계 기록 문제로 대화가 막히면 안 된다
                         pass
+                self._live_usage = None  # 요청 끝: 기록된 합계로 바뀐다
+                self.usageChanged.emit()  # 설정의 사용량 화면이 열려 있으면 바로 바뀐다(F16)
+        elif k == E.USAGE_LIVE:
+            self._live_usage = {"input": int(d.get("input", 0)), "output": int(d.get("output", 0)), "calls": int(d.get("calls", 0))}
+            self.usageChanged.emit()
         self._trim_scroll()
 
     def _trim_scroll(self) -> None:
@@ -852,6 +897,7 @@ class ChatController(QObject):
         else:
             steps = list(self.chat.items[self._progress_row]["steps"]) + [step]
             self.chat.update(self._progress_row, steps=steps)
+        self._open_steps.append((self._progress_row, name))
         self.runlog.append({"ts": time.strftime("%H:%M:%S"), "label": _label(name), "name": name, "ok": True,
                             "elapsed": 0.0, "args": json.dumps(d.get("args", {}), ensure_ascii=False)[:300],
                             "summary": "", "write": name in WRITE_TOOLS, "done": False})
@@ -898,13 +944,20 @@ class ChatController(QObject):
         QTimer.singleShot(700, lambda: self._hide_focus() if tok == self._focus_token else None)
         if name in ("ask_user", "propose_plan", "pick_target", "save_rule"):
             return
-        if self._progress_row is not None:
-            steps = [dict(s) for s in self.chat.items[self._progress_row]["steps"]]
-            for s in reversed(steps):
-                if s["name"] == name and not s["done"]:
-                    s.update(done=True, ok=bool(d.get("ok", True)), elapsed=d.get("elapsed", 0.0))
-                    break
-            self.chat.update(self._progress_row, steps=steps)
+        # 끝남 처리는 열린 단계를 기억한 줄 번호로 찾는다: 도구 실행 중 카드가 떠서 진행 줄이 바뀌었어도 그 단계를 끝낸다(F11)
+        for j in range(len(self._open_steps) - 1, -1, -1):
+            row, sname = self._open_steps[j]
+            if sname != name:
+                continue
+            self._open_steps.pop(j)
+            if 0 <= row < len(self.chat.items) and self.chat.items[row].get("kind") == "progress":
+                steps = [dict(s) for s in self.chat.items[row]["steps"]]
+                for s in reversed(steps):
+                    if s["name"] == name and not s["done"]:
+                        s.update(done=True, ok=bool(d.get("ok", True)), elapsed=d.get("elapsed", 0.0))
+                        break
+                self.chat.update(row, steps=steps)
+            break
         for i in range(len(self.runlog.items) - 1, -1, -1):
             it = self.runlog.items[i]
             if it["name"] == name and not it["done"]:
@@ -1111,6 +1164,10 @@ class ChatController(QObject):
         self._msg_rows.clear()
         self._msg_text.clear()
         self._end_progress()
+        self._close_open_steps()
+        if self._live_usage is not None:  # 사용량 소식 없이 끝남(중지·오류): 처리 중 줄을 지운다
+            self._live_usage = None
+            self.usageChanged.emit()
         self._set_progress(0, 0)
         self._set("_busy", False, self.busyChanged)
         if self._reset_pending:  # 작업 중에 바꾼 설정·AI를 다음 요청부터 쓴다(지금까지의 글은 새 연결에 참고로 전달)
@@ -1321,6 +1378,8 @@ class ChatController(QObject):
     @Slot(int, str)
     def useWindow(self, hwnd: int, access: str) -> None:
         """열린 창을 AI가 쓸 창으로 추가한다. access: read(참조) | write(조작)."""
+        if int(hwnd) in self._attaching:  # 연결 중인 창을 또 골랐다: 알림 없이 거절(F14)
+            return
         row = next((r for r in self.openwins.items if r["hwnd"] == hwnd), None)
         if row is None:
             self.toast.emit("그 창은 이미 닫혔거나 목록에 없습니다.")
@@ -1397,6 +1456,8 @@ class ChatController(QObject):
                 out.append({"kind": "use", "hwnd": 0, "name": r["name"], "label": r["label"],
                             "sub": "사용 중", "access": r["access"], "actions": ["write", "read", "release"]})
         for r in self.openwins.items:  # 창 추가 팝업과 같은 목록·같은 순서·같은 이름(R11). 개수를 자르지 않는다(목록이 스크롤됨)
+            if r["hwnd"] in self._attaching:  # 연결 중인 창은 고를 수 없다(뼈대 칩으로 보임)
+                continue
             if not q or q in r["title"].casefold() or q in r["exe"].casefold() or q in r["mapped"].casefold():
                 sub = r["exe"] + (("  ·  화면 지도: " + r["mapped"]) if r["mapped"] else "") + ("  ·  최소화" if r["minimized"] else "")
                 out.append({"kind": "open", "hwnd": r["hwnd"], "name": r["name"], "label": r["name"],
@@ -1547,6 +1608,8 @@ class ChatController(QObject):
     @Slot(int, str, str)
     def connectMyBrowser(self, hwnd: int, cls: str, title: str) -> None:
         """설정이 끝난 내 브라우저의 창을 웹 모드로 연결한다. 처음 연결이면 허용 창이 뜨고, 사용자가 누를 때까지 기다린다."""
+        if not self._begin_attach(hwnd, title):
+            return
         if self.session.browser_open(int(hwnd), self._browser_status_fn):
             self._set_my("waiting", "허용받은 연결로 창을 붙이는 중…")
             self._set("_status", "내 브라우저 창 연결 중…", self.statusChanged)
@@ -1557,11 +1620,14 @@ class ChatController(QObject):
         extra = {} if access == "write" else {"access": access}
 
         def work():
+            t0 = time.time()
             try:
                 res = self.session.connect_my_browser(int(hwnd), title, **extra)
                 self._targetDone.emit(res, "")
             except Exception as e:  # noqa: BLE001
                 self._targetDone.emit(None, str(e) if hasattr(e, "code") else "%s: %s" % (type(e).__name__, e))
+            finally:
+                self._attachEnd.emit(int(hwnd), time.time() - t0)
 
         threading.Thread(target=work, daemon=True, name="eww-my-browser").start()
 
@@ -1622,7 +1688,36 @@ class ChatController(QObject):
         except OSError:
             pass
 
+    @Property("QVariantList", notify=attachingChanged)
+    def attaching(self):
+        """연결 중인 창(뼈대 칩으로 보인다): [{hwnd, title}]."""
+        return [{"hwnd": h, "title": t} for h, t in self._attaching.items()]
+
+    @Property("QVariantList", notify=attachingChanged)
+    def attachingHwnds(self):
+        return list(self._attaching)
+
+    def _begin_attach(self, hwnd: int, title: str) -> bool:
+        """연결을 시작해도 되면 True. 같은 창을 이미 연결 중이면 False(알림 없이 거절, F14)."""
+        hwnd = int(hwnd)
+        if hwnd and hwnd in self._attaching:
+            return False
+        if hwnd:
+            self._attaching[hwnd] = title or "창"
+            self.attachingChanged.emit()
+        return True
+
+    @Slot(int, float)
+    def _on_attach_end(self, hwnd: int, secs: float) -> None:
+        title = self._attaching.pop(int(hwnd), None)
+        if title is not None:
+            self.attachingChanged.emit()
+        stages = getattr(self.session, "attach_timing", {}).pop(int(hwnd), {})
+        _log_attach_time(title or "", secs, stages)
+
     def attachWindow(self, hwnd: int, cls: str, title: str, elevated: bool = False, access: str = "write") -> None:
+        if not self._begin_attach(hwnd, title):
+            return
         app = find_app_for_window(cls, title)  # None이면 화면 지도가 없는 프로그램 → 일반 모드
         self._set("_status", "'%s'에 연결하는 중…" % title, self.statusChanged)
 
@@ -1630,11 +1725,14 @@ class ChatController(QObject):
             self._announce_allow()
 
         def work():
+            t0 = time.time()
             try:
                 res = self.session.add_target(hwnd, app, elevated, title_hint=title, access=access)
                 self._targetDone.emit(res, "")
             except Exception as e:  # noqa: BLE001
                 self._targetDone.emit(None, "%s: %s" % (type(e).__name__, e))
+            finally:
+                self._attachEnd.emit(int(hwnd), time.time() - t0)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1716,6 +1814,7 @@ class ChatController(QObject):
         self._msg_rows.clear()
         self._msg_text.clear()
         self._progress_row = None
+        self._open_steps.clear()
         self._title = "새 대화"
         self.titleChanged.emit()
         self._set("_read_only", False, self.readOnlyChanged)
