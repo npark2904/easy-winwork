@@ -218,6 +218,50 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
     )
 
 
+QUICK_EFFORT = "low"  # 짧은 호출(F13 요약·F15 판단)은 빨리: 기본 대화의 effort와 별개
+
+
+def quick_call(system: str, prompt: str, timeout: float = 30.0, model: str = DEFAULT_MODEL, effort: str = QUICK_EFFORT) -> str:
+    """도구 없이 한 번 묻고 답 글을 돌려준다(4차 짧은 AI 호출 통로). 세션을 디스크에 남기지 않는다. 실패하면 예외.
+    도구 실행 스레드에서 부르므로 새 스레드의 새 이벤트 루프에서 돌린다."""
+    from claude_agent_sdk import query
+
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    opts = ClaudeAgentOptions(
+        cli_path=cli_exe(), system_prompt=system, tools=[], mcp_servers={}, strict_mcp_config=True, allowed_tools=[],
+        permission_mode="dontAsk", setting_sources=[], model=model, effort=effort, max_turns=1, cwd=str(WORK_DIR),
+        env={"DISABLE_AUTOUPDATER": "1", "ANTHROPIC_API_KEY": ""},  # 구독 로그인을 쓴다(API 키로 과금되지 않게)
+        extra_args={"no-session-persistence": None})
+
+    async def run() -> str:
+        parts: list[str] = []
+        async for msg in query(prompt=prompt, options=opts):
+            if isinstance(msg, AssistantMessage):
+                parts += [b.text for b in msg.content if isinstance(b, TextBlock)]
+            elif isinstance(msg, ResultMessage) and msg.is_error:
+                raise RuntimeError("짧은 호출 실패: %s" % (msg.result or msg.subtype))
+        return "".join(parts)
+
+    box: dict = {}
+
+    def worker():
+        try:
+            box["text"] = asyncio.run(asyncio.wait_for(run(), timeout))
+        except BaseException as e:  # noqa: BLE001 부른 스레드로 넘긴다
+            box["error"] = e
+
+    import threading
+
+    t = threading.Thread(target=worker, daemon=True, name="eww-quick")
+    t.start()
+    t.join(timeout + 5)
+    if "error" in box:
+        raise box["error"]
+    if "text" not in box:
+        raise TimeoutError("짧은 호출이 %d초 안에 끝나지 않았습니다." % timeout)
+    return box["text"]
+
+
 class ClaudeCliRunner:
     def __init__(self, execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
                  stream: bool = False, precise_model: str = DEFAULT_PRECISE_MODEL, resume: str = ""):
@@ -235,6 +279,7 @@ class ClaudeCliRunner:
         execu.escalate_cb = self.escalate_now
         execu.result_budget = 0  # Gemini 방식이 줄여 둔 결과 크기를 되돌린다(같은 실행층을 이어 쓸 때)
         execu.precise_model = precise_model
+        execu.quick = lambda system, prompt, timeout: quick_call(system, prompt, timeout, model=model)  # 짧은 AI 호출 통로(F13·F15)
         self.total = Usage()
         self._open_block: str | None = None  # 지금 글자가 늘어나는 중인 말(블록) id
         self._streamed = 0  # 이번 AI 메시지에서 스트리밍으로 이미 보낸 글 블록 수

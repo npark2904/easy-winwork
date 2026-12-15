@@ -102,7 +102,8 @@ class UserIO(Protocol):
         ...
 
     def approve(self, title: str, lines: list[str], reject: str = "action") -> tuple[bool, str]:
-        """승인 카드. (승인 여부, 사용자 의견)"""
+        """승인 카드. (승인 여부, 사용자 의견). 화면 쪽 구현은 키워드 changes(코드 요약, F13)를 더 받을 수 있다
+        (실행층은 받는 구현에만 넘긴다: `toolexec.ToolExecutor._approve`)."""
         ...
 
     def pick(self, req: PickRequest) -> PickResponse:

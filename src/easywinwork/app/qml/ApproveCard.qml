@@ -23,10 +23,15 @@ Item {
     function isCode(l) { return l.indexOf("    ") === 0 }
     readonly property int codeFirst: { for (var i = 0; i < bodyLines.length; i++) if (isCode(bodyLines[i])) return i; return -1 }
     readonly property int codeLast: { for (var i = bodyLines.length - 1; i >= 0; i--) if (isCode(bodyLines[i])) return i; return -1 }
-    readonly property var linesBefore: codeFirst < 0 ? bodyLines : bodyLines.slice(0, codeFirst)
+    // 코드 바로 앞의 소개 줄("코드:", "아래 코드를 실행합니다:")은 요약이 있으면 코드와 함께 접는다
+    readonly property bool introAtCode: hasChanges && codeFirst > 0 && /[:：]\s*$/.test(bodyLines[codeFirst - 1])
+    readonly property var linesBefore: codeFirst < 0 ? bodyLines : bodyLines.slice(0, introAtCode ? codeFirst - 1 : codeFirst)
+    readonly property string codeIntro: introAtCode ? bodyLines[codeFirst - 1] : ""
     readonly property var linesAfter: codeFirst < 0 ? [] : bodyLines.slice(codeLast + 1)
     readonly property string codeText: codeFirst < 0 ? "" : bodyLines.slice(codeFirst, codeLast + 1).map(function (l) { return l.substring(4) }).join("\n")
-    property bool codeOpen: true   // F13: 요약이 있으면 접어 둔다
+    // F13: '바뀌는 것' 목록이 있으면 코드는 접어 둔다. 요약에 빠진 동작(warn)이 있으면 펼쳐 둔다
+    readonly property bool hasChanges: !!(payload.changes && payload.changes.summary)
+    property bool codeOpen: !hasChanges || ((payload.changes || {}).warn || []).length > 0
     implicitHeight: card.height
     onActiveChanged: if (active) { root.focusReject() }
     Component.onCompleted: if (active) root.focusReject()
@@ -78,6 +83,21 @@ Item {
                     ApproveLine { width: col.width; line: modelData }
                 }
             }
+            ApproveChanges {
+                objectName: "approveChanges"
+                visible: root.hasChanges
+                Layout.fillWidth: true
+                changes: root.payload.changes || ({})
+            }
+            AppButton {
+                objectName: "approveCodeToggle"
+                visible: root.hasChanges && root.codeText !== ""
+                plain: true; font.pixelSize: Theme.fsSmall
+                topPadding: 3; bottomPadding: 3; leftPadding: 8; rightPadding: 8
+                text: root.codeOpen ? "코드 접기" : "코드 보기 (" + root.codeText.split("\n").length + "줄)"
+                onClicked: root.codeOpen = !root.codeOpen
+            }
+            ApproveLine { visible: root.codeIntro !== "" && root.codeOpen; Layout.fillWidth: true; line: root.codeIntro }
             Rectangle {   // 코드: 높이 제한 + 안쪽 스크롤(고정폭 글꼴)
                 objectName: "approveCode"
                 visible: root.codeText !== "" && root.codeOpen

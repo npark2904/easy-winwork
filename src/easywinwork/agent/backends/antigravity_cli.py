@@ -34,6 +34,7 @@ from .mcp_http import McpHttpServer
 DEFAULT_MODEL = "gemini-4-hydrogen-high"  # 할당량을 가장 적게 쓰는 Gemini. 생각 깊이는 이름에 포함된다
 DEFAULT_PRECISE_MODEL = "gemini-4-neon-high"
 AGENT = "eww"
+QUICK_AGENT = "eww-quick"  # 짧은 AI 호출(F13·F15): 도구도 MCP도 없는 에이전트
 SERVER = "eww"
 ALLOWED_STEPS = {"call_mcp_tool", "list_resources", "read_resource", "manage_task"}  # 맞춤 에이전트에 남는 도구
 DENY = ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]
@@ -285,6 +286,70 @@ def write_agent(home: Path, system: str) -> None:
         % (AGENT, system), encoding="utf-8")
 
 
+def write_quick_agent(home: Path) -> None:
+    agent = home / ".gemini" / "config" / "agents" / QUICK_AGENT
+    agent.mkdir(parents=True, exist_ok=True)
+    (agent / "agent.md").write_text(
+        "---\nname: %s\ndescription: EasyWinWork one-shot JSON answer (no tools)\ntools: []\nenable_mcp_tools: false\n---\n"
+        "Answer exactly as the instructions in the user message say. Never use tools.\n" % QUICK_AGENT, encoding="utf-8")
+
+
+def quick_call(command: list[str], home: Path, cwd: str, model: str, system: str, prompt: str, timeout: float = 30.0) -> str:
+    """도구 없는 에이전트로 한 번 묻고 답 글을 돌려준다(4차 짧은 AI 호출 통로). 끝나면 대화 기록을 지운다. 실패하면 예외.
+    지시문은 에이전트 파일이 아니라 요청 글에 싣는다(호출마다 다르고, 진행 중인 대화의 에이전트 파일을 건드리지 않으려고)."""
+    p = subprocess.Popen(command + ["--input-format", "stream-json", "--output-format", "stream-json", "--agent", QUICK_AGENT,
+                                    "--model", model], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         cwd=cwd, env=child_env(home), creationflags=NO_WINDOW)
+    conv, parts, box = "", [], {}
+
+    def read():
+        nonlocal conv
+        try:
+            for raw in p.stdout:
+                try:
+                    ev = json.loads(raw)
+                    kind = ev["event"]
+                    data = ev.get(kind) or {}
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                if kind == "init":
+                    conv = ev.get("conversation_id") or data.get("conversation_id") or ""
+                elif kind == "step_update":
+                    if data.get("step_type") == "tool":  # 도구가 없어야 한다: 하나라도 나오면 끊는다
+                        box["error"] = RuntimeError("짧은 호출에서 도구(%s)가 나와 끊었습니다." % data.get("tool_name"))
+                        return
+                    if data.get("step_type") == "agent_response":
+                        parts.append(data.get("text_delta") or "")
+                elif kind == "result":
+                    if (data.get("status") or "") != "SUCCESS":
+                        box["error"] = RuntimeError("짧은 호출 실패: %s" % (data.get("error") or data.get("status")))
+                    box["done"] = True
+                    return
+        except Exception as e:  # noqa: BLE001
+            box["error"] = e
+
+    t = threading.Thread(target=read, daemon=True, name="eww-agy-quick")
+    t.start()
+    try:
+        msg = "[지침]\n%s\n\n[요청]\n%s" % (system, prompt)
+        p.stdin.write((json.dumps({"event": "user", "message": {"content": msg}}, ensure_ascii=False) + "\n").encode("utf-8"))
+        p.stdin.flush()
+        t.join(timeout)
+    finally:
+        try:
+            p.kill()
+            p.wait(10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if conv:
+            forget_conversation(home, conv)
+    if "error" in box:
+        raise box["error"]
+    if not box.get("done"):
+        raise TimeoutError("짧은 호출이 %d초 안에 끝나지 않았습니다." % timeout)
+    return "".join(parts)
+
+
 def write_home(home: Path, url: str, token: str, system: str) -> None:
     cli, cfg = home / ".gemini" / "antigravity-cli", home / ".gemini" / "config"
     for d in (cli, cfg):
@@ -295,6 +360,7 @@ def write_home(home: Path, url: str, token: str, system: str) -> None:
         "serverUrl": url, "headers": {"Authorization": "Bearer " + token},
         "timeoutSeconds": 3600}}}, indent=1), encoding="utf-8")  # 사용자 승인을 기다리는 동안 끊기지 않게
     write_agent(home, system)
+    write_quick_agent(home)
 
 
 class AntigravityCliRunner:
@@ -359,6 +425,8 @@ class AntigravityCliRunner:
             self._told, self._told_attach = set(), False
         write_home(self.home, self.server.url, self.server.token, system_text(self.execu, self.server.specs))
         self._work = tempfile.mkdtemp(prefix="eww-agy-")  # 프로젝트 파일이 작업 공간으로 잡히지 않게 빈 임시 폴더
+        cmd, home, work, model = list(self.command), self.home, self._work, self.base_model
+        self.execu.quick = lambda system, prompt, timeout: quick_call(cmd, home, work, model, system, prompt, timeout)  # 짧은 AI 호출(F13·F15)
         r = subprocess.run(self.command + ["agents"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=60, stdin=subprocess.DEVNULL, env=child_env(self.home), cwd=self._work, creationflags=NO_WINDOW)
         if AGENT not in r.stdout.split():

@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -190,6 +191,25 @@ ATTACH_SPECS = [
               "required": ["file"]}),
 ]
 ATTACH_TOOLS = {"run_python", "view_attachment", "export_file"}
+REMIND_ASK = "(안내: 사용자에게 고르게 할 때는 답변 글에 번호 보기를 쓰지 말고 ask_user의 options로 물으세요.)"
+CODE_TOOLS = {"xl_run", "com_run", "web_run"}  # 코드 승인 카드를 띄우는 도구(F13: 바뀌는 것 요약). 새 코드 실행 도구도 여기에
+CODE_SUMMARY_MIN_LINES = 10  # 이 줄 수 이하의 코드는 요약 없이 그대로 보인다
+QUICK_TIMEOUT = 30.0
+QUICK_LOG = None  # 짧은 AI 호출 기록 파일(None이면 data/logs/quick_calls.jsonl). 내용 없이 용도·결과·걸린 초만. 시험은 바꿔 끼운다
+
+
+def _log_quick(rec: dict) -> None:
+    try:
+        from ..automation.safety import LOG_DIR
+
+        path = QUICK_LOG or (LOG_DIR / "quick_calls.jsonl")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), **rec}, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 기록은 부가 기능
+        pass
+
+
 XL_BACKUP_TOOLS = {"xl_write", "xl_run", "xl_plan", "com_run", "com_plan"}  # 실행 전에 사본을 뜨는 엑셀 도구: 사본 폴더는 실행층이 정한다(AI 인자는 무시)
 # 값을 첨부 결과 파일에서 직접 가져와 입력하는 도구(value 대신 ref). 값이 AI를 거치지 않아 옮겨 적다 틀리지 않는다.
 REF_TOOLS = {"set_field", "set_fields", "set_dialog_field", "propose_plan"}
@@ -256,6 +276,12 @@ class ToolExecutor:
         # 모델 계층화(N3): 요청 하나 동안 어려움 신호를 세고, 기준을 넘으면 정밀 모델로 이어갈지 묻는다. 전환 자체는 Runner가 한다(escalate_cb).
         self.escalation = EscalationMonitor()
         self.escalate_cb = None  # Runner가 달아 주는 함수: 정밀 모델로 바꾼다(실패하면 예외). 없으면 신호를 세지 않는다
+        self.remind_ask = False  # 화면이 '글로 늘어놓은 보기'를 단추로 바꿨으면 True(다음 요청에 안내 한 줄)
+        self.approval_level = "normal"  # 설정: normal / auto(F15 자동 모드, agent/automode.py)
+        self._done_log: list[str] = []  # 이번 대화에서 한 동작(판단 AI에 주는 요약, 최근 30개)
+        self._plan_lines: list[str] = []  # 이번 요청의 계획(propose_plan 내용, 판단 AI에 줌)
+        self._auto_note = ""  # 자동 모드가 카드로 넘길 때 카드에 붙일 말
+        self.quick = None  # Runner가 달아 주는 짧은 AI 호출 통로(agent/quick.py, F13·F15): fn(system, prompt, timeout) -> 글
         self.precise_model = ""  # 카드에 보일 정밀 모델 이름
         self.auto_escalate = False  # 설정: 묻지 않고 전환
         self._src: dict[str, dict[str, tuple[Any, str]]] = {}  # 대상별 {칸: (첨부 원문 값, 출처)}: ref로 넣은 값, 승인 카드 원문 대조용
@@ -375,6 +401,9 @@ class ToolExecutor:
             new = self.store.items[self._announced:]
             self._announced = len(self.store.items)
             text = text + "\n\n" + self.store.manifest(new)
+        if self.remind_ask:  # 지난 답변이 글로 보기를 늘어놓았음(화면이 단추로 바꿈, F19): 이번 한 번만 짧게 다시 알린다
+            self.remind_ask = False
+            text = text + "\n\n" + REMIND_ASK
         self._user_text = text
         self._confirmed.update(mentioned(text, list(self.targets)))  # 사용자가 @로 지정한 창은 다시 묻지 않는다
         if self.dynamic:
@@ -504,6 +533,8 @@ class ToolExecutor:
                                              "elapsed": round(time.time() - t0, 2),
                                              "summary": out.text[:200]}))
             self._maybe_escalate(name, out)
+            if name not in READ_ONLY:
+                self._remember("%s %s → %s" % (name, json.dumps(_short(args), ensure_ascii=False)[:100], "실패" if out.is_error else "성공"))
             return out
 
     # ------------------------------------------------------------ 모델 계층화(N3)
@@ -519,6 +550,8 @@ class ToolExecutor:
         self._calls.clear()
         self._repeat = ("", 0)
         self.halted = False
+        self._plan_lines = []
+        self._auto_note = ""
 
     def end_request(self) -> None:
         """사용자 요청 하나가 끝날 때(중지·오류 포함) Runner가 부른다. 그 요청 동안만 허용한 실제 입력을 되돌린다."""
@@ -1182,11 +1215,15 @@ class ToolExecutor:
         elif auto:
             self.io.event(Event("notice", {"text": "승인된 계획에 따라 '%s'을(를) 실행합니다." % label}))
             ok, feedback = True, ""
+        elif self._auto_decide(target, action, label, res):
+            ok, feedback = True, ""
         else:
             lines = (["대상: %s" % self.label_of(target)] + self._source_lines(target) + [str(x) for x in res["error"].get("detail", [])]
                      + self._external_line())
             if why:
                 lines.append("일괄 승인 대상이 아니라 이 건은 따로 확인합니다: %s" % why)
+            if self._auto_note:
+                lines.append(self._auto_note)
             if action.startswith(("win_session:", "web_session:")):
                 title = "이 창에서 AI가 클릭·입력을 시작해도 될까요?"
                 lines.append("승인하면 10분 동안은 다시 묻지 않고 진행합니다(저장·전송·삭제 같은 동작은 그때마다 확인).")
@@ -1194,7 +1231,8 @@ class ToolExecutor:
                 title = "이 메일을 보낼까요?"
             else:
                 title = "'%s' — 지금 진행할까요?" % label
-            ok, feedback = self.io.approve(title, lines)
+            changes = self._code_changes(name, target, args) if name in CODE_TOOLS else None
+            ok, feedback = self._approve(title, lines, changes=changes)
         if not ok:
             return self._declined(label, feedback)
         tok = target.client.request("issue_approval", action=action)["token"]
@@ -1205,6 +1243,72 @@ class ToolExecutor:
         elif row_i is not None:
             self._batch["consumed"].discard(row_i)  # 등록이 안 됐으면 그 행은 다시 쓸 수 있다
         return res
+
+    # ------------------------------------------------------------ 자동 모드(F15)
+    def _auto_decide(self, target: Target, action: str, label: str, res: dict) -> bool:
+        """자동 모드에서 묻지 않고 진행해도 되면 True(대화에 한 줄을 남김). 아니면 False이고 카드에 붙일 말을 _auto_note에 둔다."""
+        from . import automode as AM
+        from . import quick as Q
+
+        self._auto_note = ""
+        if self.approval_level != "auto":
+            return False
+        mapped = not (target.generic or target.web or target.excel)
+        why = AM.always_ask(action, mapped, self.external_seen, label)
+        if why:
+            self._auto_note = "자동 모드에서도 늘 묻는 동작입니다: %s" % why
+            return False
+        if AM.auto_pass(action):
+            self.io.event(Event("notice", {"text": "자동 모드: '%s' 창 조작을 묻지 않고 시작합니다." % self.label_of(target)}))
+            self._remember("자동 진행: 첫 조작(%s)" % self.label_of(target))
+            return True
+        detail = [str(x) for x in (res.get("error") or {}).get("detail", [])]
+        verdict = Q.ask_json(self.quick, AM.JUDGE_SYSTEM,
+                             AM.judge_prompt(self._user_text, self._plan_lines, list(reversed(self._done_log)), label,
+                                             self.label_of(target), detail),
+                             QUICK_TIMEOUT, AM.check_judge, lambda rec: _log_quick({"use": "auto_judge", "action": label[:60], **rec}))
+        if verdict and verdict["severity"] == "low" and verdict["requested"]:
+            self.io.event(Event("notice", {"text": "자동 승인: %s — %s" % (label, verdict["reason"] or "요청한 작업의 단계")}))
+            self._remember("자동 승인: %s (%s)" % (label, verdict["reason"]))
+            return True
+        self._auto_note = ("자동 판단: %s → 확인이 필요합니다." % (verdict["reason"] or "위험하거나 요청에 없는 동작") if verdict
+                           else "자동 판단을 받지 못해 확인합니다.")
+        return False
+
+    def _remember(self, text: str) -> None:
+        self._done_log.append(text[:160])
+        del self._done_log[:-30]
+
+    def _approve(self, title: str, lines: list[str], reject: str = "action", changes: dict | None = None) -> tuple[bool, str]:
+        """승인 카드. changes(코드 요약)는 받는 화면 구현에만 넘긴다(시험용·콘솔용 IO는 인자가 다를 수 있다)."""
+        if changes:
+            try:
+                takes = "changes" in inspect.signature(self.io.approve).parameters
+            except (TypeError, ValueError):
+                takes = False
+            if takes:
+                return self.io.approve(title, lines, reject=reject, changes=changes)
+        return self.io.approve(title, lines, reject=reject)
+
+    def _code_changes(self, name: str, target: Target, args: dict) -> dict | None:
+        """코드 승인 카드에 보일 '바뀌는 것'(F13). 짧은 AI 호출로 만들고, 위험 표시는 우리 코드 검사로 붙인다.
+        10줄 이하 코드·통로 없음·실패·형식 오류면 None(카드는 지금처럼 코드를 보인다)."""
+        from . import quick as Q
+
+        code = str(args.get("code") or "")
+        body = Q.strip_comments(code)
+        if self.quick is None or len(body.splitlines()) <= CODE_SUMMARY_MIN_LINES:
+            return None
+        self.io.event(Event("notice", {"text": "승인 카드에 보일 '바뀌는 것'을 정리하는 중입니다(몇 초)."}))
+        summ = Q.ask_json(self.quick, Q.SUMMARY_SYSTEM,
+                          Q.summary_prompt(name, target.program or target.name, str(args.get("description") or ""), body),
+                          QUICK_TIMEOUT, Q.check_summary, lambda rec: _log_quick({"use": "code_summary", "tool": name, **rec}))
+        if summ is None:
+            return None
+        risks = Q.code_risks(code)
+        summ["risks"] = risks
+        summ["warn"] = Q.mismatch(summ, risks)
+        return summ
 
     def label_of(self, t: Target) -> str:
         """화면(승인 카드)에 보일 대상 이름. 창 제목이 추가할 때와 달라졌으면(브라우저 탭 이동 등) 지금 제목을 보여 준다."""
@@ -1221,6 +1325,10 @@ class ToolExecutor:
         if target.generic or target.web or target.excel or name in READ_ONLY or target.name in self._confirmed:
             return None
         if sum(1 for t in self.targets.values() if t.access == "write") < 2:
+            return None
+        if self.approval_level == "auto":  # 자동 모드: 입력할 창 확인은 묻지 않고 기록만
+            self._confirmed.add(target.name)
+            self._remember("자동 진행: '%s'에 입력" % self.label_of(target))
             return None
         ok, feedback = self.io.approve("이 창에 입력해도 될까요?",
                                        ["대상: %s" % self.label_of(target),
@@ -1434,6 +1542,11 @@ class ToolExecutor:
         fa = (args.get("final_action") or "").strip()
         if fa:
             lines.append("승인하면 이어서 누를 버튼: %s" % fa)
+        self._plan_lines = [str(args.get("summary", ""))] + lines
+        if self.approval_level == "auto" and not fa:
+            self.io.event(Event("notice", {"text": "자동 모드: 계획을 확인 없이 진행합니다(%d칸)." % len(items)}))
+            self._remember("자동 진행: 계획 %s" % str(args.get("summary", ""))[:80])
+            return _ok_out({"approved": True, "feedback": ""})
         ok, feedback = self.io.approve(str(args.get("summary", "이렇게 진행할까요?")), lines, reject="plan")
         self._pre = ({"target": target.name, "action": fa, "until": time.time() + PREAPPROVAL_TTL}
                      if ok and fa and self.preapprove_plan else None)

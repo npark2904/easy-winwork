@@ -619,6 +619,7 @@ class AgentSession:
             execu = ToolExecutor(self.targets, self.io)
         execu.allow_screenshots = self.settings.allow_screenshots
         execu.preapprove_plan = self.settings.preapprove_plan
+        execu.approval_level = getattr(self.settings, "approval_level", "normal")
         execu.allow_general_browser = self.settings.allow_general_browser
         execu.store = self.attachments()
         execu.runner = self.code_runner

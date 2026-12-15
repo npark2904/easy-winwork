@@ -98,10 +98,13 @@ class GuiIO:
         summary = {"__none__": "목록에 없음", "__refresh__": "목록 새로 고침"}.get(value) or ("고른 창: " + label if label else "창을 고름")
         return self.broker.resolve(card_id, str(value), summary)
 
-    def approve(self, title: str, lines: list[str], reject: str = "action") -> tuple[bool, str]:
-        """reject: 카드의 거절 선택지 종류. "action"(고쳐서 다시·건너뛰기·중단) / "plan"(고쳐서 다시·중단) / "rule"(안 함)."""
-        state, res = self.broker.open(E.APPROVE, {"title": title, "lines": list(lines), "danger": True, "reject": reject},
-                                      ttl=self.approve_ttl)
+    def approve(self, title: str, lines: list[str], reject: str = "action", changes: dict | None = None) -> tuple[bool, str]:
+        """reject: 카드의 거절 선택지 종류. "action"(고쳐서 다시·건너뛰기·중단) / "plan"(고쳐서 다시·중단) / "rule"(안 함).
+        changes: 코드 승인 카드의 '바뀌는 것'(F13, `agent/quick.py` 형식). 있으면 카드가 목록을 보이고 코드를 접는다."""
+        payload = {"title": title, "lines": list(lines), "danger": True, "reject": reject}
+        if changes:
+            payload["changes"] = changes
+        state, res = self.broker.open(E.APPROVE, payload, ttl=self.approve_ttl)
         if state == "answered":
             return res
         return False, "승인 시간이 지났습니다" if state == "expired" else "사용자가 중지했습니다"

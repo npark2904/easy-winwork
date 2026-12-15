@@ -2047,6 +2047,73 @@ def s_window_watch_real(tmp):
     ctl.shutdown()
 
 
+def s_code_changes(tmp):
+    """F13: 코드 승인 카드에 '바뀌는 것'이 있으면 목록을 보이고 코드는 접는다(단추로 펼침). 요약에 빠진 동작이 있으면 경고 + 펼침.
+    F19: 마지막 답변이 물음 + 번호 보기로 끝나면 단추 카드가 생기고, 누르면 그 글이 다음 요청으로 간다."""
+    gui, ctl = make_gui(tmp)
+    code = ["    ws.Cells(%d, 4).Value = '재시험'" % i for i in range(2, 30)]
+    ch = {"summary": "불합격 행 D열에 '재시험'", "groups": [{"title": "시트 접수", "items": [
+        {"effect": "바꾸기", "target": "D2:D29", "detail": "'재시험'", "count": 12}, {"effect": "날리기", "target": "모름"}]}],
+          "unsure": ["불합격 행 수"], "risks": [], "warn": []}
+    warn = dict(ch, risks=["삭제"], warn=["삭제"])
+
+    async def script(r, text, images):
+        io = ctl.io
+        if text.startswith("해줘"):
+            await asyncio.to_thread(io.approve, "코드를 실행할까요?", ["대상: 시험", "하는 일: 표시", "코드:"] + code, "action", ch)
+            await asyncio.to_thread(io.approve, "코드를 실행할까요?", ["대상: 시험", "코드:"] + code, "action", warn)
+            io.event(E.make(E.TEXT, text="두 방법이 있습니다.\n\n어느 쪽으로 할까요?\n1. 마크업으로 넣기\n2. 캡처해서 붙이기"))
+        else:
+            io.event(E.make(E.TEXT, text="알겠습니다: " + text))
+
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    ctl.send("해줘")
+    pump(lambda: any(it["kind"] == "approve" for it in ctl.chat.items), what="승인 카드")
+    for _ in range(30):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    root = gui.window.contentItem()
+    box = _find_item(root, "approveChanges")
+    assert box is not None and box.isVisible()
+    assert not _find_item(root, "approveCode").isVisible()  # 코드는 접힘
+    items = [x for x in _find_all(root, "changesItem")]
+    assert len(items) == 2 and "(12곳)" in items[0].property("text")
+    toggle = _find_item(root, "approveCodeToggle")
+    assert toggle.isVisible() and "28줄" in toggle.property("text")
+    shot(gui, "code_changes_folded")
+    _click_item(gui, toggle)
+    pump(lambda: _find_item(root, "approveCode").isVisible(), what="코드 펼침")
+    card = next(it for it in ctl.chat.items if it["kind"] == "approve")
+    ctl.decide(card["cardId"], True, "")
+    pump(lambda: sum(1 for it in ctl.chat.items if it["kind"] == "approve") == 2, what="두 번째 카드")
+    for _ in range(30):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    cards = [it for it in ctl.chat.items if it["kind"] == "approve"]
+    warn_txt = [x for x in _find_all(root, "changesWarn") if x.isVisible()]
+    assert warn_txt and "삭제" in warn_txt[-1].property("text")
+    shot(gui, "code_changes_warn")
+    ctl.decide(cards[1]["cardId"], True, "")
+    pump(lambda: not ctl.busy, what="요청 끝")
+    asks = [it for it in ctl.chat.items if it["kind"] == "ask"]
+    assert len(asks) == 1 and asks[0]["payload"]["options"] == ["마크업으로 넣기", "캡처해서 붙이기"], asks
+    shot(gui, "choice_card")
+    ctl.answer(asks[0]["cardId"], "캡처해서 붙이기")
+    pump(lambda: len(runner.seen) == 2 and not ctl.busy, what="보기 보내기")
+    assert runner.seen[1][0].startswith("캡처해서 붙이기")
+    assert next(it for it in ctl.chat.items if it["kind"] == "ask")["state"] == "answered"
+    assert not [it for it in ctl.chat.items if it["kind"] == "ask" and it["state"] == "active"]
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def _find_all(item, name, out=None):
+    out = [] if out is None else out
+    if item.objectName() == name:
+        out.append(item)
+    for ch in item.childItems():
+        _find_all(ch, name, out)
+    return out
+
 if __name__ == "__main__":
     tmp = Path(tempfile.mkdtemp(prefix="eww-ui-"))
     globals()["s_" + SCEN](tmp)

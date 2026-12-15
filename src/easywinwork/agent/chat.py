@@ -58,8 +58,13 @@ class ConsoleIO:
             return options[int(a) - 1]
         return a
 
-    def approve(self, title: str, lines: list[str], reject: str = "action") -> tuple[bool, str]:
+    def approve(self, title: str, lines: list[str], reject: str = "action", changes: dict | None = None) -> tuple[bool, str]:
         self.out("\n┌─ 승인 요청: " + title)
+        if changes:
+            self.out("│ 바뀌는 것: " + changes.get("summary", ""))
+            for g in changes.get("groups", []):
+                for it in g.get("items", []):
+                    self.out("│   [%s] %s %s" % (it.get("effect"), it.get("target"), it.get("detail")))
         for ln in lines:
             self.out("│ " + ln)
         self.out("└─")

@@ -7,7 +7,8 @@ stream-json 모양의 이벤트를 낸다. 요청 글의 첫 줄이 지시다.
   HANG                 답하지 않는다(중지 시험)
   DIE                  응답 중에 끝난다
   BADTOOL              허용 밖 도구(run_command)가 성공한 것처럼 낸다
-환경변수 FAKE_AGY: noagent(에이전트를 못 읽음) | autoapprove(자동 승인 상태) | loggedout
+환경변수 FAKE_AGY: noagent(에이전트를 못 읽음) | autoapprove(자동 승인 상태) | loggedout | quicktool(짧은 호출에서 도구를 냄)
+`--agent eww-quick`(짧은 호출)이면 요청 글과 상관없이 FAKE_QUICK_REPLY(없으면 {"ok": true})를 답한다.
 """
 import json
 import os
@@ -57,6 +58,15 @@ def main():
         cmd, _, rest = text.split("\n")[0].partition(" ")
         step += 1
         reply = ""
+        agent = args[args.index("--agent") + 1] if "--agent" in args else ""
+        if agent == "eww-quick":
+            if not (cfg / "agents" / "eww-quick" / "agent.md").is_file() or not text.startswith("[지침]"):
+                sys.stderr.write("no quick agent\n")
+                return 4
+            if mode == "quicktool":
+                out({"event": "step_update", "step_update": {"step_index": step, "state": "DONE", "step_type": "tool", "tool_name": "run_command"}})
+                time.sleep(30)
+            cmd, reply = "", os.environ.get("FAKE_QUICK_REPLY", '{"ok": true}')
         if cmd == "DIE":
             sys.stderr.write("fake crash\n")
             return 3

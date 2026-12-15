@@ -166,6 +166,17 @@ Dialog {
                     Label { text: "계획 승인 후 같은 버튼" }
                     AppSwitch { checked: dlg.s.preapprove_plan; onToggled: controller.setSetting("preapprove_plan", checked)
                              text: checked ? "다시 묻지 않음" : "매번 묻기" }
+                    Label { text: "자동 모드" }
+                    AppSwitch { objectName: "autoModeSwitch"; checked: dlg.s.approval_level === "auto"
+                             onToggled: controller.setSetting("approval_level", checked ? "auto" : "normal")
+                             text: checked ? "AI가 판단해 진행(일부는 늘 묻기)" : "보통(지금처럼 묻기)" }
+                }
+                Text {
+                    visible: dlg.s.approval_level === "auto"; Layout.fillWidth: true; wrapMode: Text.Wrap
+                    color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
+                    text: "자동 모드: 첫 조작·계획 확인은 묻지 않고, 저장·제출·코드 실행처럼 위험할 수 있는 동작은 별도의 AI가 '요청한 결과인지'를 판단해 "
+                          + "괜찮을 때만 진행합니다(대화에 한 줄씩 남김). 메일 보내기, 보기만 → 조작 바꾸기, 화면 지도의 위험 단추, "
+                          + "메일·첨부·웹을 읽은 뒤의 전송·게시는 언제나 묻습니다."
                 }
                 Line {}
                 Head { text: "AI가 쓸 수 있는 것" }

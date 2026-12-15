@@ -22,6 +22,7 @@ from typing import Any
 from PySide6.QtCore import (QBuffer, QByteArray, QIODevice, QObject, Property, Qt, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
 
+from .choices import find_choices
 from ..agent import attach_store as S
 from ..agent import attachments as A
 from ..agent import events as E
@@ -78,6 +79,7 @@ def _label(name: str) -> str:
     return TOOL_LABEL.get(name, name)
 
 
+LOCAL_CHOICE = "choice-"  # 화면이 만든 보기 카드의 id 앞부분(코어의 카드와 구분)
 ATTACH_LOG: Path | None = None  # 창 연결 시간 기록 파일(None이면 data/logs/attach_times.jsonl). 시험은 바꿔 끼운다
 
 
@@ -238,6 +240,7 @@ class ChatController(QObject):
         self._recorder = HistoryRecorder(None, None, enabled=False)
         self._conv_id: str | None = None
         self._busy = False
+        self._choice_seq = 0  # 답변 글의 보기를 바꾼 카드 번호(F19)
         self._esc = None  # 작업 중에만 켜는 Esc 감시(app/panic.py)
         self._hotkey_seen: dict[int, int] = {}
         self.busyChanged.connect(self._watch_esc)
@@ -605,7 +608,7 @@ class ChatController(QObject):
         model, precise = providers.current_models(s)
         return {"model": model, "effort": s.effort, "model_precise": precise, "auto_escalate": s.auto_escalate, "history_enabled": s.history_enabled,
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
-                "preapprove_plan": s.preapprove_plan, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "allow_web_code": s.allow_web_code, "allow_com_code": s.allow_com_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "allow_clipboard_paste": s.allow_clipboard_paste, "allow_general_browser": s.allow_general_browser, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
+                "preapprove_plan": s.preapprove_plan, "approval_level": s.approval_level, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "allow_web_code": s.allow_web_code, "allow_com_code": s.allow_com_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "allow_clipboard_paste": s.allow_clipboard_paste, "allow_general_browser": s.allow_general_browser, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "theme": s.theme, "font_scale": s.font_scale,
                 "always_on_top": s.always_on_top, "notify": s.notify, "plan_first": s.plan_first, "usd_krw": self._rate_of(s), "usd_krw_manual": s.usd_krw_manual,
                 "usd_krw_auto": s.usd_krw_auto, "usd_krw_date": s.usd_krw_date}
@@ -1170,6 +1173,7 @@ class ChatController(QObject):
             self.usageChanged.emit()
         self._set_progress(0, 0)
         self._set("_busy", False, self.busyChanged)
+        self._offer_choices()
         if self._reset_pending:  # 작업 중에 바꾼 설정·AI를 다음 요청부터 쓴다(지금까지의 글은 새 연결에 참고로 전달)
             self._reset_pending = False
             self.core.put(("reset",))
@@ -1191,7 +1195,32 @@ class ChatController(QObject):
     # ----------------------------------------------------------------- 카드 응답
     @Slot(str, str)
     def answer(self, card_id: str, text: str) -> None:
+        if card_id.startswith(LOCAL_CHOICE):  # 답변 글의 보기를 단추로 바꾼 카드(F19): 고른 글을 사용자의 다음 말로 보낸다
+            row = self.chat.find("cardId", card_id)
+            if self.send(text) and row >= 0:
+                self.chat.update(row, state="answered", summary="고른 답: " + text)
+            return
         self.io.answer(card_id, text)
+
+    def _offer_choices(self) -> None:
+        """요청이 끝났을 때 마지막 AI 글이 물음 + 짧은 번호 보기로 끝나면 같은 질문을 단추 카드로 보인다(F19 안전망, 두 CLI 공통).
+        이번 요청에 질문 카드가 이미 있었으면 하지 않는다."""
+        items = self.chat.items
+        for i in range(len(items) - 1, -1, -1):
+            k = items[i].get("kind")
+            if k in ("ask", "approve", "pick", "window_ask", "user"):
+                return
+            if k == "ai":
+                found = find_choices(str(items[i].get("text", "")))
+                if found:
+                    q, opts = found
+                    self._choice_seq += 1
+                    self._add(kind="ask", cardId="%s%d" % (LOCAL_CHOICE, self._choice_seq), state="active", summary="",
+                              payload={"question": q, "options": opts, "local": True})
+                    ex = getattr(self.session, "execu", None)
+                    if ex is not None:
+                        ex.remind_ask = True
+                return
 
     @Slot(str, str, str)
     def answerWindow(self, card_id: str, value: str, label: str) -> None:

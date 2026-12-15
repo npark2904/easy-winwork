@@ -48,6 +48,10 @@ def test_progress_steps_end_after_cards_and_code_box_scrolls():
     run("progress_cards")
 
 
+def test_code_card_shows_changes_and_numbered_options_become_buttons():
+    run("code_changes")
+
+
 def test_attach_same_window_twice_one_chip_and_skeleton():
     run("attach_twice")
 
