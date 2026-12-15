@@ -165,7 +165,12 @@ ApplicationWindow {
     SetupWizard { id: wizDlg; objectName: "wizardDlg" }
     BrowserGuideDialog { id: guideDlg; objectName: "guideDlg" }
     Connections { target: controller; function onBrowserGuideRequested(kind, hwnd, cls, title) { webDlg.close(); guideDlg.openFor(kind, hwnd, cls, title) } }
-    RulesDialog { id: rulesDlg; objectName: "rulesDlg" }
+    RulesDialog { id: rulesDlg; objectName: "rulesDlg"; onGuideRequested: { rulesDlg.close(); progGuideDlg.openFor("") } }
+    GuideDialog { id: progGuideDlg; objectName: "progGuideDlg" }
+    WindowInfoDialog { id: winInfoDlg; objectName: "winInfoDlg"; onGuideRequested: (app) => progGuideDlg.openFor(app) }
+    Connections { target: controller
+                  function onGuideRequested(app) { progGuideDlg.openFor(app) }
+                  function onWindowInfoReady(info) { winInfoDlg.show(info) } }
     // 답변 아래 "규칙으로 저장": 규칙 사전을 열고 메모에 답변 앞부분을 미리 넣어 준다(사용자가 고쳐서 저장)
     function addRuleFromAnswer(text) {
         var t = (text || "").trim().replace(/\s+/g, " ")

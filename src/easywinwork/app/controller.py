@@ -188,6 +188,10 @@ class ChatController(QObject):
     _rateDone = Signal(int)
     quotaChanged = Signal()
     _quotaDone = Signal(str, object, str)
+    guideRequested = Signal(str)  # 프로그램별 가이드 화면을 그 프로그램으로 연다(F17)
+    windowInfoReady = Signal("QVariantMap")  # 창 칩 '프로그램 정보'(F18)
+    _infoDone = Signal(object)
+    _guideApp = Signal(str)
     windowPickerRequested = Signal()  # '창 추가' 팝업(WindowPickerDialog.qml)을 연다
     windowClicked = Signal(int)  # '화면에서 클릭해서 고르기'로 고른 창(0 = 취소). 팝업이 그 줄을 고른다
     webOpenRequested = Signal()  # 창 추가 대화상자에서 '웹 브라우저 열기'를 골랐다 → 화면이 주소 입력창을 연다
@@ -208,7 +212,7 @@ class ChatController(QObject):
         self._progress_done = 0
         self._progress_total = 0
         self.attach = DictModel(["key", "name", "kind", "size", "state", "note"], self)
-        self.use = DictModel(["name", "label", "title", "access", "kind", "alive", "note", "mode"], self)  # 지금 AI가 쓰는 창
+        self.use = DictModel(["name", "label", "title", "access", "kind", "alive", "note", "mode", "vision"], self)  # 지금 AI가 쓰는 창
         self.openwins = DictModel(["hwnd", "title", "exe", "cls", "elevated", "badges", "minimized", "mapped", "name", "label"], self)  # 사용 중이 아닌 열린 창
         self._clicked_hwnds: set[int] = set()  # 목록 규칙엔 안 맞지만 '화면에서 클릭해서 고르기'로 고른 창
         self._thumb = None  # 창 추가 팝업의 실시간 미리보기(DWM)
@@ -309,6 +313,8 @@ class ChatController(QObject):
         self._auth_text, self._auth_ok, self._startup_auth = "확인 중…", False, False
         self._auth_plan = ""  # 로그인 상태가 알려 준 요금제(team·enterprise면 회사 정책 안내)
         self._turnFinished.connect(self._on_turn_finished)
+        self._infoDone.connect(lambda info: self.windowInfoReady.emit(info))
+        self._guideApp.connect(lambda app: self.guideRequested.emit(app))
         self._flush_timer = QTimer(self, interval=33, timeout=self._flush)  # 글자 늘어남은 초당 약 30번만 그린다
         self._flush_timer.start()
         self._init_history()
@@ -1364,7 +1370,8 @@ class ChatController(QObject):
         for t in self.session.targets:
             self.use.append({"name": t.name, "label": self.session.execu_label(t), "title": t.title or t.name, "access": t.access,
                              "kind": "excel" if t.excel else "web" if t.web else "generic" if t.generic else "mapped", "alive": True,
-                             "note": t.description, "mode": "web" if t.web else "screen" if t.browser else ""})
+                             "note": t.description, "mode": "web" if t.web else "screen" if t.browser else "",
+                             "vision": bool(t.generic and not t.web and not t.excel and "조작 방식: 화면(비전)" in t.description)})
         names = [t.name for t in self.session.targets]
         self._set("_target_title", ", ".join(names), self.targetChanged)
 
@@ -1446,6 +1453,56 @@ class ChatController(QObject):
         if self.session.remove_target(name):
             self._refresh_use()
             self._poll_windows()
+
+    @Slot(str)
+    def _target_named(self, name_or_label: str):
+        return next((x for x in self.session.targets if name_or_label in (x.name, self.session.execu_label(x))), None)
+
+    @Slot(str)
+    def windowInfo(self, name: str) -> None:
+        """창 칩 '프로그램 정보'(F18): 워커의 조작 방식 판정을 읽어(별도 스레드) 정보 창을 띄운다."""
+        t = self._target_named(name)
+        if t is None:
+            self.toast.emit("그 창을 찾지 못했습니다.")
+            return
+        kind = "excel" if t.excel else "web" if t.web else "generic" if t.generic else "mapped"
+
+        def work():
+            from .progdesc import describe
+
+            state, err = None, ""
+            if kind == "generic":
+                try:
+                    state = t.client.call_tool("win_state")
+                except Exception as e:  # noqa: BLE001
+                    err = "조작 방식 판정을 읽지 못했습니다: %s" % e
+            info = describe(kind, t.program or t.name, state)
+            info.update({"title": t.title or t.name, "app": self._guide_app(t), "error": err})
+            self._infoDone.emit(info)
+
+        threading.Thread(target=work, daemon=True, name="eww-wininfo").start()
+
+    def _guide_app(self, t) -> str:
+        """가이드를 묶는 이름(실행층과 같은 규칙: 웹은 '웹:주소', 그 밖은 프로그램 이름). 별도 스레드에서 부른다."""
+        ex = getattr(self.session, "execu", None)
+        if ex is not None and t.name in ex.targets:
+            try:
+                return ex._howto_app(t) or ""
+            except Exception:  # noqa: BLE001
+                return ""
+        return "" if t.web else (t.program or "")
+
+    @Slot(str)
+    def openGuide(self, name: str) -> None:
+        """'이 프로그램 가이드…'(F17): 그 창의 프로그램으로 가이드 화면을 연다. 화면 지도 창은 가이드 대신 규칙 사전을 쓴다."""
+        t = self._target_named(name)
+        if t is not None and not t.generic:
+            self.toast.emit("화면 지도가 있는 프로그램은 규칙 사전(동의어·값 변환·메모)을 씁니다.")
+            return
+        if t is None:
+            self._guideApp.emit("")
+            return
+        threading.Thread(target=lambda: self._guideApp.emit(self._guide_app(t)), daemon=True, name="eww-guideapp").start()
 
     @Slot(str)
     def showWindow(self, name_or_label: str) -> None:

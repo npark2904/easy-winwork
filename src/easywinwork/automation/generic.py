@@ -604,6 +604,7 @@ class GenericToolbox:
         return {"window": w.caption(self.cur), "frame_title": w.caption(self.frame), "adapter": self._adapter["summary"] if self._adapter else "",
                 "adapters": [{"adapter": c["adapter"], "status": c["status"], "accuracy": c["accuracy"], "reason": c["reason"]}
                              for c in (self._adapter or {}).get("candidates", [])],
+                "class": (self._adapter or {}).get("class", ""), "controls": (self._adapter or {}).get("controls", {}),
                 "windows": wins["windows"], "session_approved": time.time() < self.grant_until,
                 "note": "이 도구들은 창 메시지로 동작해 사용자의 마우스·키보드·포커스를 쓰지 않습니다."}
 

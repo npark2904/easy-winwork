@@ -13,7 +13,8 @@ Dialog {
     standardButtons: Dialog.NoButton
     property string editId: ""
     property string error: ""
-    property string prefillNote: ""   // 답변에서 "규칙으로 저장"을 눌러 열었을 때 메모에 미리 넣을 글
+    property string prefillNote: ""
+    signal guideRequested()   // 답변에서 "규칙으로 저장"을 눌러 열었을 때 메모에 미리 넣을 글
     background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     header: Text { text: "규칙 사전"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
     onOpened: { learn.refreshRules(""); search.text = ""; clearForm()
@@ -26,6 +27,12 @@ Dialog {
         spacing: 10
         Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                text: "AI가 같은 질문을 두 번 하지 않도록 가르쳐 둔 규칙입니다. 요청과 관련된 규칙만 AI에게 전달됩니다." }
+        RowLayout {
+            Layout.fillWidth: true
+            Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+                   text: "프로그램·사이트마다 쓰는 방법 메모(작업 요령)는 프로그램별로 모아 볼 수 있습니다." }
+            AppButton { objectName: "openGuides"; text: "프로그램별 가이드…"; onClicked: dlg.guideRequested() }
+        }
         AppTextField { id: search; Layout.fillWidth: true; placeholderText: "검색 (말, 값, 칸 이름)"; font.family: Theme.fontFamily
                     onTextChanged: learn.refreshRules(text) }
         ListView {

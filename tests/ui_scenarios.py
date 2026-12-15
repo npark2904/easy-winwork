@@ -2114,6 +2114,62 @@ def _find_all(item, name, out=None):
         _find_all(ch, name, out)
     return out
 
+def s_guide_info(tmp):
+    """F18: 비전으로만 다루는 창은 칩에 '비전' 표시, 칩 메뉴 '프로그램 정보'에 조작 방식·이유. F17: 정보 창에서 가이드 화면으로 가서
+    창이 연결되지 않은 프로그램도 가이드를 쓰고, 규칙 사전에서도 같은 화면이 열린다."""
+    gui, ctl = make_gui(tmp)
+
+    class GenClient(FakeClient):
+        def call_tool(self, name, **a):
+            if name == "win_state":
+                return {"ok": True, "adapter": "화면(비전) (주 방식 정확도: 낮음)", "class": "ThunderRT6FormDC",
+                        "controls": {"std": 0, "custom": 14, "edits": 0},
+                        "adapters": [{"adapter": "win32", "status": "unavailable", "accuracy": "-", "reason": "읽고 쓸 수 있는 표준 컨트롤이 없습니다(자식 창 14개)."},
+                                     {"adapter": "uia", "status": "unavailable", "accuracy": "-", "reason": "접근성 요소가 거의 없습니다(2개)."},
+                                     {"adapter": "vision", "status": "ready", "accuracy": "낮음", "reason": "화면 캡처를 AI가 읽고 좌표로 조작합니다."}]}
+            return {"ok": True}
+
+    ctl.session.targets = [Target("가상업무", GenClient(), "창 '가상업무' (일반 모드, 화면 지도 없음. 조작 방식: 화면(비전) (주 방식 정확도: 낮음))",
+                                  generic=True, program="가상업무", title="가상업무 — 접수")]
+    ctl.learn.store.touch_program("메모장", "program")
+    ctl._refresh_use()
+    for _ in range(20):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    root = gui.window.contentItem()
+    vis = _find_item(root, "chipVision")
+    assert vis is not None and vis.isVisible()
+    ctl.windowInfo("가상업무")
+    dlg = gui.window.findChild(QObject, "winInfoDlg")
+    pump(lambda: dlg.property("visible"), what="프로그램 정보 창")
+    for _ in range(20):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    vals = [x.property("text") for x in _find_all(dlg.property("contentItem"), "infoValue")]
+    assert "화면 보고 좌표 클릭(비전)" in vals and "낮음" in vals, vals
+    shot(gui, "window_info")
+    _click_item(gui, _find_item(dlg.property("contentItem"), "infoGuide"))
+    g = gui.window.findChild(QObject, "progGuideDlg")
+    pump(lambda: g.property("visible"), what="가이드 화면")
+    assert g.property("app") == "가상업무"
+    note = _find_item(g.property("contentItem"), "guideNote")
+    note.setProperty("text", "- 접수 저장: F5 대신 [등록] 단추 → 목록 맨 아래에 새 줄")
+    _click_item(gui, _find_item(g.property("contentItem"), "guideSave"))
+    pump(lambda: len(ctl.learn.guideRules("가상업무")) == 1, what="가이드 저장")
+    progs = [p["app"] for p in ctl.learn.programList()]
+    assert "가상업무" in progs and "메모장" in progs, progs
+    for _ in range(20):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    shot(gui, "guide_dialog")
+    g.setProperty("app", "메모장")  # 창이 연결되지 않은 프로그램도 쓸 수 있다
+    assert ctl.learn.saveGuide("", "메모장", "- 찾기: Ctrl+F → 찾은 곳 선택됨") == ""
+    QMetaObject.invokeMethod(g, "close")
+    r = gui.window.findChild(QObject, "rulesDlg")
+    QMetaObject.invokeMethod(r, "open")
+    pump(lambda: r.property("visible"), what="규칙 사전")
+    _click_item(gui, _find_item(r.property("contentItem"), "openGuides"))
+    pump(lambda: g.property("visible") and not r.property("visible"), what="규칙 사전에서 가이드 화면")
+    check_qml(gui)
+    ctl.shutdown()
+
 if __name__ == "__main__":
     tmp = Path(tempfile.mkdtemp(prefix="eww-ui-"))
     globals()["s_" + SCEN](tmp)

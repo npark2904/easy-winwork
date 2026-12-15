@@ -69,13 +69,47 @@ class LearnController(QObject):
             elif kind == "howto":  # 새 작업 요령: 지금 쓰는 일반 모드 창의 프로그램(과 버전)으로 저장
                 t = next((x for x in self.ctl.session.targets if x.generic and not x.web and not x.excel and x.program), None)
                 if t is None:
-                    return "작업 요령은 그 프로그램 창을 연결한 뒤에 저장할 수 있습니다(일반 모드 창)."
+                    return "작업 요령은 [프로그램별 가이드]에서 프로그램을 골라 쓰세요(창이 연결돼 있지 않아도 됩니다)."
                 from ..winpick.wininfo import window_version
 
                 self.store.add(kind, [], note=note, app=t.program, by="user", conversation=self.ctl._title,
                                version=window_version(t.hwnd) if t.hwnd else "")
             else:
                 self.store.add(kind, match, to=to, field=field, note=note, by="user", conversation=self.ctl._title)
+        except RuleError as e:
+            return str(e)
+        self.refreshRules("")
+        return ""
+
+    # ------------------------------------------------------------------ 프로그램별 가이드(F17)
+    @Slot(result="QVariantList")
+    def programList(self):
+        return self.store.programs()
+
+    @Slot(str, result="QVariantList")
+    def guideRules(self, app: str):
+        rules = [r for r in self.store.all() if r.kind == "howto" and r.app.casefold() == (app or "").casefold()]
+        rules.sort(key=lambda r: r.source.get("when", ""), reverse=True)
+        return [{"id": r.id, "note": r.note, "version": r.version, "source": _source_text(r.source)} for r in rules]
+
+    @Slot(str, str, str, result=str)
+    def saveGuide(self, rid: str, app: str, note: str) -> str:
+        """가이드(작업 요령) 저장. 창이 연결돼 있지 않아도 된다(연결돼 있으면 그 창의 버전을 함께 적음). 실패하면 이유."""
+        try:
+            if rid:
+                self.store.update(rid, "howto", [], note=note, by="user")
+            else:
+                ver = ""
+                t = next((x for x in self.ctl.session.targets
+                          if x.hwnd and not x.web and (x.program or "").casefold() == (app or "").casefold()), None)
+                if t is not None:
+                    try:
+                        from ..winpick.wininfo import window_version
+
+                        ver = window_version(t.hwnd)
+                    except Exception:  # noqa: BLE001
+                        ver = ""
+                self.store.add("howto", [], note=note, app=app, by="user", conversation=self.ctl._title, version=ver)
         except RuleError as e:
             return str(e)
         self.refreshRules("")

@@ -248,9 +248,10 @@ def test_howto_not_for_mapped_or_web_windows(tmp_path):
 
 def test_howto_save_hint_after_many_calls_once(tmp_path):
     ex, _, _ = _howto_exec(tmp_path)
+    ex.suggest_howto = False  # 끄면 안내하지 않는다
     ex.begin_request()
-    assert not any("save_howto" in j(ex.run("read_field", {"field": "접수바이어", "n": i})) for i in range(ex.HOWTO_HINT_CALLS + 3))  # 기본은 끔
-    ex.suggest_howto = True  # 측정 스크립트용
+    assert not any("save_howto" in j(ex.run("read_field", {"field": "접수바이어", "n": i})) for i in range(ex.HOWTO_HINT_CALLS + 3))
+    ex.suggest_howto = True  # 기본(4차 F17): 켬
     ex.begin_request()
     outs = [j(ex.run("read_field", {"field": "접수바이어", "n": i})) for i in range(ex.HOWTO_HINT_CALLS + 3)]  # 인자가 달라 반복 가드에 안 걸림
     hinted = [i for i, o in enumerate(outs) if "save_howto" in o]

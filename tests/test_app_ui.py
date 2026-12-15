@@ -52,6 +52,10 @@ def test_code_card_shows_changes_and_numbered_options_become_buttons():
     run("code_changes")
 
 
+def test_window_info_and_program_guides():
+    run("guide_info")
+
+
 def test_attach_same_window_twice_one_chip_and_skeleton():
     run("attach_twice")
 

@@ -245,6 +245,7 @@ class ToolExecutor:
         self._howto_sent: set[str] = set()  # 이 AI 연결에 이미 실은 작업 요령(id). 새 연결이면 비운다(session.make_runner)
         self._howto_hinted: set[str] = set()  # 요령 저장 제안 안내를 붙인 프로그램(요청마다 비움)
         self._howto_proposed: set[str] = set()
+        self._programs_seen: set[str] = set()  # 써 본 프로그램 목록에 이번 연결에서 이미 적은 것
         # 다른 프로그램의 새 창(2026-12-15): AI 동작 직후 생긴 창. 우리 대상이 실행한 프로그램이면 자동 추가, 아니면 창 고르기 카드에 '방금 열림'으로 추천.
         self.probe = None  # () -> {hwnd: (pid, 제목)}  (GUI가 넣음. 없으면 이 기능을 쓰지 않음)
         self.parent_of = None  # pid -> 부모 pid
@@ -423,8 +424,8 @@ class ToolExecutor:
 
     # ------------------------------------------------------------ 작업 요령(규칙 사전 howto)
     def _howto_targets(self) -> list[Target]:
-        """작업 요령을 쓰는 창: 화면 지도 없는 데스크톱 창(일반 모드)과 웹 모드 탭(사이트별). 엑셀 모드는 아님."""
-        return [t for t in self.targets.values() if t.generic and not t.excel and (t.web or (t.program or "").strip())]
+        """작업 요령(프로그램별 가이드)을 쓰는 창: 화면 지도 없는 데스크톱 창(일반 모드·오피스), 엑셀 모드, 웹 모드 탭(사이트별)."""
+        return [t for t in self.targets.values() if t.generic and (t.web or t.excel or (t.program or "").strip())]
 
     def _howto_app(self, t: Target) -> str:
         """작업 요령을 묶는 이름: 데스크톱 창은 프로그램 이름, 웹 모드는 지금 탭의 사이트(호스트 이름, '웹:' 접두)."""
@@ -458,6 +459,16 @@ class ToolExecutor:
             self._versions[t.name] = v
         return self._versions[t.name]
 
+    def _touch_program(self, app: str, t: Target) -> None:
+        """써 본 프로그램 목록(프로그램별 가이드 화면)에 적는다. 연결마다 프로그램당 한 번."""
+        if not app or app in self._programs_seen or self.rules is None:
+            return
+        self._programs_seen.add(app)
+        try:
+            self.rules.touch_program(app, "web" if t.web else "excel" if t.excel else "office" if t.com else "program")
+        except Exception:  # noqa: BLE001 - 기록 문제로 요청이 막히면 안 된다
+            pass
+
     def _howto_block(self) -> str:
         """쓰는 프로그램의 작업 요령을 요청 앞에 싣는다. 이 AI 연결에 이미 실은 것은 다시 싣지 않는다(대화에 남아 있음)."""
         from ..knowledge.rules import render_howtos
@@ -465,6 +476,7 @@ class ToolExecutor:
         items, now = [], {}
         for t in self._howto_targets():
             app = self._howto_app(t)
+            self._touch_program(app, t)
             if not app:
                 continue
             ver = self._version_of(t)
@@ -479,9 +491,9 @@ class ToolExecutor:
         return render_howtos(items, now)
 
     HOWTO_HINT_CALLS = 15  # 한 요청에서 한 창에 도구를 이만큼 넘게 쓰면, 성공했을 때 요령 저장을 제안하라고 한 번 알린다
-    # 자동 제안은 기본으로 끈다(2026-12-14 측정: AI가 혼자 쓴 요령은 성공·비용을 뚜렷이 좋게 하지 못했고, 승인 카드만 늘었다.
-    # 사람이 정리한 요령은 효과가 컸다 → 요령은 사용자가 쓰거나 "이 방법 기억해"라고 할 때 저장). 측정 스크립트가 켤 수 있다
-    suggest_howto = False
+    # 2026-12-14 측정에서는 AI가 혼자 쓴 요령의 이득이 보이지 않아 껐으나, 4차 F17(2026-12-15 사용자 결정)로 다시 켠다:
+    # 저장은 승인 카드로만 하고, 사용자가 프로그램별 가이드 화면에서 고치고 지울 수 있다(WORKLOG).
+    suggest_howto = True
 
     def _howto_hint(self, target: Target) -> str:
         if not self.suggest_howto or self.rules is None or target not in self._howto_targets() or self._howto_app(target) in self._howto_hinted:
@@ -1355,7 +1367,7 @@ class ToolExecutor:
         t = self.targets.get(str(args.get(PROGRAM) or "")) or self.targets.get(self.default)
         if kind == "howto":  # 작업 요령은 늘 프로그램(과 버전)에 묶는다
             if t is None or t not in self._howto_targets() or not self._howto_app(t):
-                return _err_out("bad_rule", "작업 요령은 화면 지도 없는 데스크톱 프로그램 창(win_* 도구)과 웹 모드 탭(사이트별)에만 저장합니다. "
+                return _err_out("bad_rule", "작업 요령은 화면 지도 없는 데스크톱 프로그램 창(win_* 도구), 엑셀 창, 웹 모드 탭(사이트별)에만 저장합니다. "
                                 "program에 그 창 이름을 주세요.")
             app, version = self._howto_app(t), self._version_of(t)
             if app in self._howto_proposed:

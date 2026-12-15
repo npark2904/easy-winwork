@@ -22,11 +22,15 @@ Rectangle {
         property string who: ""
         property string access: "write"
         property string mode: ""
+        property string kind: ""
         MenuItem { objectName: "menuConnectWeb"; text: "    웹 모드로 연결하기"; visible: menu.mode === "screen"; height: visible ? implicitHeight : 0
                    onTriggered: controller.connectWeb(menu.who) }
         MenuItem { text: (menu.access === "write" ? "✔ " : "    ") + "조작 (입력·클릭 가능, 위험 동작은 승인)"; onTriggered: controller.setAccess(menu.who, "write") }
         MenuItem { text: (menu.access === "read" ? "✔ " : "    ") + "참조만 (읽기만, 바꾸지 못함)"; onTriggered: controller.setAccess(menu.who, "read") }
         MenuSeparator {}
+        MenuItem { objectName: "menuInfo"; text: "    프로그램 정보 (조작 방식)"; onTriggered: controller.windowInfo(menu.who) }
+        MenuItem { objectName: "menuGuide"; text: "    이 프로그램 가이드…"; visible: menu.kind !== "mapped"; height: visible ? implicitHeight : 0
+                   onTriggered: controller.openGuide(menu.who) }
         MenuItem { text: "    이 창이 어디 있는지 보기"; onTriggered: controller.showWindow(menu.who) }
         MenuItem { text: "    이 창 사용 끝"; onTriggered: controller.releaseWindow(menu.who) }
     }
@@ -59,7 +63,7 @@ Rectangle {
                     }
                     else if (e.key === Qt.Key_Escape) { root.leaveRequested(); e.accepted = true }
                 }
-                function openMenu() { menu.who = name; menu.access = access; menu.mode = mode; menu.popup(chip, 0, chip.height) }
+                function openMenu() { menu.who = name; menu.access = access; menu.mode = mode; menu.kind = kind; menu.popup(chip, 0, chip.height) }
                 height: 30; width: chipRow.implicitWidth + 20; radius: 15
                 color: access === "read" ? Theme.toolBg : Theme.accentWeak
                 border.color: access === "read" ? Theme.border : Theme.accent
@@ -81,6 +85,14 @@ Rectangle {
                                color: mode === "web" ? Theme.accentInk : Theme.text; font.bold: true
                                font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
                     }
+                    Rectangle {   // 화면을 보고 좌표로만 다루는 창(F18): 정확도가 낮다는 작은 표시
+                        objectName: "chipVision"
+                        visible: !!vision
+                        radius: 8; height: 18; implicitWidth: visText.implicitWidth + 12
+                        color: Theme.warnBg; border.color: Theme.warn
+                        Text { id: visText; anchors.centerIn: parent; text: "비전"; color: Theme.text; font.bold: true
+                               font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
+                    }
                     Icon { name: "down"; size: 12; color: Theme.sub }
                 }
                 MouseArea {
@@ -90,6 +102,7 @@ Rectangle {
                     ToolTip.text: title + "\nAI가 부르는 이름: " + name + "\n" + (access === "read" ? "참조 전용: AI가 읽기만 합니다" : "조작 가능: 입력·클릭은 하되 위험 동작은 승인을 받습니다")
                                   + (mode === "web" ? "\n웹 모드: 페이지를 직접 읽고 입력합니다(마우스·키보드를 쓰지 않음)"
                                      : mode === "screen" ? "\n일반 모드: 화면을 보고 조작해 정확도가 낮습니다. 눌러서 '웹 모드로 연결하기'" : "")
+                                  + (vision ? "\n비전: 읽을 수 있는 컨트롤이 없어 화면을 보고 좌표로 누릅니다. 이유는 '프로그램 정보'" : "")
                 }
             }
         }

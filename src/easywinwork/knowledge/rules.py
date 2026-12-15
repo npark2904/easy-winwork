@@ -32,6 +32,8 @@ HOWTO_PER_APP = 2
 # 작업 요령에 넣지 않는 것: 긴 숫자(코드·번호), 메일·주소, 좌표. 요령은 '방법'이지 값이 아니다(값은 화면에서 매번 읽는다)
 _HOWTO_BAD = re.compile(r"\d{4,}|[\w.+-]+@[\w-]+\.|https?://|www\.|\(\s*\d+\s*,\s*\d+\s*\)|\b[xy]\s*[=:]\s*\d", re.I)
 MAX_RULES = 2000
+MAX_PROGRAMS = 200  # 써 본 프로그램·사이트 목록(프로그램별 가이드 화면, F17)
+PROGRAM_KIND = {"program": "프로그램", "web": "웹 사이트", "excel": "엑셀", "office": "오피스"}
 
 
 class RuleError(ValueError):
@@ -139,7 +141,7 @@ class RuleStore:
             self._save(rules)
             return r
 
-    def update(self, rid: str, kind, match, to="", field="", app="", note="") -> Rule:
+    def update(self, rid: str, kind, match, to="", field="", app="", note="", by: str = "") -> Rule:
         with self._lock:
             rules = self._load()
             for r in rules:
@@ -148,6 +150,8 @@ class RuleStore:
                     for k, v in d.items():
                         setattr(r, k, v)
                     r.source = {**r.source, "edited": time.strftime("%Y-%m-%d %H:%M")}
+                    if by:  # 사용자가 고친 AI 요령은 사용자 것이 된다(AI가 다음에 합칠 때 건드리지 않음)
+                        r.source["by"] = by
                     self._save(rules)
                     return r
         raise RuleError("그 규칙을 찾을 수 없습니다.")
@@ -209,6 +213,60 @@ class RuleStore:
         mine.sort(key=lambda r: r.source.get("when", ""), reverse=True)  # 최근 것 먼저(다음 정렬은 안정 정렬이라 같으면 이 순서)
         mine.sort(key=lambda r: (stale(r), -r.uses))
         return [(r, stale(r)) for r in mine[:HOWTO_PER_APP]]
+
+    # ------------------------------------------------------------ 써 본 프로그램(F17)
+    def _programs_path(self) -> Path:
+        return self.path.with_name("programs.json")
+
+    def _load_programs(self) -> dict:
+        p = self._programs_path()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        except (OSError, ValueError):
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    def touch_program(self, app: str, kind: str = "program") -> None:
+        """AI가 그 프로그램(웹은 '웹:주소') 창을 쓴 날을 적는다. 제목·문서 이름은 적지 않는다."""
+        app = (app or "").strip()
+        if not app:
+            return
+        today = time.strftime("%Y-%m-%d")
+        with self._lock:
+            data = self._load_programs()
+            key = app.casefold()
+            if data.get(key) == {"app": app, "kind": kind, "last": today}:
+                return
+            data[key] = {"app": app, "kind": kind if kind in PROGRAM_KIND else "program", "last": today}
+            if len(data) > MAX_PROGRAMS:
+                for k in sorted(data, key=lambda k: data[k].get("last", ""))[:len(data) - MAX_PROGRAMS]:
+                    data.pop(k, None)
+            p = self._programs_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, p)
+
+    def programs(self) -> list[dict]:
+        """써 본 프로그램·사이트와 가이드(작업 요령)가 있는 프로그램을 합친 목록. 최근에 쓴 것 먼저."""
+        with self._lock:
+            data = self._load_programs()
+            rules = self._load()
+        count: dict[str, int] = {}
+        name: dict[str, str] = {}
+        for r in rules:
+            if r.kind == "howto" and r.app:
+                count[r.app.casefold()] = count.get(r.app.casefold(), 0) + 1
+                name.setdefault(r.app.casefold(), r.app)
+        out = [{"app": v.get("app") or k, "kind": v.get("kind", "program"), "last": v.get("last", ""), "guides": count.get(k, 0)}
+               for k, v in data.items()]
+        out += [{"app": name[k], "kind": "web" if name[k].startswith("웹:") else "program", "last": "", "guides": n}
+                for k, n in count.items() if k not in data]
+        out.sort(key=lambda d: d["app"].casefold())
+        out.sort(key=lambda d: d["last"], reverse=True)
+        for d in out:
+            d["kindLabel"] = PROGRAM_KIND.get(d["kind"], "프로그램")
+        return out
 
     def set_version(self, rid: str, version: str) -> Rule:
         with self._lock:
