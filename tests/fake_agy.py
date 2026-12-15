@@ -5,6 +5,8 @@ stream-json 모양의 이벤트를 낸다. 요청 글의 첫 줄이 지시다.
   LIST                 tools/list의 이름들을 답으로 낸다
   ECHO <글>            글을 답으로 낸다
   HANG                 답하지 않는다(중지 시험)
+  QUIET                살아 있는 채 아무 소식도 내지 않는다(무응답 감지 시험). 다시 연결 알림이 오면 그 사실을 답한다
+  SLOWTOOL <도구>      도구를 부르고(실행층이 오래 걸리게 한다) 결과를 답한다
   DIE                  응답 중에 끝난다
   BADTOOL              허용 밖 도구(run_command)가 성공한 것처럼 낸다
 환경변수 FAKE_AGY: noagent(에이전트를 못 읽음) | autoapprove(자동 승인 상태) | loggedout | quicktool(짧은 호출에서 도구를 냄)
@@ -70,6 +72,12 @@ def main():
         if cmd == "DIE":
             sys.stderr.write("fake crash\n")
             return 3
+        if cmd == "QUIET":
+            time.sleep(60)
+        if text.startswith("[알림: AI 연결이 오래 응답하지 않아"):
+            cmd, rest = "ECHO", "reconnected"
+        if cmd == "SLOWTOOL":
+            cmd, rest = "CALL", rest + " {}"
         if cmd == "HANG":
             out({"event": "step_update", "step_update": {"step_index": step, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "생각 중"}})
             time.sleep(60)

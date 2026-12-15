@@ -168,9 +168,9 @@ Item {
                                color: modelData.kind === "use" ? Theme.ok : Theme.accent }
                         Column {
                             Layout.fillWidth: true
-                            Text { width: parent.width; elide: Text.ElideRight; text: modelData.label; color: Theme.text
+                            Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: modelData.label; color: Theme.text
                                    font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily; font.bold: true }
-                            Text { width: parent.width; elide: Text.ElideRight; text: modelData.sub; color: Theme.sub
+                            Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: modelData.sub; color: Theme.sub
                                    font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
                         }
                         Repeater {
@@ -182,7 +182,7 @@ Item {
                                 width: actTxt.implicitWidth + 18; height: 26; radius: 13
                                 color: sel ? (modelData === "release" ? Theme.danger : Theme.accent) : (actMouse.containsMouse ? Theme.hover : "transparent")
                                 border.color: sel ? "transparent" : (isNow ? Theme.accent : Theme.line2)
-                                Text { id: actTxt; anchors.centerIn: parent
+                                Text { textFormat: Text.PlainText; id: actTxt; anchors.centerIn: parent
                                        text: root.actionText[modelData] + (isNow ? " ✓" : "")
                                        color: sel ? (modelData === "release" ? Theme.dangerInk : Theme.accentInk) : (modelData === "release" ? Theme.danger : Theme.text)
                                        font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily; font.bold: sel }
@@ -193,7 +193,7 @@ Item {
                     }
                 }
             }
-            Text { Layout.fillWidth: true; Layout.leftMargin: 8; Layout.bottomMargin: 2
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; Layout.leftMargin: 8; Layout.bottomMargin: 2
                    text: "↑↓ 창 고르기 · ←→ 조작/참조(사용 중이면 해제) · Enter 확정 · Esc 닫기"
                    color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
         }
@@ -212,7 +212,7 @@ Item {
         contentItem: ListView {
             id: slashList
             implicitHeight: root.slashItems.length > 0 ? Math.min(contentHeight, 280) : emptyText.implicitHeight + 20
-            Text { id: emptyText; objectName: "slashEmpty"; visible: root.slashItems.length === 0; x: 10; y: 10; width: parent.width - 20
+            Text { textFormat: Text.PlainText; id: emptyText; objectName: "slashEmpty"; visible: root.slashItems.length === 0; x: 10; y: 10; width: parent.width - 20
                    wrapMode: Text.Wrap; text: root.slashEmpty; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 }
             model: root.slashItems
             clip: true; currentIndex: 0
@@ -224,9 +224,9 @@ Item {
                     Icon { name: "star"; size: 16; color: Theme.accent }
                     Column {
                         Layout.fillWidth: true
-                        Text { width: parent.width; elide: Text.ElideRight; text: modelData.name; color: Theme.text
+                        Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: modelData.name; color: Theme.text
                                font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily; font.bold: true }
-                        Text { width: parent.width; elide: Text.ElideRight; text: modelData.text.replace(/\s+/g, " "); color: Theme.sub
+                        Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: modelData.text.replace(/\s+/g, " "); color: Theme.sub
                                font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
                     }
                     Icon { name: "trash"; size: 14; color: delT.containsMouse ? Theme.danger : Theme.sub
@@ -251,7 +251,7 @@ Item {
         onAccepted: controller.addTemplate(tplName.text, input.text)
         contentItem: ColumnLayout {
             spacing: 8
-            Text { text: "지금 입력한 요청을 저장합니다. 입력창에서 /를 치면 이름이나 내용으로 찾아 불러옵니다."; wrapMode: Text.Wrap; Layout.fillWidth: true
+            Text { textFormat: Text.PlainText; text: "지금 입력한 요청을 저장합니다. 입력창에서 /를 치면 이름이나 내용으로 찾아 불러옵니다."; wrapMode: Text.Wrap; Layout.fillWidth: true
                    color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
             AppTextField { id: tplName; objectName: "tplName"; Layout.fillWidth: true; placeholderText: "이름"; font.family: Theme.fontFamily }
         }
@@ -281,7 +281,7 @@ Item {
                     RowLayout {
                         id: chip; anchors.centerIn: parent; spacing: 6
                         Icon { name: "clip"; size: 14; color: Theme.sub }
-                        Text { text: name + "  · " + kind + (state === "읽는 중" ? " (읽는 중…)" : "")
+                        Text { textFormat: Text.PlainText; text: name + "  · " + kind + (state === "읽는 중" ? " (읽는 중…)" : "")
                                color: Theme.text; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
                         Icon { objectName: "attachRemove"; name: "x"; size: 12; color: Theme.sub
                                MouseArea { anchors.fill: parent; anchors.margins: -4; cursorShape: Qt.PointingHandCursor
@@ -415,6 +415,7 @@ Item {
                                                     "/", "자주 쓰는 요청 불러오기 (☆ 단추로 저장)", "↑ / ↓", "이전에 보낸 요청 다시 쓰기",
                                                     "Ctrl+Shift+W", "사용 중인 창 관리", "Ctrl+.", "중지", "Ctrl+Alt+Q", "비상정지 (어디에서나)"]
                                             Text {
+                                                textFormat: Text.PlainText
                                                 readonly property bool isKey: index % 2 === 0
                                                 Layout.fillWidth: !isKey
                                                 text: modelData; wrapMode: Text.Wrap

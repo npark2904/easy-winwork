@@ -28,6 +28,7 @@ ComboBox {
         highlighted: c.highlightedIndex === index
         text: c.textRole ? (Array.isArray(c.model) ? modelData[c.textRole] : model[c.textRole]) : modelData
         contentItem: Text {
+            textFormat: Text.PlainText
             text: d.text; font: c.font; color: Theme.text; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
         }
         background: Rectangle { radius: Theme.radius - 2; color: d.highlighted || d.hovered ? Theme.hover : Qt.alpha(Theme.hover, 0) }

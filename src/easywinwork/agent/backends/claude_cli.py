@@ -31,6 +31,7 @@ from claude_agent_sdk import (
 )
 
 from .. import events as E
+from ..liveness import Liveness
 from ..prompt import system_for
 from ..toolexec import ToolExecutor
 from ..types import Event, ToolOutput, ToolSpec, Usage
@@ -44,6 +45,9 @@ WORK_DIR = Path(__file__).resolve().parents[4] / "data" / "agent"  # CLI 작업 
 # 기본값(모델 문맥 100만)이면 96.7만에서야 정리해 요청 1회 입력 10만 토큰 규칙(PLAN 3장)을 넘는다. 요약은 CLI가 하고 우리는 기준만 정한다.
 AUTO_COMPACT_WINDOW = "100000"
 MAX_TURNS = 60  # 요청 한 번에 모델을 부르는 횟수 상한. 넘으면 '계속할까요?'를 묻고 같은 대화에서 잇는다(R3)
+TICK = 1.0  # 소식이 없을 때 무응답 시계를 보는 간격(초)
+STOP_GRACE = 15.0  # 중지를 보냈는데도 CLI가 이 초 안에 끝내지 않으면 연결을 끊고 끝낸다(멈춘 CLI에서 화면이 '진행 중'으로 남지 않게)
+_END = object()
 CONTINUE = "계속"
 STOP_AND_REPORT = "멈추고 보고"
 
@@ -268,6 +272,7 @@ class ClaudeCliRunner:
         self.execu = execu
         self.io = execu.io
         self.stream = stream
+        self._effort = effort
         self.options = make_options(execu, model, effort, stream=stream, resume=resume)
         self.session_ref = resume  # CLI 대화 번호(첫 응답에서 정해진다). 앱이 저장해 두었다가 이어받기에 쓴다
         self.client: ClaudeSDKClient | None = None
@@ -281,12 +286,24 @@ class ClaudeCliRunner:
         execu.precise_model = precise_model
         execu.quick = lambda system, prompt, timeout: quick_call(system, prompt, timeout, model=model)  # 짧은 AI 호출 통로(F13·F15)
         self.total = Usage()
+        self.live = getattr(execu, "live", None) or Liveness(execu)  # AI 무응답 감지(G2). 실행층이 도구 호출 때도 알리게 붙여 둔다
+        execu.live = self.live
+        self._stop_at = 0.0  # 중지를 보낸 때(0이면 보낸 적 없음)
+        self._dropped = False  # 멈춘 CLI를 끊어 둔 상태(다음 요청에서 같은 대화에 다시 붙는다)
+        self._carry = Usage()  # 이번 요청에서 다시 연결하기 전까지 쓴 양(끊긴 연결은 합계를 주지 못한다)
+        self._carry_calls = 0
+        self._live_u: dict[str, tuple[int, int, int, int]] = {}  # 응답 번호 → (새 입력, 다시 읽음, 캐시 쓰기, 출력): 요청 도중 사용량(F16)
+        self._sent_text = ""  # 이번 요청으로 보낸 글(대화 번호를 받기 전에 끊기면 다시 보낸다)
         self._open_block: str | None = None  # 지금 글자가 늘어나는 중인 말(블록) id
         self._streamed = 0  # 이번 AI 메시지에서 스트리밍으로 이미 보낸 글 블록 수
 
+    def _new_client(self, options):
+        """SDK 클라이언트를 만든다(시험에서 가짜를 끼우는 자리)."""
+        return ClaudeSDKClient(options=options)
+
     async def start(self) -> None:
         hide_child_consoles()
-        self.client = ClaudeSDKClient(options=self.options)
+        self.client = self._new_client(self.options)
         # API 키가 환경변수에 있으면 CLI가 API 과금으로 바뀐다 → 구독 로그인을 쓰도록 자식 프로세스에 넘기지 않음
         saved = os.environ.pop("ANTHROPIC_API_KEY", None)
         try:
@@ -312,15 +329,21 @@ class ClaudeCliRunner:
 
     async def send(self, text: str, images: list[tuple[str, str]] | None = None, precise: bool = False) -> Usage:
         """사용자 요청 하나를 처리한다. images는 (mime, base64) 목록(첨부 이미지). precise면 이 요청만 정밀 모델로 처리한다."""
+        if self.client is None and self._dropped:  # 멈춘 CLI를 끊어 둔 뒤의 다음 요청: 같은 대화에 다시 붙는다(대화 번호가 없으면 새 대화)
+            await self._reopen()
         assert self.client, "start()를 먼저 부르세요"
         self._loop = asyncio.get_running_loop()
         self.execu.begin_request(precise)
+        self.live.begin()
+        self._stop_at = 0.0
+        self._carry, self._carry_calls, self._live_u = Usage(), 0, {}
         want = self.precise_model if precise else self.base_model
         if want != self.current:
             await self._set_model(want)
         try:
             return await self._send(text, images)
         finally:
+            self.live.end()  # 오류로 끝나도 무응답 물음 카드를 남기지 않는다
             await asyncio.to_thread(getattr(self.execu, "end_request", lambda: None))  # 요청 동안만 허용한 것(실제 입력 등)을 되돌린다
             if self.current != self.base_model and self.client is not None:  # 요청이 끝나면(중지·오류 포함) 기본 모델로 돌아온다
                 try:
@@ -330,6 +353,7 @@ class ClaudeCliRunner:
 
     async def _send(self, text: str, images: list[tuple[str, str]] | None = None) -> Usage:
         text = self.execu.augment_request(text)  # 규칙 사전 중 관련 항목만 요청 뒤에 붙인다
+        self._sent_text = text  # 대화 번호를 받기도 전에 끊기면 이 글을 다시 보낸다(그림은 다시 싣지 못한다)
         if images:
             content = [{"type": "text", "text": text}] + [
                 {"type": "image", "source": {"type": "base64", "media_type": m, "data": d}} for m, d in images]
@@ -344,74 +368,203 @@ class ClaudeCliRunner:
         while True:
             used, subtype = await self._receive()
             total.add(used)
+            if subtype == "reconnect":  # AI 쪽 소식이 끊겼다(G2): 같은 대화에 다시 붙어 끝난 동작을 알리고 잇는다
+                if not await self._reconnect():  # 다시 붙는 사이에 사용자가 중지했다
+                    self._emit_partial_usage(total)
+                    self.io.event(Event("done", {"subtype": "interrupted"}))
+                    return total
+                continue
             if subtype != "error_max_turns":
                 return total
             # R3: 호출 상한에 닿으면 오류로 끝내지 않고 묻는다. 같은 연결(같은 대화)에 이어 보내므로 문맥이 유지된다
             ans = await asyncio.to_thread(self.io.ask, "작업이 길어지고 있습니다(이번 요청에서 모델 호출 %d회). 계속할까요?"
                                           % self.options.max_turns, [CONTINUE, STOP_AND_REPORT])
+            self.live.rest()  # 사용자가 답을 고민한 시간은 AI의 침묵이 아니다
             if ans == CONTINUE:
                 await self.client.query("(사용자가 계속하라고 했습니다. 하던 작업을 이어서 하세요.)")
             else:
                 await self.client.query("(사용자가 여기서 멈추라고 했습니다. 도구를 더 부르지 말고, 지금까지 한 일과 남은 일을 짧게 보고하세요.)")
 
+    async def _next(self, it):
+        try:
+            return await it.__anext__()
+        except StopAsyncIteration:
+            return _END
+
     async def _receive(self) -> tuple[Usage, str]:
+        """응답 하나(결과 메시지까지)를 받는다. 소식이 없는 동안에는 1초마다 무응답 시계를 본다(G2).
+        돌려주는 종류: CLI의 결과 종류 / "reconnect"(다시 연결해야 함) / "interrupted"(멈춘 CLI를 끊고 끝냄)."""
         used, subtype = Usage(), ""
         self._open_block, self._streamed = None, 0
-        live: dict[str, tuple[int, int]] = {}  # 응답 번호 → (입력, 출력): 요청 도중 사용량(F16). 같은 응답이 블록마다 오므로 번호로 묶는다
-        async for msg in self.client.receive_response():
-            if isinstance(msg, StreamEvent):
-                self._on_stream(msg)
-            elif isinstance(msg, AssistantMessage):
-                if msg.error:
-                    self.io.event(Event("error", {"text": "AI 응답 오류: %s" % msg.error}))
-                if msg.usage and msg.parent_tool_use_id is None:
-                    u = msg.usage
-                    live[msg.message_id or str(len(live))] = (
-                        int(u.get("input_tokens", 0)) + int(u.get("cache_read_input_tokens", 0)) + int(u.get("cache_creation_input_tokens", 0)),
-                        int(u.get("output_tokens", 0)))
-                    self.io.event(Event("usage_live", {"input": sum(a for a, _ in live.values()),
-                                                       "output": sum(b for _, b in live.values()), "calls": len(live)}))
-                streamed, self._streamed = self._streamed, 0
-                for b in msg.content:
-                    if isinstance(b, TextBlock) and b.text.strip() and not streamed:
-                        self.io.event(Event("text", {"text": b.text}))
-            elif isinstance(msg, RateLimitEvent):
-                info = msg.rate_limit_info
-                self.io.event(Event("quota", {"type": info.rate_limit_type or "", "status": info.status,
-                                              "utilization": info.utilization, "resets_at": info.resets_at}))
-                if info.status != "allowed":
-                    self.io.event(Event("notice", {"text": "사용량 한도 %s: %s%s" % (
-                        info.rate_limit_type or "", info.status,
-                        " (사용률 %.0f%%)" % (info.utilization * 100) if info.utilization is not None else "")}))
-            elif isinstance(msg, SystemMessage):
-                if msg.subtype == "compact_boundary":  # CLI가 스스로 앞부분을 요약해 문맥을 줄였다
-                    self.io.event(Event("notice", {"text": "대화가 길어져 AI가 앞부분을 자동으로 정리했습니다(이어서 작업합니다).",
-                                                   "level": "info"}))
-                sid = (msg.data or {}).get("session_id") if isinstance(msg.data, dict) else None
-                if sid:
-                    self.session_ref = str(sid)
-            elif isinstance(msg, ResultMessage):
-                if msg.session_id:
-                    self.session_ref = msg.session_id
-                subtype = msg.subtype or ""
-                u = msg.usage or {}
-                cost = None
-                if msg.total_cost_usd is not None:  # 연결 전체의 누적 값이므로 직전까지의 값을 빼서 이 요청 몫만 쓴다
-                    cost = max(0.0, msg.total_cost_usd - self._prev_cost)
-                    self._prev_cost = msg.total_cost_usd
-                used = Usage(u.get("input_tokens", 0), u.get("cache_read_input_tokens", 0),
-                             u.get("cache_creation_input_tokens", 0), u.get("output_tokens", 0), cost)
-                by_model = self._by_model(msg.model_usage, used)
-                self.total.add(used)
-                self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": msg.num_turns,
-                                              "by_model": by_model, "models": list(by_model)}))
-                if subtype == "error_max_turns":
-                    continue  # 오류가 아니라 '계속할까요?'를 묻는다(_send)
-                if msg.is_error:
-                    self.io.event(Event("error", {"text": "작업이 끝나지 못했습니다: %s %s" % (
-                        msg.subtype, "; ".join(msg.errors or []))}))
-                self.io.event(Event("done", {"subtype": msg.subtype}))
+        live = self._live_u
+        it = self.client.receive_response().__aiter__()
+        nxt = None
+        try:
+            while True:
+                nxt = asyncio.ensure_future(self._next(it))
+                while True:
+                    done, _ = await asyncio.wait({nxt}, timeout=TICK)
+                    if done:
+                        break
+                    act = await self.live.tick()
+                    if act == "reconnect":
+                        return used, "reconnect"
+                    if act == "stop" and not self._stop_at:
+                        self._stop_at = time.monotonic()
+                        asyncio.ensure_future(self._soft_interrupt())
+                    if self._stop_at and getattr(self.execu, "tool_active", 0):
+                        self._stop_at = time.monotonic()  # 도구가 끝난 뒤부터 센다(끝난 결과를 CLI가 받아 마무리할 시간)
+                    if self._stop_at and time.monotonic() - self._stop_at > STOP_GRACE:
+                        await self._drop_client()  # 중지에도 답이 없는 CLI: 끊고 끝낸다. 다음 요청에서 같은 대화에 다시 붙는다
+                        self._close_block()
+                        self._emit_partial_usage(used)  # 끊은 연결은 합계를 주지 못한다: 응답별로 받은 값을 남긴다
+                        self.io.event(Event("done", {"subtype": "interrupted"}))
+                        return used, "interrupted"
+                msg = nxt.result()
+                nxt = None
+                if msg is _END:
+                    break
+                self.live.beat()
+                if isinstance(msg, StreamEvent):
+                    self._on_stream(msg)
+                elif isinstance(msg, AssistantMessage):
+                    if msg.error:
+                        self.io.event(Event("error", {"text": "AI 응답 오류: %s" % msg.error}))
+                    if msg.usage and msg.parent_tool_use_id is None:
+                        u = msg.usage
+                        live[msg.message_id or str(len(live))] = (
+                            int(u.get("input_tokens", 0)), int(u.get("cache_read_input_tokens", 0)),
+                            int(u.get("cache_creation_input_tokens", 0)), int(u.get("output_tokens", 0)))
+                        self.io.event(Event("usage_live", {"input": sum(a + b + c for a, b, c, _ in live.values()),
+                                                           "cache_read": sum(b for _, b, _, _ in live.values()),
+                                                           "output": sum(d for _, _, _, d in live.values()), "calls": len(live)}))
+                    streamed, self._streamed = self._streamed, 0
+                    for b in msg.content:
+                        if isinstance(b, TextBlock) and b.text.strip() and not streamed:
+                            self.io.event(Event("text", {"text": b.text}))
+                elif isinstance(msg, RateLimitEvent):
+                    info = msg.rate_limit_info
+                    self.io.event(Event("quota", {"type": info.rate_limit_type or "", "status": info.status,
+                                                  "utilization": info.utilization, "resets_at": info.resets_at}))
+                    if info.status != "allowed":
+                        self.io.event(Event("notice", {"text": "사용량 한도 %s: %s%s" % (
+                            info.rate_limit_type or "", info.status,
+                            " (사용률 %.0f%%)" % (info.utilization * 100) if info.utilization is not None else "")}))
+                elif isinstance(msg, SystemMessage):
+                    if msg.subtype == "compact_boundary":  # CLI가 스스로 앞부분을 요약해 문맥을 줄였다
+                        self.io.event(Event("notice", {"text": "대화가 길어져 AI가 앞부분을 자동으로 정리했습니다(이어서 작업합니다).",
+                                                       "level": "info"}))
+                    sid = (msg.data or {}).get("session_id") if isinstance(msg.data, dict) else None
+                    if sid:
+                        self.session_ref = str(sid)
+                elif isinstance(msg, ResultMessage):
+                    if msg.session_id:
+                        self.session_ref = msg.session_id
+                    subtype = msg.subtype or ""
+                    u = msg.usage or {}
+                    cost = None
+                    if msg.total_cost_usd is not None:  # 연결 전체의 누적 값이므로 직전까지의 값을 빼서 이 요청 몫만 쓴다
+                        cost = max(0.0, msg.total_cost_usd - self._prev_cost)
+                        self._prev_cost = msg.total_cost_usd
+                    used = Usage(u.get("input_tokens", 0), u.get("cache_read_input_tokens", 0),
+                                 u.get("cache_creation_input_tokens", 0), u.get("output_tokens", 0), cost)
+                    by_model = self._by_model(msg.model_usage, used)
+                    calls = int(msg.num_turns or 0)
+                    if self._carry_calls:  # 다시 연결하기 전까지 쓴 양을 더한다(끊긴 연결은 합계를 주지 못해 응답별 값으로 셈)
+                        mine = by_model.setdefault(self.current, Usage())
+                        if mine is not used:  # 모델별 값이 없을 때는 같은 것을 가리킨다(두 번 더하지 않게)
+                            mine.add(self._carry)
+                        used.add(self._carry)
+                        calls += self._carry_calls
+                        self._carry, self._carry_calls = Usage(), 0
+                    self.total.add(used)
+                    last = list(live.values())[-1] if live else None
+                    self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": calls,
+                                                  "last_context": sum(last[:3]) if last else 0,
+                                                  "by_model": by_model, "models": list(by_model),
+                                                  "tool_calls": int(getattr(self.execu, "req_tools", 0)), "live": self.live.record()}))
+                    live.clear()
+                    if subtype == "error_max_turns":
+                        continue  # 오류가 아니라 '계속할까요?'를 묻는다(_send)
+                    if msg.is_error:
+                        self.io.event(Event("error", {"text": "작업이 끝나지 못했습니다: %s %s" % (
+                            msg.subtype, "; ".join(msg.errors or []))}))
+                    self.io.event(Event("done", {"subtype": msg.subtype}))
+        finally:
+            if nxt is not None and not nxt.done():
+                nxt.cancel()
+                try:
+                    await nxt
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001 - 버리는 연결의 받기
+                    pass
         return used, subtype
+
+    def _emit_partial_usage(self, used: Usage) -> None:
+        """합계(결과 메시지)를 받지 못하고 끝날 때: 응답별로 받아 둔 값과 다시 연결하기 전의 값을 더해 사용량으로 알린다."""
+        vals = list(self._live_u.values())
+        part = Usage(sum(v[0] for v in vals), sum(v[1] for v in vals), sum(v[2] for v in vals), sum(v[3] for v in vals))
+        part.add(self._carry)
+        calls = len(vals) + self._carry_calls
+        self._carry, self._carry_calls, self._live_u = Usage(), 0, {}
+        if not calls:
+            return
+        used.add(part)
+        self.total.add(part)
+        self.io.event(Event("usage", {"turn": part, "total": self.total, "num_turns": calls,
+                                      "last_context": sum(vals[-1][:3]) if vals else 0, "by_model": {self.current: part},
+                                      "models": [self.current], "tool_calls": int(getattr(self.execu, "req_tools", 0)),
+                                      "live": self.live.record()}))
+
+    def _close_block(self) -> None:
+        if self._open_block is not None:
+            self.io.event(E.make(E.TEXT_END, msg_id=self._open_block))
+            self._open_block = None
+
+    async def _soft_interrupt(self) -> None:
+        try:
+            if self.client:
+                await self.client.interrupt()
+        except Exception:  # noqa: BLE001 - 답이 없으면 STOP_GRACE 뒤에 끊는다
+            pass
+
+    async def _drop_client(self) -> None:
+        c, self.client = self.client, None
+        self._dropped = True
+        if c is not None:
+            try:
+                await asyncio.wait_for(c.disconnect(), 10)
+            except (Exception, asyncio.CancelledError):  # noqa: BLE001 - 멈춘 CLI라 끊기도 실패할 수 있다
+                pass
+
+    async def _reopen(self) -> None:
+        """끊어 둔 연결을 같은 대화 번호로 다시 연다."""
+        self.options = make_options(self.execu, self.base_model, self._effort, stream=self.stream, resume=self.session_ref)
+        self._prev_mu, self._prev_cost = {}, 0.0  # 새 연결은 누적 값을 0부터 준다
+        self.current = self.base_model
+        self._dropped = False
+        await self.start()
+
+    async def _reconnect(self) -> bool:
+        """AI 쪽 소식이 끊겼다(G2): 지금 연결을 버리고 같은 대화에 다시 붙어, 끝난 동작을 알리고 이어 가게 한다.
+        다시 붙는 사이에 사용자가 중지했으면 아무것도 보내지 않고 False."""
+        self.io.event(Event("ai_stall", {"provider": "claude_cli", "clues": []}))
+        if self._live_u:  # 끊긴 연결이 쓴 양: 응답별로 받은 값을 더해 둔다
+            vals = list(self._live_u.values())
+            self._carry.add(Usage(sum(v[0] for v in vals), sum(v[1] for v in vals), sum(v[2] for v in vals), sum(v[3] for v in vals)))
+            self._carry_calls += len(vals)
+            self._live_u = {}
+        self._close_block()
+        want = self.current
+        await self._drop_client()
+        await self._reopen()
+        if want != self.current:
+            await self._set_model(want)
+        self.live.reconnected()
+        if self._stop_at:
+            return False
+        resumed = bool(self.session_ref)  # 대화 번호를 받기도 전에 멈췄으면 이어받을 대화가 없다: 요청 글을 다시 보낸다
+        await self.client.query(self.execu.reconnect_note() if resumed else self._sent_text)
+        return True
 
     def _by_model(self, mu: dict | None, fallback: Usage) -> dict[str, Usage]:
         """이 요청에서 모델별로 쓴 양. CLI가 주는 modelUsage는 연결 전체 누적이라 직전 값과의 차이를 낸다. 없으면 현재 모델 하나로 본다."""
@@ -450,6 +603,7 @@ class ClaudeCliRunner:
             self._open_block = None
 
     async def interrupt(self) -> None:
+        self._stop_at = self._stop_at or time.monotonic()  # 답이 없으면 STOP_GRACE 뒤에 받는 고리가 연결을 끊고 끝낸다
         if self.client:
             await self.client.interrupt()
 

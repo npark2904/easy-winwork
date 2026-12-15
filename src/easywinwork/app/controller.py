@@ -165,6 +165,7 @@ class ChatController(QObject):
     attachingChanged = Signal()
 
     busyChanged = Signal()
+    activityChanged = Signal()
     preciseChanged = Signal()
     targetChanged = Signal()
     statusChanged = Signal()
@@ -252,6 +253,10 @@ class ChatController(QObject):
         self._read_only = False
         self._target_title = ""
         self._status = ""
+        self._activity = ""
+        self._quiet_secs = 0  # AI 쪽 소식 없이 흐른 초(agent/liveness.py가 알려 준다. 0이면 표시하지 않음)
+        self._turn_t0 = 0.0
+        self._req_meta: dict | None = None  # 이번 요청의 기록(끝날 때 사용량 저장소에 남긴다, G3)
         self._title = "새 대화"
         self._panel_open = False
         self._picking = False
@@ -346,6 +351,8 @@ class ChatController(QObject):
     targetTitle = Property(str, _get_target, notify=targetChanged)
 
     def _get_status(self): return self._status
+    def _get_activity(self): return self._activity
+    activity = Property(str, _get_activity, notify=activityChanged)  # 지금 무엇을 기다리는지(생각 중·도구 실행 중·승인 대기·AI 응답 대기)
     statusText = Property(str, _get_status, notify=statusChanged)
 
     def _get_ro(self): return self._read_only
@@ -438,7 +445,8 @@ class ChatController(QObject):
     def _fmt_usage(a: dict, krw: int) -> str:
         if not a["requests"]:
             return "아직 없음"
-        txt = "요청 %s회 · 입력 %s · 출력 %s 토큰" % (format(a["requests"], ","), format(a["input"], ","), format(a["output"], ","))
+        txt = "요청 %s회 · 새 입력 %s · 다시 읽음 %s · 출력 %s 토큰" % (
+            format(a["requests"], ","), format(a.get("new_input", a["input"]), ","), format(a.get("cache_read", 0), ","), format(a["output"], ","))
         if a.get("unknown") and not a.get("known"):
             return txt + " · 비용 알 수 없음"
         usd = a["cost"]
@@ -468,9 +476,33 @@ class ChatController(QObject):
                                  "비용 알 수 없음" if x["cost"] is None else "$%.4f" % x["cost"]) for x in mm)})
         lv = self._live_usage
         if lv:  # 처리 중인 요청: 위 합계에는 요청이 끝날 때 더해진다
-            rows.insert(0, {"label": "처리 중인 요청", "text": "입력 %s · 출력 %s 토큰 · 모델 호출 %d회 (끝나면 아래 합계에 더해집니다)"
-                            % (format(lv["input"], ","), format(lv["output"], ","), lv["calls"])})
+            rows.insert(0, {"label": "처리 중인 요청", "text": "새 입력 %s · 다시 읽음 %s · 출력 %s 토큰 · 모델 호출 %d회 (끝나면 아래 합계에 더해집니다)"
+                            % (format(lv["input"] - lv.get("cache_read", 0), ","), format(lv.get("cache_read", 0), ","),
+                               format(lv["output"], ","), lv["calls"])})
+        recent = self.usage.recent_requests(8)
+        if recent:  # 지난 요청의 모양(G3): 호출 수·도구 수·마지막 문맥·걸린 시간·조용했던 시간
+            rows.append({"label": "최근 요청", "text": "\n".join(self._fmt_request(x) for x in recent)})
         return rows
+
+    @staticmethod
+    def _fmt_request(x: dict) -> str:
+        from ..agent.liveness import clock_text
+
+        s = "%s · 모델 호출 %d회 · 도구 %d회 · 새 입력 %s · 다시 읽음 %s · 출력 %s" % (
+            time.strftime("%m-%d %H:%M", time.localtime(x["ts"])), x["model_calls"], x["tool_calls"], format(x["new_input"], ","),
+            format(x["cache_read"], ","), format(x["output"], ","))
+        if x["last_context"]:
+            s += " · 마지막 문맥 %s" % format(x["last_context"], ",")
+        s += " · %s" % clock_text(x["seconds"])
+        if x["max_quiet"] >= 30:
+            s += " · 가장 길게 조용 %s" % clock_text(x["max_quiet"])
+        if x["stalls"]:
+            s += " · 무응답 %d회" % x["stalls"]
+        if x["reconnects"]:
+            s += " · 다시 연결 %d회" % x["reconnects"]
+        if x["ended"] and x["ended"] != "success":
+            s += " · " + {"interrupted": "중지", "error_max_turns": "호출 상한"}.get(x["ended"], "끝나지 못함")
+        return s
 
     @Slot()
     def clearUsage(self) -> None:
@@ -786,6 +818,17 @@ class ChatController(QObject):
         if k == E.PROGRESS:
             self._set_progress(int(d.get("done", 0)), int(d.get("total", 0)))
             return
+        if k == E.AI_WAIT:
+            self._quiet_secs = int(d.get("seconds", 0))
+            self._refresh_activity()
+            return
+        if k == E.AI_STALL:
+            self._log_stall(d)
+            return
+        if k == E.DONE:
+            if self._req_meta is not None:
+                self._req_meta["ended"] = str(d.get("subtype") or "")
+            return
         if k == E.WINDOW_ASK:
             self._window_cards.append(d.get("card_id", ""))
         if k in E.CARD_KINDS:
@@ -850,11 +893,24 @@ class ChatController(QObject):
         elif k == E.USAGE:
             t, tot = d.get("turn"), d.get("total")
             if t is not None:
-                inp = t.input_tokens + t.cache_read_tokens + t.cache_write_tokens
-                last = int(d.get("last_context") or 0)  # 마지막 모델 호출에 실린 문맥(알려 주는 방식만)
-                txt = "입력 %d · 출력 %d · 모델 호출 %d회" % (inp, t.output_tokens, d.get("num_turns", 0))
+                new_in = t.input_tokens + t.cache_write_tokens  # 새로 읽은 것(G3). 다시 읽음 = 이미 읽은 대화를 캐시로 다시 읽은 것
+                last = int(d.get("last_context") or 0)  # 마지막 모델 호출에 실린 문맥
+                calls, tools = int(d.get("num_turns") or 0), int(d.get("tool_calls") or 0)
+                txt = "새 입력 %s · 다시 읽음 %s · 출력 %s · 모델 호출 %d회" % (
+                    format(new_in, ","), format(t.cache_read_tokens, ","), format(t.output_tokens, ","), calls)
+                if tools:
+                    txt += " · 도구 %d회" % tools
                 if last:
-                    txt += " · 마지막 문맥 %d" % last
+                    txt += " · 마지막 문맥 %s" % format(last, ",")
+                lv = d.get("live") or {}
+                meta = {"provider": self.settings.ai_provider, "model": " → ".join(d.get("models") or []),
+                        "new_input": new_in, "cache_read": t.cache_read_tokens, "output": t.output_tokens, "model_calls": calls,
+                        "tool_calls": tools, "last_context": last, "max_quiet": lv.get("max_quiet", 0),
+                        "stalls": lv.get("stalls", 0), "reconnects": lv.get("reconnects", 0), "ended": ""}
+                if self._req_meta is not None:  # 한 요청이 사용량을 여러 번 알릴 수 있다(호출 상한에서 '계속'): 더한다
+                    for key in ("new_input", "cache_read", "output", "model_calls"):
+                        meta[key] += self._req_meta.get(key, 0)
+                self._req_meta = meta
                 self._set("_status", "이번 요청: " + txt, self.statusChanged)
                 models = d.get("models") or []
                 if models:  # 답변마다 어느 모델이 처리했는지 작게 표시(정밀로 이어갔으면 둘 다)
@@ -869,9 +925,43 @@ class ChatController(QObject):
                 self._live_usage = None  # 요청 끝: 기록된 합계로 바뀐다
                 self.usageChanged.emit()  # 설정의 사용량 화면이 열려 있으면 바로 바뀐다(F16)
         elif k == E.USAGE_LIVE:
-            self._live_usage = {"input": int(d.get("input", 0)), "output": int(d.get("output", 0)), "calls": int(d.get("calls", 0))}
+            self._live_usage = {"input": int(d.get("input", 0)), "output": int(d.get("output", 0)), "calls": int(d.get("calls", 0)),
+                                "cache_read": int(d.get("cache_read", 0))}
             self.usageChanged.emit()
+        self._refresh_activity()
         self._trim_scroll()
+
+    # --- 지금 무엇을 기다리는지(G2): 승인을 기다리는 중 / 도구 실행 중(이름) / AI 응답을 기다리는 중(오래 조용할 때) / AI가 생각하는 중
+    def _refresh_activity(self) -> None:
+        text = ""
+        if self._busy:
+            cards = set(self.io.broker.active_ids())
+            kind = next((it.get("kind") for it in reversed(self.chat.items) if it.get("cardId") in cards), "") if cards else ""
+            if cards:
+                text = "승인을 기다리는 중" if kind == "approve" else "답을 기다리는 중"
+            elif self._open_steps:
+                text = "도구 실행 중: " + _label(self._open_steps[-1][1])
+            elif self._quiet_secs > 0:
+                from ..agent.liveness import clock_text
+
+                text = "AI 응답을 기다리는 중 · %s째" % clock_text(self._quiet_secs)
+            else:
+                text = "AI가 생각하는 중"
+        if text != self._activity:
+            self._activity = text
+            self.activityChanged.emit()
+
+    def _log_stall(self, d: dict) -> None:
+        """무응답으로 다시 연결했을 때 원인 실마리를 파일에 남긴다(시각, 연결 종류, CLI 자체 기록의 경고·오류 줄).
+        대화 내용은 없다. 계정이 드러날 수 있는 줄은 뽑을 때 이미 버렸다(agent/liveness.py)."""
+        try:
+            path = (Path(self._settings_path).parent if self._settings_path else USAGE_PATH.parent) / "logs" / "ai_stall.log"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            old = path.read_text(encoding="utf-8").splitlines()[-400:] if path.exists() else []
+            head = "== %s %s 무응답으로 다시 연결" % (time.strftime("%Y-%m-%d %H:%M:%S"), str(d.get("provider", ""))[:30])
+            path.write_text("\n".join(old + [head] + ["  " + str(c)[:220] for c in (d.get("clues") or [])[:20]]) + "\n", encoding="utf-8")
+        except OSError:
+            pass
 
     def _trim_scroll(self) -> None:
         pass
@@ -1050,6 +1140,8 @@ class ChatController(QObject):
             self.preciseChanged.emit()
         self._stop_turn = False  # 이 요청에 대한 중지 표시(연결 중에 눌러도 보내지 않게)
         self._turn_tools = 0
+        self._turn_t0, self._req_meta, self._quiet_secs = time.time(), None, 0
+        self._refresh_activity()
         self.core.put(("turn", req, imgs, seed, precise, resume))
         self._refresh_convs()
         return True
@@ -1179,6 +1271,18 @@ class ChatController(QObject):
             self.usageChanged.emit()
         self._set_progress(0, 0)
         self._set("_busy", False, self.busyChanged)
+        self._quiet_secs = 0
+        self._refresh_activity()
+        meta, self._req_meta = self._req_meta, None
+        if meta is not None and self.usage is not None:  # 요청별 기록(G3): 사용량을 받은 요청만
+            meta["seconds"] = int(time.time() - self._turn_t0) if self._turn_t0 else 0
+            if self._stop_turn and not meta["ended"]:
+                meta["ended"] = "interrupted"
+            try:
+                self.usage.record_meta(meta)
+            except Exception:  # noqa: BLE001 - 통계 기록 문제로 대화가 막히면 안 된다
+                pass
+            self.usageChanged.emit()
         self._offer_choices()
         if self._reset_pending:  # 작업 중에 바꾼 설정·AI를 다음 요청부터 쓴다(지금까지의 글은 새 연결에 참고로 전달)
             self._reset_pending = False
@@ -1191,6 +1295,9 @@ class ChatController(QObject):
         self._stop_turn = True
         self._focus_token += 1
         self._hide_focus()
+        ex = self.session.execu
+        if ex is not None and self._busy:  # 다음 요청 앞에 '직전 작업은 사용자가 중지했다'를 한 번 붙인다(G2)
+            ex.note_user_stop()
         self.io.stop()  # 열린 카드는 취소로 풀린다
         threading.Thread(target=self.session.stop_workers, args=("사용자 중지",), daemon=True).start()
         r = self._runner

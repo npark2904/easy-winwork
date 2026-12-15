@@ -76,7 +76,7 @@ Item {
                         fillMode: Image.PreserveAspectFit
                         cache: false
                     }
-                    Text { id: cap; visible: (model.text || "").length > 0; anchors.top: pic.bottom; anchors.topMargin: 6
+                    Text { textFormat: Text.PlainText; id: cap; visible: (model.text || "").length > 0; anchors.top: pic.bottom; anchors.topMargin: 6
                            text: model.text || ""; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
                 }
             }
@@ -96,7 +96,7 @@ Item {
                                     anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
                                     topPadding: 3; bottomPadding: 3; leftPadding: 10; rightPadding: 10; font.pixelSize: Theme.fsSmall
                                     onClicked: Window.window.openSettingsAt("ai") }
-                        Text { id: nt; x: 30; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, parent.width - 40 - (act.visible ? act.width + 8 : 0))
+                        Text { textFormat: Text.PlainText; id: nt; x: 30; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, parent.width - 40 - (act.visible ? act.width + 8 : 0))
                                wrapMode: Text.Wrap
                                text: model.text || ""
                                color: Theme.text; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
@@ -112,7 +112,7 @@ Item {
                         width: Math.floor(parent.width); height: Math.ceil(et.implicitHeight) + 24; radius: Theme.radiusCard
                         color: Theme.errBg; border.color: Theme.danger
                         Icon { x: 16; y: 14; name: "x"; size: 16; color: Theme.danger; weight: 2.4 }
-                        Text { id: et; x: 40; y: 12; width: parent.width - 56; wrapMode: Text.Wrap
+                        Text { textFormat: Text.PlainText; id: et; x: 40; y: 12; width: parent.width - 56; wrapMode: Text.Wrap
                                text: (model.text || ""); color: Theme.text; font.pixelSize: Theme.fs; font.family: Theme.fontFamily }
                     }
                 }
@@ -121,7 +121,7 @@ Item {
                 id: footC
                 Item {
                     implicitHeight: ft.implicitHeight
-                    Text { id: ft; width: parent.width; text: model.text || ""; color: Theme.sub
+                    Text { textFormat: Text.PlainText; id: ft; width: parent.width; text: model.text || ""; color: Theme.sub
                            font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily; horizontalAlignment: Text.AlignRight }
                 }
             }
@@ -140,9 +140,9 @@ Item {
         visible: list.count === 0
         anchors.centerIn: parent
         spacing: 8
-        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "무엇을 도와드릴까요?"
+        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "무엇을 도와드릴까요?"
                font.pixelSize: 22; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
-        Text { anchors.horizontalCenter: parent.horizontalCenter
+        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter
                text: controller.targetTitle.length > 0 ? "사용 중인 창: " + controller.targetTitle + "\n예) 현재 화면을 알려줘 / @이름 으로 창을 지정할 수도 있습니다."
                                                        : "아래의 '창 추가'(또는 입력창에서 @)로 AI가 쓸 창을 고르세요.\n창을 안 골라도 요청하면 AI가 어느 창인지 물어봅니다."
                horizontalAlignment: Text.AlignHCenter

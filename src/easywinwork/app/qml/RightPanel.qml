@@ -34,7 +34,7 @@ Rectangle {
             // 사용 중인 창
             ColumnLayout {
                 spacing: 10
-                Text { text: useModel.count > 0 ? "AI가 쓰는 창" : "사용 중인 창이 없습니다."
+                Text { textFormat: Text.PlainText; text: useModel.count > 0 ? "AI가 쓰는 창" : "사용 중인 창이 없습니다."
                        wrapMode: Text.Wrap; Layout.fillWidth: true; font.bold: true
                        color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs }
                 Repeater {
@@ -43,16 +43,16 @@ Rectangle {
                         Layout.fillWidth: true; spacing: 0
                         RowLayout { spacing: 6
                             Icon { name: access === "read" ? "eye" : "pointer"; size: 14; color: access === "read" ? Theme.sub : Theme.accent }
-                            Text { Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.fs; color: Theme.text
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.fs; color: Theme.text
                                    text: name + "  —  " + (access === "read" ? "참조 전용" : "조작 가능") } }
-                        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
+                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
                                text: note }
                     }
                 }
-                Text { text: controller.statusText; visible: text.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true
+                Text { textFormat: Text.PlainText; text: controller.statusText; visible: text.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true
                        color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
                 AppButton { text: "창 추가"; iconName: "plus"; onClicked: root.addWindow() }
-                Text { Layout.fillWidth: true; wrapMode: Text.Wrap
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
                        text: "승인 없이 등록·저장·삭제하지 않습니다. 비밀번호 칸은 읽지 않습니다.\n" + controller.hotkeyText
                        color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
                 Item { Layout.fillHeight: true }
@@ -81,12 +81,12 @@ Rectangle {
                         visible: shown
                         Column {
                             id: it; width: parent.width - 4; x: 2; y: 4; spacing: 1
-                            Text { width: parent.width; elide: Text.ElideRight
+                            Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight
                                    text: model.ts + "  " + (model.done ? (model.ok ? "✓ " : "✕ ") : "… ") + model.label
                                          + (model.done ? "  " + model.elapsed + "초" : "")
                                    color: model.done && !model.ok ? Theme.danger : Theme.text
                                    font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
-                            Text { width: parent.width; elide: Text.ElideRight; text: model.args; visible: text.length > 2
+                            Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: model.args; visible: text.length > 2
                                    color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.monoFamily }
                         }
                     }

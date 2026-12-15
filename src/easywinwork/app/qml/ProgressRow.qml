@@ -39,9 +39,9 @@ Item {
                            spin: root.running
                            color: root.running ? Theme.accent : root.failed ? Theme.warn : Theme.ok }
                 }
-                Text { Layout.fillWidth: true; text: root.summary(); elide: Text.ElideRight
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.summary(); elide: Text.ElideRight
                        color: Theme.sub; font.family: Theme.stepFamily; font.pixelSize: Theme.fsSmall + 1 }
-                Text { visible: root.steps.length > 1; text: root.steps.length + "단계"; color: Theme.sub
+                Text { textFormat: Text.PlainText; visible: root.steps.length > 1; text: root.steps.length + "단계"; color: Theme.sub
                        font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
                 Icon { name: root.expanded ? "up" : "down"; size: 14; color: Theme.sub }
             }
@@ -57,6 +57,7 @@ Item {
                                color: !modelData.done ? Theme.accent : modelData.ok ? Theme.ok : Theme.danger }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         Layout.fillWidth: true; elide: Text.ElideRight
                         text: modelData.label + (modelData.stopped ? "  (중단)" : modelData.done ? "  (" + modelData.elapsed + "초)" : "")
                         color: modelData.done && !modelData.ok ? Theme.danger : Theme.text

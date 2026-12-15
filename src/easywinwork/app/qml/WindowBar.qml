@@ -40,6 +40,7 @@ Rectangle {
         x: 20; y: 7; width: root.width - 40; spacing: 6
 
         Text {
+            textFormat: Text.PlainText
             height: 30; verticalAlignment: Text.AlignVCenter
             visible: useModel.count > 0 || controller.attaching.length > 0
             text: "사용 중인 창"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
@@ -71,17 +72,17 @@ Rectangle {
                 RowLayout {
                     id: chipRow; anchors.centerIn: parent; spacing: 5
                     Rectangle { width: 7; height: 7; radius: 3.5; color: alive ? Theme.ok : Theme.sub }
-                    Text { text: label; color: Theme.text; font.bold: true; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily
+                    Text { textFormat: Text.PlainText; text: label; color: Theme.text; font.bold: true; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily
                            elide: Text.ElideRight; Layout.maximumWidth: 280 }
                     Icon { name: access === "read" ? "eye" : "pointer"; size: 14; color: access === "read" ? Theme.sub : Theme.accent }
-                    Text { text: access === "read" ? "참조" : "조작"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+                    Text { textFormat: Text.PlainText; text: access === "read" ? "참조" : "조작"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
                     Rectangle {   // 브라우저 창: 웹 모드(페이지 직접 조작)인지 일반 모드(화면·마우스)인지
                         objectName: "chipMode"
                         visible: mode !== ""
                         radius: 8; height: 18; implicitWidth: modeText.implicitWidth + 12
                         color: mode === "web" ? Theme.accent : Theme.warnBg
                         border.color: mode === "web" ? Theme.accent : Theme.warn
-                        Text { id: modeText; anchors.centerIn: parent; text: mode === "web" ? "웹 모드" : "일반 모드"
+                        Text { textFormat: Text.PlainText; id: modeText; anchors.centerIn: parent; text: mode === "web" ? "웹 모드" : "일반 모드"
                                color: mode === "web" ? Theme.accentInk : Theme.text; font.bold: true
                                font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
                     }
@@ -90,7 +91,7 @@ Rectangle {
                         visible: !!vision
                         radius: 8; height: 18; implicitWidth: visText.implicitWidth + 12
                         color: Theme.warnBg; border.color: Theme.warn
-                        Text { id: visText; anchors.centerIn: parent; text: "비전"; color: Theme.text; font.bold: true
+                        Text { textFormat: Text.PlainText; id: visText; anchors.centerIn: parent; text: "비전"; color: Theme.text; font.bold: true
                                font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
                     }
                     Icon { name: "down"; size: 12; color: Theme.sub }
@@ -124,9 +125,9 @@ Rectangle {
                     Icon { name: "spinner"; spin: true; size: 13; color: Theme.sub }
                     Rectangle { width: Math.min(140, Math.max(60, loadText.implicitWidth)); height: 10; radius: 5; color: Theme.border
                                 visible: loadText.text === "" }
-                    Text { id: loadText; text: modelData.title; color: Theme.sub; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily
+                    Text { textFormat: Text.PlainText; id: loadText; text: modelData.title; color: Theme.sub; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily
                            elide: Text.ElideRight; Layout.maximumWidth: 220 }
-                    Text { text: "추가 중…"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+                    Text { textFormat: Text.PlainText; text: "추가 중…"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
                 }
             }
         }
@@ -148,8 +149,8 @@ Rectangle {
             RowLayout {
                 id: addRow; anchors.centerIn: parent; spacing: 5
                 Icon { name: "plus"; size: 14; color: Theme.accent; weight: 2.4 }
-                Text { text: "창 추가"; color: Theme.accent; font.bold: true; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
-                Text { visible: useModel.count === 0 && controller.attaching.length === 0; text: "AI가 쓸 창을 고르세요 (입력창에서 @로도 가능)"
+                Text { textFormat: Text.PlainText; text: "창 추가"; color: Theme.accent; font.bold: true; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
+                Text { textFormat: Text.PlainText; visible: useModel.count === 0 && controller.attaching.length === 0; text: "AI가 쓸 창을 고르세요 (입력창에서 @로도 가능)"
                        color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
             }
             MouseArea { id: addMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.addRequested() }

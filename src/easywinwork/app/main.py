@@ -8,7 +8,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QUrl, Qt
 from PySide6.QtGui import QAction, QGuiApplication, QIcon, QPainter, QPixmap, QColor, QFont
-from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy
+from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
@@ -37,6 +38,23 @@ def _icon() -> QIcon:
     return QIcon(pm)
 
 
+class NoNetworkFactory(QQmlNetworkAccessManagerFactory):
+    """화면(QML)이 스스로 바깥에 요청을 보내지 못하게 한다(5차 G1의 둘째 방어선).
+
+    화면의 그림·글꼴·부품은 모두 로컬이다. 글 부품이 실수로 서식 글이 되어 `<img src=주소>`를 받으려 해도
+    받는 곳이 없는 프록시로 보내 바로 실패하게 한다. 링크 열기·웹 조작은 화면이 아니라 다른 길(확인 창, 워커)로 간다."""
+
+    def __init__(self):
+        super().__init__()
+        self._made: list[QNetworkAccessManager] = []  # 파이썬 쪽 참조를 잡아 둔다(엔진이 쓰는 동안 사라지지 않게)
+
+    def create(self, parent):
+        nam = QNetworkAccessManager(parent)
+        nam.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.HttpProxy, "127.0.0.1", 9))
+        self._made.append(nam)
+        return nam
+
+
 class App(QObject):
     """엔진·컨트롤러·트레이를 묶어 둔다(테스트에서도 같은 조립을 쓴다)."""
 
@@ -52,6 +70,8 @@ class App(QObject):
         self.controller = controller or ChatController(images=self.images)
         self.images = self.controller.images
         self.engine = QQmlApplicationEngine()
+        self._no_net = NoNetworkFactory()
+        self.engine.setNetworkAccessManagerFactory(self._no_net)
         self.qml_warnings: list[str] = []
         self.engine.warnings.connect(self._on_warnings)
         self.engine.addImageProvider("eww", self.images)

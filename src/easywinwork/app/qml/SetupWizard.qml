@@ -25,7 +25,7 @@ Dialog {
 
     header: ColumnLayout {
         spacing: 8
-        Text { text: "처음 설정"; Layout.margins: 16; Layout.bottomMargin: 0; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
+        Text { textFormat: Text.PlainText; text: "처음 설정"; Layout.margins: 16; Layout.bottomMargin: 0; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
         RowLayout {  // 단계 표시
             Layout.leftMargin: 16; Layout.rightMargin: 16; spacing: 6
             Repeater {
@@ -35,11 +35,11 @@ Dialog {
                     Rectangle {
                         width: 22; height: 22; radius: 11
                         color: modelData.current ? Theme.accent : (modelData.state === "done" ? Theme.accentWeak : Theme.toolBg)
-                        Text { anchors.centerIn: parent; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+                        Text { textFormat: Text.PlainText; anchors.centerIn: parent; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                                text: modelData.state === "done" ? "✓" : (modelData.state === "skipped" ? "–" : (index + 1))
                                color: modelData.current ? Theme.accentInk : Theme.text }
                     }
-                    Text { text: modelData.title; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
+                    Text { textFormat: Text.PlainText; text: modelData.title; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
                            color: modelData.current ? Theme.text : Theme.sub; font.bold: modelData.current }
                     Rectangle { visible: index < dlg.stepList.length - 1; width: 16; height: 1; color: Theme.border }
                 }
@@ -53,9 +53,9 @@ Dialog {
             width: sv.availableWidth
             spacing: 12
 
-            Text { objectName: "wizStepTitle"; text: dlg.stepList.length > wizard.index ? dlg.stepList[wizard.index].title : ""
+            Text { textFormat: Text.PlainText; objectName: "wizStepTitle"; text: dlg.stepList.length > wizard.index ? dlg.stepList[wizard.index].title : ""
                    font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily; Layout.topMargin: 8 }
-            Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.family: Theme.fontFamily
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.family: Theme.fontFamily
                    text: dlg.stepList.length > wizard.index ? dlg.stepList[wizard.index].why : "" }
 
             // ---- 1. AI 연결
@@ -73,14 +73,14 @@ Dialog {
                                     Accessible.onPressAction: wizard.chooseProvider(modelData.id) }
                         ColumnLayout {
                             id: pr; anchors.fill: parent; anchors.margins: 10; spacing: 2
-                            Text { text: modelData.name; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
-                            Text { text: modelData.detail; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+                            Text { textFormat: Text.PlainText; text: modelData.name; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
+                            Text { textFormat: Text.PlainText; text: modelData.detail; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                                    Layout.fillWidth: true; wrapMode: Text.Wrap }
                         }
                     }
                 }
                 CliBox { prefix: "wiz"; Layout.fillWidth: true }   // 설치(없을 때만)·로그인
-                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                        text: "로그인을 누르면 브라우저가 열립니다. 로그인을 마치면 '다음' 단추가 켜집니다." }
             }
 
@@ -101,12 +101,12 @@ Dialog {
                     model: wizard.settingsRows
                     RowLayout {
                         Layout.fillWidth: true; spacing: 10
-                        Text { text: modelData.title; Layout.preferredWidth: 180; color: Theme.text; font.family: Theme.fontFamily }
-                        Text { text: (modelData.state === "done" ? "✓ " : "") + modelData.text; font.family: Theme.fontFamily
+                        Text { textFormat: Text.PlainText; text: modelData.title; Layout.preferredWidth: 180; color: Theme.text; font.family: Theme.fontFamily }
+                        Text { textFormat: Text.PlainText; text: (modelData.state === "done" ? "✓ " : "") + modelData.text; font.family: Theme.fontFamily
                                color: modelData.state === "done" ? Theme.ok : Theme.warn }
                     }
                 }
-                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.family: Theme.fontFamily; Layout.topMargin: 6
+                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.family: Theme.fontFamily; Layout.topMargin: 6
                        text: "건너뛴 설정은 왼쪽 아래 설정 → 처음 설정에서 언제든 다시 할 수 있습니다." }
             }
         }

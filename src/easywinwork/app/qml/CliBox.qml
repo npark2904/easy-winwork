@@ -12,7 +12,7 @@ ColumnLayout {
         Layout.fillWidth: true; spacing: 6
         RowLayout {
             Layout.fillWidth: true; spacing: 10
-            Text { objectName: box.prefix + "CliText"; text: wizard.cliText; Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily
+            Text { textFormat: Text.PlainText; objectName: box.prefix + "CliText"; text: wizard.cliText; Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily
                    font.pixelSize: Theme.fs; color: wizard.cliState === "error" ? Theme.warn : Theme.text }
             AppButton { objectName: box.prefix + "CliInstall"; visible: wizard.cliState !== "installing"
                         text: wizard.cliState === "error" ? "다시 시도" : "설치"; primary: true
@@ -29,7 +29,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true; spacing: 10
         visible: wizard.cliState === "found" || wizard.cliState === "checking"
-        Text { objectName: box.prefix + "AuthText"; text: controller.authText; Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily
+        Text { textFormat: Text.PlainText; objectName: box.prefix + "AuthText"; text: controller.authText; Layout.fillWidth: true; wrapMode: Text.Wrap; font.family: Theme.fontFamily
                font.pixelSize: Theme.fs; color: controller.authOk ? Theme.ok : Theme.warn }
         AppButton { objectName: box.prefix + "Login"; text: controller.authOk ? "다시 로그인" : "로그인"; primary: !controller.authOk
                     onClicked: controller.login() }

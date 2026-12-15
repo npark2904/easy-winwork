@@ -82,7 +82,7 @@ ApplicationWindow {
                 color: Theme.panel
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 20; anchors.rightMargin: 12; spacing: 10
-                    Text { text: controller.conversationTitle; elide: Text.ElideRight; Layout.maximumWidth: 320; maximumLineCount: 1
+                    Text { textFormat: Text.PlainText; text: controller.conversationTitle; elide: Text.ElideRight; Layout.maximumWidth: 320; maximumLineCount: 1
                            color: Theme.text; font.bold: true; font.pixelSize: Theme.fsTitle; font.family: Theme.fontFamily }
                     Item { Layout.fillWidth: true }
                     AppButton { objectName: "btnOnTop"; iconName: "pushpin"; iconSize: 18; plain: true; active: !!controller.settingsMap.always_on_top
@@ -118,6 +118,7 @@ ApplicationWindow {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: progBar.known; anchors { right: parent.right; top: parent.bottom; rightMargin: 12 }
                     text: controller.progressDone + " / " + controller.progressTotal + "건"
                     color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
@@ -125,6 +126,22 @@ ApplicationWindow {
             }
 
             ChatView { id: chat; Layout.fillWidth: true; Layout.fillHeight: true }
+
+            // 지금 무엇을 기다리는지 한 줄(G2): AI가 생각하는 중 / 도구 실행 중(이름) / 승인을 기다리는 중 / AI 응답을 기다리는 중 · 1분 12초째
+            Item {
+                objectName: "activityLine"
+                Layout.fillWidth: true; Layout.preferredHeight: visible ? 24 : 0
+                visible: controller.busy && controller.activity.length > 0
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 24; anchors.rightMargin: 24; spacing: 8
+                    Icon { name: "spinner"; spin: parent.visible; size: 14; weight: 2.2
+                           color: controller.activity.indexOf("AI 응답을 기다리는 중") === 0 ? Theme.warn : Theme.accent }
+                    Text { textFormat: Text.PlainText; objectName: "activityText"; Layout.fillWidth: true; elide: Text.ElideRight
+                           text: controller.activity
+                           color: controller.activity.indexOf("AI 응답을 기다리는 중") === 0 ? Theme.warn : Theme.sub
+                           font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
+                }
+            }
 
             WindowBar { id: winBar; objectName: "winBar"; Layout.fillWidth: true; onAddRequested: controller.addWindowDialog(); onLeaveRequested: inputBar.focusInput() }
 
@@ -135,11 +152,11 @@ ApplicationWindow {
                 Layout.fillWidth: true; Layout.preferredHeight: 26; color: Theme.side
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 20; anchors.rightMargin: 20
-                    Text { text: controller.settingsMap.model + " · " + controller.settingsMap.effort
+                    Text { textFormat: Text.PlainText; text: controller.settingsMap.model + " · " + controller.settingsMap.effort
                                  + (controller.statusText.length > 0 ? "   |   " + controller.statusText : "")
                            color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
                     Item { Layout.fillWidth: true }
-                    Text { text: controller.hotkeyText; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
+                    Text { textFormat: Text.PlainText; text: controller.hotkeyText; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
                 }
             }
         }
@@ -154,7 +171,7 @@ ApplicationWindow {
         onEntered: (d) => { d.accepted = d.hasUrls }
         onDropped: (d) => { if (d.hasUrls) controller.addFiles(d.urls) }
         Rectangle { visible: parent.containsDrag; anchors.fill: parent; color: Qt.alpha(Theme.accent, 0.12); border.color: Theme.accent; border.width: 3
-                    Text { anchors.centerIn: parent; text: "여기에 놓으면 첨부됩니다"; color: Theme.accent; font.pixelSize: 22; font.bold: true } }
+                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "여기에 놓으면 첨부됩니다"; color: Theme.accent; font.pixelSize: 22; font.bold: true } }
     }
 
     SettingsDialog { id: settings; objectName: "settingsDlg" }
@@ -188,7 +205,7 @@ ApplicationWindow {
         title: "링크 열기"
         standardButtons: Dialog.Open | Dialog.Cancel
         onAccepted: controller.openLink(url)
-        contentItem: Text { text: "다음 주소를 기본 브라우저로 엽니다:\n" + linkDlg.url; wrapMode: Text.WrapAnywhere
+        contentItem: Text { textFormat: Text.PlainText; text: "다음 주소를 기본 브라우저로 엽니다:\n" + linkDlg.url; wrapMode: Text.WrapAnywhere
                             color: Theme.text; padding: 12; font.family: Theme.fontFamily }
         background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     }
@@ -201,10 +218,15 @@ ApplicationWindow {
         width: Math.min(parent.width - 80, toastText.implicitWidth + 36); height: toastText.implicitHeight + 20
         radius: Theme.radius + 2; color: Theme.toastBg
         Behavior on opacity { NumberAnimation { duration: 200 } }
-        Text { id: toastText; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 36)
+        Text { textFormat: Text.PlainText; id: toastText; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 36)
                wrapMode: Text.Wrap; color: "white"; font.pixelSize: Theme.fs - 1; font.family: Theme.fontFamily }
         Timer { id: toastTimer; interval: 3500; onTriggered: toast.opacity = 0 }
     }
 
-    Component.onCompleted: inputBar.focusInput()
+    Component.onCompleted: {
+        // 툴팁 글도 글자 그대로 그린다(창 제목·AI가 준 이름이 태그로 해석되지 않게, 5차 G1)
+        var tip = inputBar.ToolTip.toolTip  // QML이 만든 항목으로 불러야 공용 툴팁이 만들어진다
+        if (tip && tip.contentItem) tip.contentItem.textFormat = Text.PlainText
+        inputBar.focusInput()
+    }
 }

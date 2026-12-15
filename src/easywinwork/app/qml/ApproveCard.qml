@@ -52,13 +52,13 @@ Item {
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 Icon { name: "shield"; size: 18; color: Theme.accent }
-                Text { text: "확인해 주세요"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 }
+                Text { textFormat: Text.PlainText; text: "확인해 주세요"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 }
                 Item { Layout.fillWidth: true }
-                Text { visible: root.active && root.remain > 0
+                Text { textFormat: Text.PlainText; visible: root.active && root.remain > 0
                        text: "남은 시간 " + Math.floor(root.remain / 60) + ":" + ("0" + root.remain % 60).slice(-2)
                        color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
             }
-            Text { objectName: "approveTitle"; Layout.fillWidth: true; text: root.payload.title || ""; wrapMode: Text.Wrap; font.bold: true
+            Text { textFormat: Text.PlainText; objectName: "approveTitle"; Layout.fillWidth: true; text: root.payload.title || ""; wrapMode: Text.Wrap; font.bold: true
                    color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fsTitle }
             RowLayout {   // 어느 프로그램·창인지 칩으로
                 visible: root.targetName !== ""; Layout.fillWidth: true; spacing: 8
@@ -68,7 +68,7 @@ Item {
                     Layout.preferredWidth: Math.min(chipRow.implicitWidth + 20, col.width - 90)
                     RowLayout { id: chipRow; anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 5
                         Icon { name: "window"; size: 13; color: Theme.accent }
-                        Text { Layout.fillWidth: true; elide: Text.ElideRight; text: root.targetName; color: Theme.text; font.bold: true
+                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: root.targetName; color: Theme.text; font.bold: true
                                font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 } }
                 }
                 AppButton { text: "창 보기"; plain: true; visible: root.active; font.pixelSize: Theme.fsSmall
@@ -153,10 +153,11 @@ Item {
                             onClicked: controller.decide(root.cardId, false, "", "stop") }
                 AppButton { objectName: "approveYes"; text: "승인"; primary: true; iconName: "check"; onClicked: controller.decide(root.cardId, true, "") }
             }
-            Text { visible: root.active && !controller.settingsMap.allow_real_input; Layout.fillWidth: true; wrapMode: Text.Wrap
+            Text { textFormat: Text.PlainText; visible: root.active && !controller.settingsMap.allow_real_input; Layout.fillWidth: true; wrapMode: Text.Wrap
                    color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
                    text: "기다리는 동안 마우스·키보드는 계속 쓰셔도 됩니다" }
             Text {
+                textFormat: Text.PlainText
                 visible: !root.active
                 text: (root.state === "answered" ? "✓ " : "– ") + (root.summary || (root.state === "cancelled" ? "취소됨" : "시간이 지나 만료됨"))
                 color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1

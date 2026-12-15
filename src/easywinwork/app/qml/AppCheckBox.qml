@@ -14,6 +14,7 @@ CheckBox {
         Icon { anchors.centerIn: parent; visible: c.checked; name: "check"; size: 14; color: Theme.accentInk; weight: 2.6 }
     }
     contentItem: Text {
+        textFormat: Text.PlainText
         text: c.text; font: c.font; color: Theme.text; verticalAlignment: Text.AlignVCenter
         leftPadding: c.indicator.width + c.spacing
     }

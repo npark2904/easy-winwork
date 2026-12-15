@@ -14,11 +14,11 @@ Dialog {
     signal guideRequested(string app)
     function show(i) { info = i || ({}); open() }
     background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
-    header: Text { text: "프로그램 정보"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
+    header: Text { textFormat: Text.PlainText; text: "프로그램 정보"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
 
     contentItem: ColumnLayout {
         spacing: 10
-        Text { Layout.fillWidth: true; text: dlg.info.title || ""; elide: Text.ElideRight; visible: text !== ""
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: dlg.info.title || ""; elide: Text.ElideRight; visible: text !== ""
                color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
         GridLayout {
             objectName: "infoRows"
@@ -26,6 +26,7 @@ Dialog {
             Repeater {
                 model: dlg.info.rows || []
                 delegate: Text {
+                    textFormat: Text.PlainText
                     Layout.row: index; Layout.column: 0
                     text: modelData[0]; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fs - 1
                 }
@@ -33,6 +34,7 @@ Dialog {
             Repeater {
                 model: dlg.info.rows || []
                 delegate: Text {
+                    textFormat: Text.PlainText
                     objectName: "infoValue"
                     Layout.row: index; Layout.column: 1; Layout.fillWidth: true; wrapMode: Text.Wrap
                     text: modelData[1]; color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs - 1
@@ -44,18 +46,18 @@ Dialog {
             visible: !!dlg.info.visionOnly
             Layout.fillWidth: true; radius: Theme.radius; color: Theme.warnBg; border.color: Theme.warn
             implicitHeight: warnText.implicitHeight + 16
-            Text { id: warnText; x: 10; y: 8; width: parent.width - 20; wrapMode: Text.Wrap; color: Theme.text
+            Text { textFormat: Text.PlainText; id: warnText; x: 10; y: 8; width: parent.width - 20; wrapMode: Text.Wrap; color: Theme.text
                    font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
                    text: "이 창은 읽을 수 있는 컨트롤이 없어 화면을 보고 좌표로 누릅니다. 느리고 틀릴 수 있습니다. 비슷해 보이는 다른 프로그램과 방식이 다르면 아래 이유(창 클래스·컨트롤 수)를 적어 알려 주세요." }
         }
-        Text { text: "이유"; visible: (dlg.info.reasons || []).length > 0; color: Theme.sub
+        Text { textFormat: Text.PlainText; text: "이유"; visible: (dlg.info.reasons || []).length > 0; color: Theme.sub
                font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
         Repeater {
             model: dlg.info.reasons || []
-            delegate: Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: "· " + modelData; color: Theme.text
+            delegate: Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "· " + modelData; color: Theme.text
                              font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
         }
-        Text { visible: !!dlg.info.error; Layout.fillWidth: true; wrapMode: Text.Wrap; text: dlg.info.error || ""; color: Theme.danger
+        Text { textFormat: Text.PlainText; visible: !!dlg.info.error; Layout.fillWidth: true; wrapMode: Text.Wrap; text: dlg.info.error || ""; color: Theme.danger
                font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
         RowLayout {
             Layout.fillWidth: true

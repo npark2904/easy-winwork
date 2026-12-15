@@ -25,6 +25,7 @@ class _Card:
         self.state = "active"  # active | answered | cancelled | expired
         self.result: Any = None
         self.summary = ""
+        self.tag = ""
 
 
 class CardBroker:
@@ -35,9 +36,10 @@ class CardBroker:
         self._lock = threading.Lock()
         self._cards: dict[str, _Card] = {}
 
-    def open(self, kind: str, payload: dict[str, Any], ttl: float | None = None):
-        """카드를 띄우고 닫힐 때까지 기다린다. (state, result)를 돌려준다."""
+    def open(self, kind: str, payload: dict[str, Any], ttl: float | None = None, tag: str = ""):
+        """카드를 띄우고 닫힐 때까지 기다린다. (state, result)를 돌려준다. tag는 그 카드만 골라 닫을 때 쓰는 표시다."""
         card = _Card(E.new_id("c"), kind)
+        card.tag = tag
         data = dict(payload, card_id=card.id)
         if ttl is not None:
             data["expires_at"] = time.time() + ttl
@@ -55,6 +57,12 @@ class CardBroker:
     def cancel_all(self, reason: str = "중지") -> int:
         with self._lock:
             ids = [c.id for c in self._cards.values() if c.state == "active"]
+        return sum(1 for i in ids if self._close(i, "cancelled", None, reason))
+
+    def cancel_tagged(self, tag: str, reason: str) -> int:
+        """표시(tag)가 붙은 열린 카드만 닫는다(예: AI가 다시 응답해 무응답 물음이 필요 없어짐)."""
+        with self._lock:
+            ids = [c.id for c in self._cards.values() if c.state == "active" and c.tag == tag]
         return sum(1 for i in ids if self._close(i, "cancelled", None, reason))
 
     def active_ids(self) -> list[str]:
@@ -88,6 +96,14 @@ class GuiIO:
     def ask(self, question: str, options: list[str]) -> str:
         state, res = self.broker.open(E.ASK, {"question": question, "options": list(options)})
         return res if state == "answered" else CANCELLED_TEXT
+
+    def ask_tagged(self, question: str, options: list[str], tag: str) -> str:
+        """표시가 붙은 질문 카드(무응답 물음). `cancel_tagged`로 그 카드만 닫을 수 있다."""
+        state, res = self.broker.open(E.ASK, {"question": question, "options": list(options)}, tag=tag)
+        return res if state == "answered" else CANCELLED_TEXT
+
+    def cancel_tagged(self, tag: str, reason: str) -> int:
+        return self.broker.cancel_tagged(tag, reason)
 
     def ask_window(self, payload: dict) -> str:
         """창 고르기 카드(request_window). 답: 후보 id / "up:<이름>" / "__none__" / "__refresh__". 닫히거나 중지되면 ""."""

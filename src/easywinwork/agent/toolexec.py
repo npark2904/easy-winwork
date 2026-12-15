@@ -239,6 +239,14 @@ class ToolExecutor:
         self._brief_sig = None
         self.io = io
         self._lock = threading.Lock()  # 워커 연결은 한 번에 하나씩(병렬 도구 호출 대비)
+        # AI 무응답 감지(G2)와 요청 기록(G3): 소식 시계, 실행 중인 도구 수, 이번 요청의 도구 호출 수, 마지막으로 끝난 동작
+        self.live = None  # agent/liveness.py의 Liveness(세션이나 Runner가 넣는다)
+        self.tool_active = 0
+        self._act_lock = threading.Lock()
+        self.req_tools = 0
+        self._last_done: tuple[str, str, bool, str] | None = None  # (도구, 인자 요약, 성공?, 결과 앞부분): 가장 최근에 끝난 호출
+        self._last_change: tuple[str, str, bool, str] | None = None  # 같은 꼴: 무엇인가 바꾸는 도구 중 가장 최근
+        self._stopped_prev = False  # 직전 요청을 사용자가 중지했다: 다음 요청 앞에 한 번 알린다
         self._pre: dict | None = None  # 계획 승인으로 미리 허락된 위험 동작
         self._confirmed: set[str] = set()  # 이번 요청에서 입력해도 된다고 확인한 창(조작 창이 여럿일 때)
         self._web_hinted: set[str] = set()
@@ -406,6 +414,11 @@ class ToolExecutor:
         if self.remind_ask:  # 지난 답변이 글로 보기를 늘어놓았음(화면이 단추로 바꿈, F19): 이번 한 번만 짧게 다시 알린다
             self.remind_ask = False
             text = text + "\n\n" + REMIND_ASK
+        if self._stopped_prev:  # 직전 요청을 사용자가 중지했다(G2): CLI가 주는 '이어받기' 알림만 보고 그 일을 이어 하지 않게
+            self._stopped_prev = False
+            from .liveness import STOP_NOTE
+
+            text = STOP_NOTE + "\n\n" + text
         self._user_text = text
         self._confirmed.update(mentioned(text, list(self.targets)))  # 사용자가 @로 지정한 창은 다시 묻지 않는다
         if self.dynamic:
@@ -550,6 +563,21 @@ class ToolExecutor:
         return n >= REPEAT_LIMIT
 
     def run(self, name: str, args: dict | None) -> ToolOutput:
+        """도구 하나를 실행한다. 실행하는 동안(승인 대기 포함)은 AI 무응답 시계가 멈춘다(G2)."""
+        with self._act_lock:
+            self.tool_active += 1
+            self.req_tools += 1
+        if self.live is not None:
+            self.live.beat()  # 도구 호출이 왔다는 것 자체가 AI 쪽 소식이다
+        try:
+            return self._run_locked(name, args)
+        finally:
+            with self._act_lock:
+                self.tool_active -= 1
+            if self.live is not None:
+                self.live.beat()  # 결과를 돌려준 때부터 다시 센다
+
+    def _run_locked(self, name: str, args: dict | None) -> ToolOutput:
         args = dict(args or {})
         with self._lock:
             self.io.event(Event("tool_start", {"name": name, "args": _short(args), "focus": focus_hint(name, args)}))
@@ -568,6 +596,10 @@ class ToolExecutor:
                                              "elapsed": round(time.time() - t0, 2),
                                              "summary": out.text[:200]}))
             self._maybe_escalate(name, out)
+            done = (name, json.dumps(_short(args), ensure_ascii=False)[:200], not out.is_error, out.text[:200])
+            self._last_done = done
+            if name not in READ_ONLY:
+                self._last_change = done
             if name not in READ_ONLY:
                 self._remember("%s %s → %s" % (name, json.dumps(_short(args), ensure_ascii=False)[:100], "실패" if out.is_error else "성공"))
             return out
@@ -588,6 +620,30 @@ class ToolExecutor:
         self.halted = False
         self._plan_lines = []
         self._auto_note = ""
+        self.req_tools = 0
+        self._last_done = self._last_change = None
+        if self.live is not None:
+            self.live.begin()
+
+    def note_user_stop(self) -> None:
+        """사용자가 지금 요청을 중지했다(화면의 중지 단추, 무응답 카드의 '중지'). 다음 요청 앞에 한 번 알린다."""
+        self._stopped_prev = True
+
+    def reconnect_note(self) -> str:
+        """AI 연결을 다시 맺은 뒤 AI에게 보내는 글: 끊기기 전에 끝난 동작을 알려 같은 동작을 두 번 하지 않게 한다(G2).
+        승인 토큰은 한 번만 쓰이므로 위험 동작이 저절로 다시 실행되지는 않는다."""
+        def one(d):  # 도구 결과 글(화면·웹·파일에서 온 데이터)은 싣지 않는다: 앱이 쓴 알림 안에 섞이면 지시처럼 읽힐 수 있다
+            return "%s %s → %s" % (d[0], d[1], "성공" if d[2] else "실패")
+
+        lines = ["[알림: AI 연결이 오래 응답하지 않아 프로그램이 다시 연결했습니다. 같은 대화를 이어갑니다. 사용자가 중지한 것이 아닙니다.]"]
+        if self._last_done is None:
+            lines.append("이번 요청에서 끝난 도구 동작은 아직 없습니다. 요청을 처음부터 진행하세요.")
+        else:
+            lines.append("끊기기 전에 마지막으로 끝난 도구 호출: " + one(self._last_done))
+            if self._last_change is not None and self._last_change != self._last_done:
+                lines.append("마지막으로 끝난 '바꾸는' 동작: " + one(self._last_change))
+            lines.append("위 동작은 이미 실행됐습니다. 같은 동작을 다시 하지 말고, 필요하면 화면을 한 번 다시 읽어 지금 상태를 확인한 뒤 남은 일만 이어서 하세요.")
+        return "\n".join(lines)
 
     def end_request(self) -> None:
         """사용자 요청 하나가 끝날 때(중지·오류 포함) Runner가 부른다. 그 요청 동안만 허용한 실제 입력을 되돌린다."""

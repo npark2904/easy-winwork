@@ -9,6 +9,7 @@ Rectangle {
     color: Theme.codeBg
     border.color: Theme.border
     Text {
+        textFormat: Text.PlainText
         visible: root.lang.length > 0
         anchors { right: copyBtn.left; top: parent.top; margins: 8 }
         text: root.lang; color: Theme.sub; font.pixelSize: 11; font.family: Theme.fontFamily

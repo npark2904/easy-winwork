@@ -69,11 +69,12 @@ Popup {
 
         RowLayout {
             Layout.fillWidth: true
-            Text { text: "사용할 창 추가"; color: Theme.text; font.bold: true; font.pixelSize: Theme.fsTitle; font.family: Theme.fontFamily }
+            Text { textFormat: Text.PlainText; text: "사용할 창 추가"; color: Theme.text; font.bold: true; font.pixelSize: Theme.fsTitle; font.family: Theme.fontFamily }
             Item { Layout.fillWidth: true }
             AppButton { iconName: "x"; plain: true; onClicked: dlg.close() }
         }
         Text {
+            textFormat: Text.PlainText
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
             text: "AI는 여기서 고른 창만 볼 수 있습니다. '참조'는 읽기만, '조작'은 입력·클릭까지 허용합니다(위험한 동작은 항상 승인을 받습니다). "
                   + "목록에 없으면 '화면에서 클릭해서 고르기'로 그 창을 직접 누르세요."
@@ -132,9 +133,9 @@ Popup {
                                        color: row.sel ? Theme.accent : Theme.sub }
                                 Column {
                                     Layout.fillWidth: true
-                                    Text { width: parent.width; elide: Text.ElideRight; text: model.name; color: Theme.text
+                                    Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: model.name; color: Theme.text
                                            font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily; font.bold: row.sel }
-                                    Text { width: parent.width; elide: Text.ElideRight; color: Theme.sub
+                                    Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; color: Theme.sub
                                            font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
                                            text: (row.adding ? ["추가 중…"] : []).concat([model.exe]).concat(model.mapped ? ["화면 지도: " + model.mapped] : [])
                                                  .concat(model.minimized ? ["최소화"] : []).concat(model.badges ? [model.badges] : []).join("  ·  ") }
@@ -142,7 +143,7 @@ Popup {
                             }
                         }
                     }
-                    Text { anchors.centerIn: parent; visible: winList.count === 0; color: Theme.sub
+                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; visible: winList.count === 0; color: Theme.sub
                            font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                            text: "고를 수 있는 열린 창이 없습니다. 프로그램을 연 뒤 다시 보세요." }
                 }
@@ -161,13 +162,14 @@ Popup {
                     objectName: "winPickPreview"
                     Layout.fillWidth: true; Layout.fillHeight: true
                     radius: Theme.radius; color: Theme.side; border.color: Theme.border
-                    Text { anchors.fill: parent; anchors.margins: 16; visible: dlg.previewMsg !== ""
+                    Text { textFormat: Text.PlainText; anchors.fill: parent; anchors.margins: 16; visible: dlg.previewMsg !== ""
                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap
                            text: dlg.previewMsg; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
                     onWidthChanged: dlg.updatePreview()
                     onHeightChanged: dlg.updatePreview()
                 }
                 Text {
+                    textFormat: Text.PlainText
                     id: detail
                     objectName: "winPickDetail"
                     Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily

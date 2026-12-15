@@ -20,6 +20,14 @@ def test_render_demo_all_card_kinds_no_qml_errors():
     run("render")
 
 
+def test_hostile_text_is_shown_as_text_and_sends_no_request():
+    run("hostile_text")
+
+
+def test_activity_line_shows_what_is_being_waited_for():
+    run("activity")
+
+
 def test_stream_history_readonly_and_delete():
     run("stream_history")
 

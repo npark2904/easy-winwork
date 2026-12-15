@@ -28,6 +28,7 @@ Button {
         Icon { visible: b.iconName.length > 0; name: b.iconName; size: b.iconSize; color: b.fg; weight: 2
                Layout.alignment: Qt.AlignVCenter }
         Text {
+            textFormat: Text.PlainText
             visible: b.text.length > 0
             Layout.fillWidth: true
             text: b.text

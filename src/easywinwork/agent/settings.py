@@ -43,6 +43,8 @@ class Settings:
     usd_krw_manual: bool = False  # True면 usd_krw, False면 자동으로 가져온 usd_krw_auto를 쓴다
     usd_krw_auto: int = 0  # 마지막으로 가져온 환율(0이면 아직 없음)
     usd_krw_date: str = ""  # 가져온 날짜(하루에 한 번만 가져온다)
+    ai_quiet_notice_s: int = 60  # AI 쪽 소식이 이 초 넘게 없으면 기다린 시간을 화면에 보인다(G2)
+    ai_quiet_ask_s: int = 180  # 이 초를 넘으면 카드로 묻는다: 계속 기다리기 / 다시 연결해 이어서 / 중지. 자동 모드는 한 번은 스스로 다시 연결
     plan_first: bool = False  # 입력·등록 등 바꾸는 작업은 먼저 계획을 보여 주고 승인받은 뒤 실행
     ai_provider: str = "claude_cli"  # 쓸 AI 연결: claude_cli | antigravity_cli. 설정 마법사 1단계에서 고른다
     agy_model: str = "gemini-4-hydrogen-high"  # antigravity_cli의 기본 모델(생각 깊이는 이름에 포함)

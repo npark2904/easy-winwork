@@ -16,7 +16,7 @@ Dialog {
 
     contentItem: ColumnLayout {
         spacing: 8
-        Text { visible: (dlg.info.notes || []).length > 0; text: (dlg.info.notes || []).join("\n"); color: Theme.warn
+        Text { textFormat: Text.PlainText; visible: (dlg.info.notes || []).length > 0; text: (dlg.info.notes || []).join("\n"); color: Theme.warn
                wrapMode: Text.Wrap; Layout.fillWidth: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
         Image {
             visible: !!dlg.info.imageId
@@ -38,7 +38,7 @@ Dialog {
                             Rectangle {
                                 width: 120; height: 26; color: index % 2 === 0 ? "transparent" : Theme.toolBg
                                 border.color: Theme.border; border.width: 1
-                                Text { anchors.fill: parent; anchors.margins: 4; text: modelData; elide: Text.ElideRight
+                                Text { textFormat: Text.PlainText; anchors.fill: parent; anchors.margins: 4; text: modelData; elide: Text.ElideRight
                                        color: Theme.text; font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily }
                             }
                         }

@@ -41,7 +41,7 @@ Item {
                         RowLayout {
                             id: chipRow; anchors.centerIn: parent; spacing: 4
                             Icon { name: "clip"; size: 12; color: Theme.userText }
-                            Text { text: modelData; color: Theme.userText; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
+                            Text { textFormat: Text.PlainText; text: modelData; color: Theme.userText; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
                         }
                     }
                 }

@@ -31,11 +31,11 @@ Dialog {
     background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
     header: RowLayout {
         spacing: 6
-        Text { text: "화면 지도 편집 — " + (dlg.data.program || ""); padding: 16; font.bold: true; elide: Text.ElideRight
+        Text { textFormat: Text.PlainText; text: "화면 지도 편집 — " + (dlg.data.program || ""); padding: 16; font.bold: true; elide: Text.ElideRight
                Layout.fillWidth: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
         AppButton { objectName: "mapZoomOut"; iconName: "minus"; plain: true; enabled: dlg.zoom > 1; onClicked: dlg.setZoom(dlg.zoom / 1.25)
                     ToolTip.visible: hovered; ToolTip.text: "축소 (휠)" }
-        Text { text: Math.round(dlg.zoom * 100) + "%"; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
+        Text { textFormat: Text.PlainText; text: Math.round(dlg.zoom * 100) + "%"; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
                Layout.preferredWidth: 44; horizontalAlignment: Text.AlignHCenter }
         AppButton { objectName: "mapZoomIn"; iconName: "plus"; plain: true; enabled: dlg.zoom < 6; onClicked: dlg.setZoom(dlg.zoom * 1.25)
                     ToolTip.visible: hovered; ToolTip.text: "확대 (휠)" }
@@ -67,7 +67,7 @@ Dialog {
             dlg.userW = Math.max(700, size0.width + 2 * (p.x - start.x))   // 가운데 정렬이라 양쪽으로 늘어난다
             dlg.userH = Math.max(480, size0.height + 2 * (p.y - start.y))
         }
-        Text { anchors.centerIn: parent; text: "◢"; color: Theme.sub; font.pixelSize: 11 }
+        Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "◢"; color: Theme.sub; font.pixelSize: 11 }
     }
 
     contentItem: RowLayout {
@@ -107,14 +107,14 @@ Dialog {
                 }
                 WheelHandler { onWheel: (e) => dlg.setZoom(e.angleDelta.y > 0 ? dlg.zoom * 1.15 : dlg.zoom / 1.15) }
             }
-            Text { visible: !dlg.shot; anchors.centerIn: parent; text: "캡처를 가져오지 못했습니다(설정에서 화면 캡처 허용 확인). 아래 목록에서 고르세요."
+            Text { textFormat: Text.PlainText; visible: !dlg.shot; anchors.centerIn: parent; text: "캡처를 가져오지 못했습니다(설정에서 화면 캡처 허용 확인). 아래 목록에서 고르세요."
                    color: Theme.sub; font.family: Theme.fontFamily; wrapMode: Text.Wrap; width: parent.width - 40 }
         }
         ColumnLayout {
             Layout.preferredWidth: 300; Layout.minimumWidth: 300; Layout.maximumWidth: 300; Layout.fillHeight: true; spacing: 8
-            Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                    text: "초록: 지도에 있는 칸 · 파랑: 저장한 칸 · 주황: 이름이 없는 칸. 칸을 눌러 이름을 붙이면 다음 대화에서도 AI가 그 이름으로 씁니다." }
-            Text { visible: dlg.sel !== null; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.text; font.family: Theme.fontFamily
+            Text { textFormat: Text.PlainText; visible: dlg.sel !== null; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.text; font.family: Theme.fontFamily
                    text: dlg.sel ? ("선택: " + (dlg.sel.label || "이름 없음") + " (" + dlg.sel.kind + ")" + (dlg.sel.value ? " = " + dlg.sel.value : "")) : "" }
             AppTextField { id: nameF; objectName: "editorName"; Layout.fillWidth: true; enabled: dlg.sel !== null
                         placeholderText: "이 칸을 부를 이름"; font.family: Theme.fontFamily }
@@ -123,23 +123,23 @@ Dialog {
             AppCheckBox { id: dangerBox; enabled: dlg.sel !== null; text: "위험 동작(누르면 사용자 승인 필요)"; font.family: Theme.fontFamily }
             AppButton { text: "이름 저장"; primary: true; enabled: dlg.sel !== null && nameF.text.trim().length > 0
                         onClicked: { dlg.message = ""; learn.editorSave(dlg.sel.id, nameF.text.trim(), (dlg.data.kinds || [])[kindBox.currentIndex].kind, dangerBox.checked) } }
-            Text { visible: dlg.message !== ""; text: dlg.message; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.accent
+            Text { textFormat: Text.PlainText; visible: dlg.message !== ""; text: dlg.message; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.accent
                    font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
             Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
-            Text { text: "저장한 이름"; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
+            Text { textFormat: Text.PlainText; text: "저장한 이름"; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
             ListView {
                 id: lv
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 3
                 model: dlg.data.learned || []
                 delegate: Rectangle {
                     width: lv.width; height: 34; radius: Theme.radius - 2; color: Theme.toolBg
-                    Text { anchors { left: parent.left; leftMargin: 8; right: del.left; verticalCenter: parent.verticalCenter }
+                    Text { textFormat: Text.PlainText; anchors { left: parent.left; leftMargin: 8; right: del.left; verticalCenter: parent.verticalCenter }
                            text: modelData.name + (modelData.saved ? "" : " (임시)") + (modelData.danger ? " (위험)" : ""); elide: Text.ElideRight
                            color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
                     AppButton { id: del; anchors { right: parent.right; verticalCenter: parent.verticalCenter; rightMargin: 4 }
                                 text: "지우기"; plain: true; onClicked: learn.editorForget(modelData.name) }
                 }
-                Text { visible: lv.count === 0; anchors.centerIn: parent; text: "아직 없음"; color: Theme.sub; font.family: Theme.fontFamily }
+                Text { textFormat: Text.PlainText; visible: lv.count === 0; anchors.centerIn: parent; text: "아직 없음"; color: Theme.sub; font.family: Theme.fontFamily }
             }
             AppButton { text: "닫기"; Layout.alignment: Qt.AlignRight; onClicked: dlg.close() }
         }

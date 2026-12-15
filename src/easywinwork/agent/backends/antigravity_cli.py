@@ -25,6 +25,7 @@ import threading
 from pathlib import Path
 
 from .. import events as E
+from ..liveness import Liveness, cli_log_clues
 from ..prompt import ATTACH, EXCEL, GENERIC, WEB, system_for
 from ..toolexec import ToolExecutor
 from ..types import Event, ToolOutput, ToolSpec, Usage
@@ -37,6 +38,7 @@ AGENT = "eww"
 QUICK_AGENT = "eww-quick"  # 짧은 AI 호출(F13·F15): 도구도 MCP도 없는 에이전트
 SERVER = "eww"
 ALLOWED_STEPS = {"call_mcp_tool", "list_resources", "read_resource", "manage_task"}  # 맞춤 에이전트에 남는 도구
+TICK = 1.0  # 소식이 없을 때 무응답 시계를 보는 간격(초)
 DENY = ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # 화면 지도 창 도구(이름에 공통 접두어가 없다)
@@ -386,6 +388,9 @@ class AntigravityCliRunner:
         self._stderr: collections.deque = collections.deque(maxlen=20)
         self._images: list[tuple[str, str]] = []
         self._interrupted = False
+        self._sent_text = ""
+        self.live = getattr(execu, "live", None) or Liveness(execu)  # AI 무응답 감지(G2). 실행층이 도구 호출 때도 알리게 붙여 둔다
+        execu.live = self.live
         self._work: str | None = None
         self._sig: tuple | None = None  # 지금 지시문(agent.md)이 담은 창 종류·첨부 여부
         self._told: set[str] = set()  # AI가 이미 안내받은 창 종류(지시문 + 도중에 덧붙인 것)
@@ -539,6 +544,7 @@ class AntigravityCliRunner:
         assert self.server, "start()를 먼저 부르세요"
         self._interrupted = False
         self.execu.begin_request(precise)
+        self.live.begin()
         text = self.execu.augment_request(text)
         self._images = list(images or [])
         if self._images:
@@ -552,6 +558,7 @@ class AntigravityCliRunner:
             await asyncio.to_thread(self._kill)
             self.io.event(Event("done", {"subtype": "interrupted"}))
             return Usage()
+        self._sent_text = text
         try:
             line = json.dumps({"event": "user", "message": {"content": text}}, ensure_ascii=False) + "\n"
             self.proc.stdin.write(line.encode("utf-8"))
@@ -562,6 +569,7 @@ class AntigravityCliRunner:
         try:
             return await self._receive(model)
         finally:
+            self.live.end()  # 오류로 끝나도 무응답 물음 카드를 남기지 않는다
             await asyncio.to_thread(getattr(self.execu, "end_request", lambda: None))  # 요청 동안만 허용한 것(실제 입력 등)을 되돌린다
 
     def _tail(self) -> str:
@@ -569,11 +577,26 @@ class AntigravityCliRunner:
 
     async def _receive(self, model: str) -> Usage:
         q = self._lines
-        steps: dict[int, dict] = {}  # step_index → 그 단계의 마지막 사용량(같은 단계가 여러 번 알려도 한 번만 센다)
+        steps: dict[tuple[int, int], dict] = {}  # (연결 차례, step_index) → 그 단계의 마지막 사용량(같은 단계가 여러 번 알려도 한 번만 센다)
         blocks: dict[int, str] = {}  # step_index → 말풍선 id
         texts: dict[int, str] = {}
+        gen = 0  # 다시 연결한 횟수(단계 번호가 새 연결에서 다시 시작해도 사용량이 겹치지 않게)
+        live = self.live
         while True:
-            raw = await asyncio.to_thread(q.get)
+            try:
+                raw = await asyncio.to_thread(q.get, True, TICK)
+            except queue.Empty:  # 소식 없음: 무응답 시계를 본다(G2)
+                act = await live.tick()
+                if act == "reconnect":
+                    self._finish_blocks(blocks, texts)
+                    await self._reconnect(model)
+                    q, gen = self._lines, gen + 1
+                    live.reconnected()
+                elif act == "stop":
+                    await self.interrupt()
+                continue
+            if raw is not None:
+                live.beat()
             if raw is None:  # CLI가 끝남
                 self._finish_blocks(blocks, texts)
                 if self._interrupted:
@@ -596,9 +619,10 @@ class AntigravityCliRunner:
             elif kind == "step_update":
                 u = data.get("usage")
                 if u:
-                    steps[data.get("step_index", len(steps))] = u
+                    steps[(gen, data.get("step_index", len(steps)))] = u
                     self.io.event(Event("usage_live", {  # 요청 도중 사용량(F16): 단계마다 지금까지의 합
                         "input": sum(s.get("input_tokens", 0) + s.get("cache_read_tokens", 0) for s in steps.values()),
+                        "cache_read": sum(s.get("cache_read_tokens", 0) for s in steps.values()),
                         "output": sum(s.get("output_tokens", 0) + s.get("thinking_tokens", 0) for s in steps.values()),
                         "calls": len(steps)}))
                 st = data.get("step_type")
@@ -643,7 +667,30 @@ class AntigravityCliRunner:
         for idx in list(blocks):
             self._end_block(idx, blocks, texts)
 
-    def _report(self, steps: dict[int, dict], model: str) -> Usage:
+    async def _reconnect(self, model: str) -> None:
+        """AI 쪽 소식이 끊겼다(G2): CLI를 끄고 같은 대화에 다시 붙어, 끝난 동작을 알리고 이어 가게 한다."""
+        clues = cli_log_clues(self.home / ".gemini" / "antigravity-cli" / "cli.log")
+        self.io.event(Event("ai_stall", {"provider": "antigravity_cli", "clues": clues, "stderr": len(self._stderr)}))
+        await asyncio.to_thread(self._kill)
+        if self._interrupted:  # 다시 붙는 사이에 사용자가 중지했다: 띄우지 않는다(받는 고리가 '끝남'을 받아 마무리한다)
+            self._lines.put(None)
+            return
+        await asyncio.to_thread(self._spawn, model)
+        if self._interrupted:  # 띄우는 사이에 중지를 눌렀다
+            await asyncio.to_thread(self._kill)
+            return
+        note = self.execu.reconnect_note() if hasattr(self.execu, "reconnect_note") else "(연결이 끊겨 다시 연결했습니다. 이어서 하세요.)"
+        if not self.conversation_id:  # 대화 번호를 받기도 전에 멈췄다: 이어받을 대화가 없으니 요청 글을 다시 보낸다
+            note = self._sent_text
+        try:
+            line = json.dumps({"event": "user", "message": {"content": note}}, ensure_ascii=False) + "\n"
+            self.proc.stdin.write(line.encode("utf-8"))
+            self.proc.stdin.flush()
+        except (OSError, AttributeError) as e:
+            if not self._interrupted:
+                raise RuntimeError("Antigravity CLI에 다시 연결하지 못했습니다: %s" % self._tail()) from e
+
+    def _report(self, steps: dict, model: str) -> Usage:
         """사용량이 붙은 단계 하나가 모델 호출 한 번이다(글 응답뿐 아니라 도구 단계에도 붙는다)."""
         used, last = Usage(), 0
         for u in steps.values():
@@ -652,5 +699,6 @@ class AntigravityCliRunner:
             last = u.get("input_tokens", 0) + u.get("cache_read_tokens", 0)
         self.total.add(used)
         self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": len(steps), "last_context": last,
-                                      "by_model": {model: used}, "models": [model]}))
+                                      "by_model": {model: used}, "models": [model],
+                                      "tool_calls": int(getattr(self.execu, "req_tools", 0)), "live": self.live.record()}))
         return used

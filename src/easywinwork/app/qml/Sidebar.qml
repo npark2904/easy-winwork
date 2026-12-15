@@ -13,7 +13,7 @@ Rectangle {
         AppButton { Layout.fillWidth: true; text: "새 대화"; iconName: "plus"; primary: true; onClicked: controller.newChat()
                     ToolTip.visible: hovered; ToolTip.delay: 600
                     ToolTip.text: "화면의 대화를 비우고 AI의 기억도 비웁니다(입력창에 /clear를 쳐도 같음). 지금 대화는 아래 목록에 남습니다." }
-        Text { text: "이전 대화"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily; Layout.topMargin: 4; leftPadding: 4 }
+        Text { textFormat: Text.PlainText; text: "이전 대화"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily; Layout.topMargin: 4; leftPadding: 4 }
         AppTextField { id: convSearch; objectName: "convSearch"; Layout.fillWidth: true; placeholderText: "대화 검색"; font.family: Theme.fontFamily
                        visible: controller.settingsMap.history_enabled
                        onTextChanged: controller.searchConversations(text)
@@ -32,9 +32,9 @@ Rectangle {
                 MouseArea { id: m; anchors.fill: parent; hoverEnabled: true; onClicked: controller.openConversation(id) }
                 Column {
                     anchors { left: parent.left; right: acts.left; verticalCenter: parent.verticalCenter; leftMargin: 10; rightMargin: 2 }
-                    Text { width: parent.width; text: title; elide: Text.ElideRight; maximumLineCount: 1; color: Theme.text
+                    Text { textFormat: Text.PlainText; width: parent.width; text: title; elide: Text.ElideRight; maximumLineCount: 1; color: Theme.text
                            font.pixelSize: Theme.fs - 1; font.family: Theme.fontFamily }
-                    Text { text: updated; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
+                    Text { textFormat: Text.PlainText; text: updated; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily }
                 }
                 Row {   // 핀·삭제: 같은 크기의 자리 두 개라 줄이 맞는다(안 보여도 자리는 남는다)
                     id: acts
@@ -59,7 +59,7 @@ Rectangle {
                     }
                 }
             }
-            Text { visible: lv.count === 0; anchors.centerIn: parent; width: parent.width - 20
+            Text { textFormat: Text.PlainText; visible: lv.count === 0; anchors.centerIn: parent; width: parent.width - 20
                    horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
                    text: !controller.settingsMap.history_enabled ? "대화 기록 저장이 꺼져 있습니다." : (convSearch.text !== "" ? "찾는 대화가 없습니다." : "저장된 대화가 없습니다.")
                    color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }

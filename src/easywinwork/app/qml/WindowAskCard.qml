@@ -29,12 +29,12 @@ Item {
             x: 16; y: 14; width: card.width - 32; spacing: 8
             RowLayout { spacing: 6
                 Icon { name: "window"; size: 16; color: Theme.accent }
-                Text { text: "창 고르기"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fs } }
-            Text { objectName: "winAskQuestion"; Layout.fillWidth: true; text: root.payload.question || ""; wrapMode: Text.Wrap
+                Text { textFormat: Text.PlainText; text: "창 고르기"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fs } }
+            Text { textFormat: Text.PlainText; objectName: "winAskQuestion"; Layout.fillWidth: true; text: root.payload.question || ""; wrapMode: Text.Wrap
                    color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs; font.bold: true }
-            Text { Layout.fillWidth: true; visible: (root.payload.reason || "") !== "" && root.active; wrapMode: Text.Wrap
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: (root.payload.reason || "") !== "" && root.active; wrapMode: Text.Wrap
                    text: "할 일: " + (root.payload.reason || ""); color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 }
-            Text { Layout.fillWidth: true; visible: (root.payload.access || "") !== "" && root.active; wrapMode: Text.Wrap
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: (root.payload.access || "") !== "" && root.active; wrapMode: Text.Wrap
                    text: root.payload.access || ""; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 }
 
             Column {
@@ -57,14 +57,14 @@ Item {
                                 Layout.fillWidth: true
                                 Row {
                                     spacing: 8
-                                    Text { text: row.r.program; color: Theme.text; font.bold: true
+                                    Text { textFormat: Text.PlainText; text: row.r.program; color: Theme.text; font.bold: true
                                            font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1 }
                                     Rectangle { visible: !!row.r.hit; radius: 8; color: Theme.accentWeak
                                                 width: tag.implicitWidth + 12; height: tag.implicitHeight + 2; anchors.verticalCenter: parent.verticalCenter
-                                                Text { id: tag; anchors.centerIn: parent; text: "추천"; color: Theme.accent
+                                                Text { textFormat: Text.PlainText; id: tag; anchors.centerIn: parent; text: "추천"; color: Theme.accent
                                                        font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall - 1 } }
                                 }
-                                Text { width: parent.width; elide: Text.ElideMiddle; color: Theme.sub
+                                Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideMiddle; color: Theme.sub
                                        font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
                                        text: row.r.title + (row.r.badges ? "   ·  " + row.r.badges : "") }
                             }
@@ -82,6 +82,7 @@ Item {
                 AppButton { objectName: "winAskNone"; text: "목록에 없음 (작업 멈춤)"; onClicked: controller.answerWindow(root.cardId, "__none__", "") }
             }
             Text {
+                textFormat: Text.PlainText
                 visible: !root.active
                 text: (root.state === "answered" ? "✓ " : "– ") + (root.summary || (root.state === "cancelled" ? "취소됨" : "만료됨"))
                 color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1

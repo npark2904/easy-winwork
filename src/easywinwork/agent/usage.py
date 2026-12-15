@@ -37,6 +37,11 @@ class UsageStore:
         self._db.execute("CREATE TABLE IF NOT EXISTS turn(ts REAL, model TEXT, inp INTEGER, cread INTEGER, cwrite INTEGER,"
                          " outp INTEGER, cost REAL, est INTEGER)")
         self._db.execute("CREATE INDEX IF NOT EXISTS turn_ts ON turn(ts)")
+        # 요청별 기록(G2·G3): 숫자와 정해진 낱말(연결 종류·모델 이름·끝난 모양)만. 대화 내용·창 이름은 넣지 않는다
+        self._db.execute("CREATE TABLE IF NOT EXISTS request(ts REAL, provider TEXT, model TEXT, new_in INTEGER, cread INTEGER,"
+                         " outp INTEGER, model_calls INTEGER, tool_calls INTEGER, last_ctx INTEGER, seconds INTEGER,"
+                         " max_quiet INTEGER, stalls INTEGER, reconnects INTEGER, ended TEXT)")
+        self._db.execute("CREATE INDEX IF NOT EXISTS request_ts ON request(ts)")
         if "part" not in {r[1] for r in self._db.execute("PRAGMA table_info(turn)")}:  # 옛 파일 이전: 한 요청이 모델 둘을 썼을 때 둘째 줄 표시
             self._db.execute("ALTER TABLE turn ADD COLUMN part INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
@@ -62,6 +67,29 @@ class UsageStore:
         for i, (model, u) in enumerate(by_model.items()):
             self.record(model, u, ts, part=1 if i else 0)
 
+    REQUEST_KEEP = 500  # 요청별 기록은 최근 것만 둔다
+
+    def record_meta(self, meta: dict, ts: float | None = None) -> None:
+        """요청 하나의 모양을 남긴다: 모델 호출 수·도구 호출 수·마지막 문맥 크기·걸린 시간·가장 길게 조용했던 시간·무응답·다시 연결 횟수."""
+        def n(k):
+            return int(meta.get(k) or 0)
+
+        with self._lock:
+            self._db.execute("INSERT INTO request VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (ts if ts is not None else time.time(), str(meta.get("provider", ""))[:40], str(meta.get("model", ""))[:80],
+                              n("new_input"), n("cache_read"), n("output"), n("model_calls"), n("tool_calls"), n("last_context"),
+                              n("seconds"), n("max_quiet"), n("stalls"), n("reconnects"), str(meta.get("ended", ""))[:40]))
+            self._db.execute("DELETE FROM request WHERE rowid NOT IN (SELECT rowid FROM request ORDER BY ts DESC LIMIT ?)", (self.REQUEST_KEEP,))
+            self._db.commit()
+
+    def recent_requests(self, limit: int = 10) -> list[dict]:
+        """최근 요청별 기록(새것부터)."""
+        keys = ("ts", "provider", "model", "new_input", "cache_read", "output", "model_calls", "tool_calls", "last_context",
+                "seconds", "max_quiet", "stalls", "reconnects", "ended")
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM request ORDER BY ts DESC LIMIT ?", (int(limit),)).fetchall()
+        return [dict(zip(keys, r)) for r in rows]
+
     def by_model(self, since: float | None = None) -> list[dict]:
         """모델별 합계(요청 수는 그 모델을 쓴 요청 수). 이번 달 등 기간은 since로."""
         q = "SELECT model, COUNT(*), SUM(cost), COALESCE(SUM(inp+cread+cwrite),0), COALESCE(SUM(outp),0) FROM turn" \
@@ -73,16 +101,19 @@ class UsageStore:
     def clear(self) -> None:
         with self._lock:
             self._db.execute("DELETE FROM turn")
+            self._db.execute("DELETE FROM request")
             self._db.commit()
             self._db.execute("VACUUM")
 
     def _agg(self, since: float | None) -> dict:
         q = "SELECT COALESCE(SUM(part=0),0), COALESCE(SUM(inp+cread+cwrite),0), COALESCE(SUM(outp),0), COALESCE(SUM(cost),0), COALESCE(SUM(est),0)," \
-            " COALESCE(SUM(cost IS NULL),0), COALESCE(SUM(cost IS NOT NULL),0) FROM turn" + (" WHERE ts >= ?" if since is not None else "")
+            " COALESCE(SUM(cost IS NULL),0), COALESCE(SUM(cost IS NOT NULL),0), COALESCE(SUM(cread),0) FROM turn" \
+            + (" WHERE ts >= ?" if since is not None else "")
         with self._lock:
-            n, inp, outp, cost, est, unknown, known = self._db.execute(q, (since,) if since is not None else ()).fetchone()
-        return {"requests": n, "input": inp, "output": outp, "cost": float(cost), "estimated": est > 0, "unknown": unknown > 0,
-                "known": known > 0}
+            n, inp, outp, cost, est, unknown, known, cread = self._db.execute(q, (since,) if since is not None else ()).fetchone()
+        # input은 읽은 것 전부(옛 표시와 같은 값). 그중 cache_read는 이미 읽은 대화를 다시 읽은 것, new_input은 새로 읽은 것(G3)
+        return {"requests": n, "input": inp, "new_input": inp - cread, "cache_read": cread, "output": outp, "cost": float(cost),
+                "estimated": est > 0, "unknown": unknown > 0, "known": known > 0}
 
     def summary(self, now: float | None = None) -> dict:
         """오늘·이번 달·전체 합계. 시각은 이 PC의 현지 시간 기준.

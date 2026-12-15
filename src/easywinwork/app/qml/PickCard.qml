@@ -27,8 +27,8 @@ Item {
             x: 16; y: 14; width: card.width - 32; spacing: 10
             RowLayout { spacing: 6
                 Icon { name: "pin"; size: 16; color: Theme.accent }
-                Text { text: "어느 칸인가요?"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fs } }
-            Text { Layout.fillWidth: true; text: root.payload.question || ""; wrapMode: Text.Wrap
+                Text { textFormat: Text.PlainText; text: "어느 칸인가요?"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fs } }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.payload.question || ""; wrapMode: Text.Wrap
                    color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs }
 
             // 1) 후보 목록
@@ -90,7 +90,7 @@ Item {
                 visible: root.active; spacing: 8
                 AppButton { text: "화면에서 직접 찍기"; iconName: "target"; enabled: !controller.picking
                             onClicked: controller.startLivePick(root.cardId, root.payload.program || "") }
-                Text { text: controller.picking ? "대상 창에서 칸을 클릭하세요 (Esc 취소)" : ""
+                Text { textFormat: Text.PlainText; text: controller.picking ? "대상 창에서 칸을 클릭하세요 (Esc 취소)" : ""
                        color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
             }
             // 4) 글로 설명 / 이름 붙이기
@@ -115,6 +115,7 @@ Item {
                 AppButton { text: "해당 없음"; onClicked: controller.pickNone(root.cardId) }
             }
             Text {
+                textFormat: Text.PlainText
                 visible: !root.active
                 text: (root.state === "answered" ? "✓ " : "– ") + (root.summary || (root.state === "cancelled" ? "취소됨" : "만료됨"))
                 color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1

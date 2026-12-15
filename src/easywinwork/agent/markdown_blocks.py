@@ -3,6 +3,9 @@
 화면은 블록마다 따로 그린다(코드·표를 꾸미려고). 글자가 늘어나는 중에는 `final=False`로 부르고,
 **끝나지 않은 마지막 블록**(닫히지 않은 코드 울타리, 아직 이어질 수 있는 표)은 `raw`로 돌려
 원문 그대로 보여 준다. 말이 끝나면(`final=True`) 모두 완성 블록이 된다.
+
+화면이 마크다운으로 그리는 블록(문단·목록·인용·제목·표 칸)의 글은 `safe_inline`을 거친다(그림 문법·HTML 태그 제거, 5차 G1).
+코드·원문(raw) 블록은 화면이 글자 그대로 그리므로 건드리지 않는다.
 """
 from __future__ import annotations
 
@@ -14,6 +17,8 @@ _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 _LIST = re.compile(r"^\s*([-*+]|\d+[.)])\s+")
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+")
 _HR = re.compile(r"^\s{0,3}([-*_])(\s*\1){2,}\s*$")
+_IMAGE = re.compile(r"!\[([^\]\n]*)\]")
+_TAG = re.compile(r"<(?=[A-Za-z/!?])(?!https?://[^\s<>]+>)")
 
 
 @dataclass
@@ -30,6 +35,25 @@ class Block:
     def as_dict(self) -> dict:
         return {"type": self.type, "text": self.text, "complete": self.complete, "lang": self.lang,
                 "rows": self.rows}
+
+
+ZW = "\u200b"  # 폭이 없는 글자: 문법을 끊되 보이는 글은 그대로 둔다
+
+
+def safe_inline(text: str) -> str:
+    """화면이 마크다운으로 그리는 글에서 그림 문법과 HTML 태그를 없앤다(5차 G1).
+
+    AI 글은 데이터다. `![이름](주소)`와 `<img …>`를 그대로 그리면 화면 부품이 그 주소로 스스로 요청을 보내고
+    그림을 원래 크기로 그린다(주소가 `file://서버/…`면 그 서버에 접속한다). 그래서
+    - 모양이 반듯한 그림 문법은 링크(`[그림: 이름](주소)`)로 바꿔 누를 때만 확인 창을 거치게 하고,
+    - 그래도 남는 `![`와 태그를 여는 `<` 뒤에는 **폭이 없는 글자**를 끼워 문법이 되지 못하게 한다.
+    코드 표시(`…`)의 경계를 따지지 않고 글 전체에 똑같이 한다: 경계를 화면 부품과 다르게 읽으면 그 틈으로
+    그림이 살아남는다(독립 검토에서 여섯 가지 모양으로 확인). 끼운 글자는 보이지 않는다. `<https://…>` 자동 링크는 둔다."""
+    if "<" not in text and "![" not in text:
+        return text
+    text = _IMAGE.sub(lambda m: "[그림: %s]" % m.group(1).strip() if m.group(1).strip() else "[그림]", text)
+    text = text.replace("![", "!" + ZW + "[")
+    return _TAG.sub("<" + ZW, text)
 
 
 def _cells(line: str) -> list[str]:
@@ -85,12 +109,12 @@ def split_blocks(text: str, final: bool = True) -> list[Block]:
                 out.append(Block("raw", "\n".join(lines[i:j]), False))
             else:
                 w = len(rows[0])
-                rows = [(r + [""] * w)[:w] for r in rows]
+                rows = [[safe_inline(c) for c in (r + [""] * w)[:w]] for r in rows]
                 out.append(Block("table", "\n".join(lines[i:j]), True, rows=rows))
             i = j
             continue
         if _HEADING.match(ln):
-            out.append(Block("heading", ln.strip()))
+            out.append(Block("heading", safe_inline(ln.strip())))
             i += 1
             continue
         if _HR.match(ln):
@@ -101,14 +125,14 @@ def split_blocks(text: str, final: bool = True) -> list[Block]:
             j = i
             while j < n and lines[j].lstrip().startswith(">"):
                 j += 1
-            out.append(Block("quote", "\n".join(lines[i:j])))
+            out.append(Block("quote", safe_inline("\n".join(lines[i:j]))))
             i = j
             continue
         if _LIST.match(ln):
             j = i
             while j < n and lines[j].strip() and (_LIST.match(lines[j]) or lines[j].startswith(("  ", "\t"))):
                 j += 1
-            out.append(Block("list", "\n".join(lines[i:j])))
+            out.append(Block("list", safe_inline("\n".join(lines[i:j]))))
             i = j
             continue
         j = i  # 문단: 빈 줄이나 다른 블록이 시작되기 전까지
@@ -116,6 +140,6 @@ def split_blocks(text: str, final: bool = True) -> list[Block]:
                 j > i and (_FENCE.match(lines[j]) or _HEADING.match(lines[j]) or _is_table_start(lines, j)
                            or _LIST.match(lines[j]) or lines[j].lstrip().startswith(">") or _HR.match(lines[j]))):
             j += 1
-        out.append(Block("para", "\n".join(lines[i:j])))
+        out.append(Block("para", safe_inline("\n".join(lines[i:j]))))
         i = j
     return out

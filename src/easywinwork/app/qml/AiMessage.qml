@@ -25,7 +25,7 @@ Item {
         width: 26; height: 26; radius: 13
         color: Theme.avatarBg
         border.width: Theme.aiCard ? 1 : 0; border.color: Theme.border
-        Text { anchors.centerIn: parent; text: "E"; color: Theme.avatarFg; font.bold: true
+        Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "E"; color: Theme.avatarFg; font.bold: true
                font.family: Theme.fontFamily; font.pixelSize: 13 }
     }
     HoverHandler { id: hov }
@@ -36,6 +36,7 @@ Item {
         width: root.width - 40 - 2 * root.pad
         spacing: 8
         Text {
+            textFormat: Text.PlainText
             visible: root.streaming && (!root.blocksModel || root.blocksModel.count === 0)
             text: "생각하는 중…"
             Layout.topMargin: 3

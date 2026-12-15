@@ -18,7 +18,7 @@ Dialog {
     property var programs: []
     property var guides: []
     background: Rectangle { radius: Theme.radiusCard; color: Theme.panel; border.color: Theme.border }
-    header: Text { text: "프로그램별 가이드"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
+    header: Text { textFormat: Text.PlainText; text: "프로그램별 가이드"; padding: 16; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text; font.family: Theme.fontFamily }
 
     function openFor(a) { app = a || ""; open() }
     function reload() {
@@ -34,7 +34,7 @@ Dialog {
         spacing: 14
         ColumnLayout {   // 왼쪽: 써 본 프로그램·사이트
             Layout.preferredWidth: 230; Layout.fillHeight: true; spacing: 6
-            Text { text: "써 본 프로그램·사이트"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+            Text { textFormat: Text.PlainText; text: "써 본 프로그램·사이트"; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
             ListView {
                 id: plist
                 objectName: "guidePrograms"
@@ -49,14 +49,14 @@ Dialog {
                     Accessible.name: modelData.app + ", " + modelData.kindLabel + ", 가이드 " + modelData.guides + "건"
                     Column {
                         id: pcol; x: 10; y: 6; width: parent.width - 20; spacing: 1
-                        Text { width: parent.width; text: modelData.app; elide: Text.ElideRight; color: Theme.text; font.bold: modelData.app === dlg.app
+                        Text { textFormat: Text.PlainText; width: parent.width; text: modelData.app; elide: Text.ElideRight; color: Theme.text; font.bold: modelData.app === dlg.app
                                font.pixelSize: Theme.fs - 1; font.family: Theme.fontFamily }
-                        Text { width: parent.width; elide: Text.ElideRight; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
+                        Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
                                text: modelData.kindLabel + " · 가이드 " + modelData.guides + "건" + (modelData.last ? " · " + modelData.last : "") }
                     }
                     MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: dlg.app = modelData.app }
                 }
-                Text { visible: plist.count === 0; anchors.centerIn: parent; width: plist.width - 20; wrapMode: Text.Wrap
+                Text { textFormat: Text.PlainText; visible: plist.count === 0; anchors.centerIn: parent; width: plist.width - 20; wrapMode: Text.Wrap
                        horizontalAlignment: Text.AlignHCenter; color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall
                        text: "아직 써 본 프로그램이 없습니다.\n창을 추가해 요청하면 여기에 생깁니다." }
             }
@@ -64,9 +64,9 @@ Dialog {
         Rectangle { Layout.fillHeight: true; width: 1; color: Theme.border }
         ColumnLayout {   // 오른쪽: 고른 프로그램의 가이드
             Layout.fillWidth: true; Layout.fillHeight: true; spacing: 8
-            Text { Layout.fillWidth: true; text: dlg.app !== "" ? dlg.app : "프로그램을 고르세요"; elide: Text.ElideRight
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: dlg.app !== "" ? dlg.app : "프로그램을 고르세요"; elide: Text.ElideRight
                    font.bold: true; color: Theme.text; font.pixelSize: Theme.fs + 1; font.family: Theme.fontFamily }
-            Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                    text: "이 프로그램 창을 쓸 때 AI가 요청 앞에서 먼저 보는 메모입니다(화면은 매번 다시 읽음). 되는 방법을 한 줄에 하나씩 쓰세요. 예: - 모두 바꾸기: Ctrl+H 창에서 … → 확인 방법" }
             ListView {
                 id: glist
@@ -78,9 +78,9 @@ Dialog {
                     width: glist.width; height: gcol.implicitHeight + 14; radius: Theme.radius; color: Theme.toolBg
                     Column {
                         id: gcol; x: 10; y: 7; width: parent.width - 150; spacing: 3
-                        Text { width: parent.width; wrapMode: Text.Wrap; text: modelData.note; color: Theme.text
+                        Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.Wrap; text: modelData.note; color: Theme.text
                                font.pixelSize: Theme.fs - 1; font.family: Theme.fontFamily }
-                        Text { width: parent.width; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
+                        Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
                                text: (modelData.version ? "버전 " + modelData.version + " · " : "") + modelData.source }
                     }
                     Row {
@@ -90,11 +90,11 @@ Dialog {
                         AppButton { text: "지우기"; danger: true; onClicked: { learn.deleteRule(modelData.id); dlg.reload() } }
                     }
                 }
-                Text { visible: glist.count === 0 && dlg.app !== ""; anchors.centerIn: parent; text: "이 프로그램의 가이드가 아직 없습니다."
+                Text { textFormat: Text.PlainText; visible: glist.count === 0 && dlg.app !== ""; anchors.centerIn: parent; text: "이 프로그램의 가이드가 아직 없습니다."
                        color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
             }
             Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
-            Text { text: dlg.editId ? "가이드 고치기" : "가이드 추가"; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
+            Text { textFormat: Text.PlainText; text: dlg.editId ? "가이드 고치기" : "가이드 추가"; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
             ScrollView {
                 Layout.fillWidth: true; Layout.preferredHeight: 110
                 TextArea {
@@ -107,11 +107,11 @@ Dialog {
                     background: Rectangle { radius: Theme.radius; color: Theme.bg; border.color: noteF.activeFocus ? Theme.accent : Theme.border }
                 }
             }
-            Text { visible: dlg.error !== ""; text: dlg.error; color: Theme.danger; wrapMode: Text.Wrap; Layout.fillWidth: true
+            Text { textFormat: Text.PlainText; visible: dlg.error !== ""; text: dlg.error; color: Theme.danger; wrapMode: Text.Wrap; Layout.fillWidth: true
                    font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: noteF.text.length + " / 600자"; color: noteF.text.length > 600 ? Theme.danger : Theme.sub
+                Text { textFormat: Text.PlainText; text: noteF.text.length + " / 600자"; color: noteF.text.length > 600 ? Theme.danger : Theme.sub
                        font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall }
                 AppButton { text: "새로 쓰기"; visible: dlg.editId !== ""; onClicked: dlg.clearForm() }
                 Item { Layout.fillWidth: true }

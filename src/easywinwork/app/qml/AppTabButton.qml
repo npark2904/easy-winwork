@@ -8,6 +8,7 @@ TabButton {
     font.pixelSize: Theme.fs
     padding: 8
     contentItem: Text {
+        textFormat: Text.PlainText
         text: t.text; font: t.font; elide: Text.ElideRight
         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
         color: t.checked ? Theme.text : Theme.sub

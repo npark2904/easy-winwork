@@ -40,9 +40,9 @@ ColumnLayout {
     }
     Timer { interval: 1000; repeat: true; running: g.active; onTriggered: g.refresh() }
 
-    Text { text: "내 브라우저에 연결하기 — 한 번만 설정"; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text
+    Text { textFormat: Text.PlainText; text: "내 브라우저에 연결하기 — 한 번만 설정"; font.bold: true; font.pixelSize: Theme.fsTitle; color: Theme.text
            font.family: Theme.fontFamily; Layout.fillWidth: true; wrapMode: Text.Wrap }
-    Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+    Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
            text: "평소 쓰는 브라우저(로그인된 상태 그대로)를 AI가 조작하려면 브라우저 설정에서 허용 스위치를 한 번 켜야 합니다. "
                  + "이 스위치는 브라우저의 보안 장치라 앱이 대신 켜지 않습니다." }
 
@@ -59,7 +59,7 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true; radius: Theme.radius; implicitHeight: stateText.implicitHeight + 16
         color: g.bstate === "ready" ? Theme.accentWeak : (g.bstate === "need_setup" || g.bstate === "not_running") ? Theme.toolBg : Theme.warnBg
-        Text { id: stateText; objectName: "guideState"; anchors.fill: parent; anchors.margins: 8; wrapMode: Text.Wrap
+        Text { textFormat: Text.PlainText; id: stateText; objectName: "guideState"; anchors.fill: parent; anchors.margins: 8; wrapMode: Text.Wrap
                font.family: Theme.fontFamily; font.pixelSize: Theme.fs
                color: g.bstate === "ready" ? Theme.ok : (g.bstate === "need_setup" || g.bstate === "not_running") ? Theme.text : Theme.warn
                text: (g.bstate === "ready" ? "✓ " : "") + (g.row ? g.row.name + ": " + g.row.text : "Chrome 또는 Edge가 설치되어 있지 않습니다") }
@@ -69,7 +69,7 @@ ColumnLayout {
     ColumnLayout {
         visible: g.bstate === "need_setup" || g.bstate === "not_running"
         Layout.fillWidth: true; spacing: 8
-        Text { text: "① 브라우저를 열고 설정 페이지로 가세요"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
+        Text { textFormat: Text.PlainText; text: "① 브라우저를 열고 설정 페이지로 가세요"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
         RowLayout {
             Layout.fillWidth: true; spacing: 8
             AppButton { objectName: "guideOpen"; text: "브라우저 열기"; onClicked: controller.launchBrowser(g.row.kind) }
@@ -77,28 +77,28 @@ ColumnLayout {
                            font.family: Theme.fontFamily }
             AppButton { objectName: "guideCopy"; text: "주소 복사"; onClicked: controller.copyText(addr.text) }
         }
-        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                text: "브라우저의 주소창에 복사한 주소를 붙여넣고 Enter를 누르세요(보안 때문에 앱이 이 페이지를 대신 열 수 없습니다)." }
 
-        Text { text: "② 아래 항목의 체크 상자를 켜세요"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
+        Text { textFormat: Text.PlainText; text: "② 아래 항목의 체크 상자를 켜세요"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
         Rectangle {  // 브라우저에 보이는 화면 모양
             Layout.fillWidth: true; implicitHeight: shot.implicitHeight + 20; radius: Theme.radius; color: Theme.panel
             border.color: Theme.line2
             ColumnLayout {
                 id: shot; anchors.fill: parent; anchors.margins: 10; spacing: 4
-                Text { text: "Remote debugging"; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
+                Text { textFormat: Text.PlainText; text: "Remote debugging"; font.bold: true; color: Theme.text; font.family: Theme.fontFamily }
                 RowLayout {
                     spacing: 8
                     Rectangle { width: 16; height: 16; radius: 3; color: Theme.accent
-                                Text { anchors.centerIn: parent; text: "✓"; color: Theme.accentInk; font.pixelSize: 12 } }
-                    Text { text: "Allow remote debugging for this browser instance"; color: Theme.text; font.family: Theme.fontFamily }
+                                Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "✓"; color: Theme.accentInk; font.pixelSize: 12 } }
+                    Text { textFormat: Text.PlainText; text: "Allow remote debugging for this browser instance"; color: Theme.text; font.family: Theme.fontFamily }
                 }
-                Text { text: "(한국어 화면에서는 \"이 브라우저 인스턴스에 원격 디버깅 허용\")"; color: Theme.sub; font.pixelSize: Theme.fsSmall
+                Text { textFormat: Text.PlainText; text: "(한국어 화면에서는 \"이 브라우저 인스턴스에 원격 디버깅 허용\")"; color: Theme.sub; font.pixelSize: Theme.fsSmall
                        font.family: Theme.fontFamily }
             }
         }
-        Text { text: "③ 이 창으로 돌아오면 자동으로 확인합니다"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
-        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
+        Text { textFormat: Text.PlainText; text: "③ 이 창으로 돌아오면 자동으로 확인합니다"; color: Theme.text; font.bold: true; font.family: Theme.fontFamily }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                text: "켜면 이 화면이 저절로 다음 단계로 넘어갑니다(다시 누를 단추는 없습니다). 끄려면 같은 페이지에서 체크를 해제하세요." }
     }
 
@@ -107,12 +107,12 @@ ColumnLayout {
         objectName: "guideAllow"
         visible: g.waiting
         Layout.fillWidth: true; radius: Theme.radius; implicitHeight: allowText.implicitHeight + 16; color: Theme.warnBg
-        Text { id: allowText; anchors.fill: parent; anchors.margins: 8; wrapMode: Text.Wrap; color: Theme.warn; font.family: Theme.fontFamily
+        Text { textFormat: Text.PlainText; id: allowText; anchors.fill: parent; anchors.margins: 8; wrapMode: Text.Wrap; color: Theme.warn; font.family: Theme.fontFamily
                text: "④ 브라우저에 '원격 디버깅을 허용하시겠습니까?' 창이 뜹니다. 여기서 허용을 눌러 주세요. 연결되는 동안 브라우저 위쪽에 '자동화 소프트웨어가 제어 중' 띠가 보입니다.\n이 창은 브라우저의 보안 장치라 연결할 때마다(브라우저를 껐다 켠 뒤에도) 다시 뜨며, 앱이 대신 누를 수 없습니다." }
     }
-    Text { visible: controller.myBrowserState === "error"; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.danger
+    Text { textFormat: Text.PlainText; visible: controller.myBrowserState === "error"; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.danger
            font.family: Theme.fontFamily; text: "연결하지 못했습니다: " + controller.myBrowserMessage }
-    Text { visible: g.bstate === "ready" && g.pendingHwnd === 0 && !g.waiting; Layout.fillWidth: true; wrapMode: Text.Wrap
+    Text { textFormat: Text.PlainText; visible: g.bstate === "ready" && g.pendingHwnd === 0 && !g.waiting; Layout.fillWidth: true; wrapMode: Text.Wrap
            color: Theme.sub; font.family: Theme.fontFamily
            text: "이제 '창 추가'에서 이 브라우저의 창을 고르고 '조작으로 추가'를 누르면 연결합니다(그때 브라우저에 허용 창이 한 번 뜹니다)." }
 

@@ -206,11 +206,13 @@ def s_stream_history(tmp):
     assert changed  # 기록 직후 사용량 화면에 알린다(설정 창을 열어 둔 채로도 바뀜)
     assert card["state"] == "answered" and "B" in card["summary"]
     assert [it["text"] for it in ctl.chat.items if it["kind"] == "ai"][-1] == "선택: B"
-    assert "footer" in kinds(ctl) and "입력 150" in ctl.statusText
+    assert "footer" in kinds(ctl) and "새 입력 100 · 다시 읽음 50" in ctl.statusText  # 새로 읽은 것과 다시 읽은 것을 나눠 보인다(G3)
     # 사용 통계: 요청 한 건이 숫자로 기록되고 설정 창에 오늘·이번 달·전체가 나온다('이번 달 예상'은 없앰, F16)
     rows = ctl.usageRows
-    assert [r["label"] for r in rows] == ["오늘", "이번 달", "전체"], rows
-    assert "요청 1회" in rows[0]["text"] and "입력 150" in rows[0]["text"] and "출력 20" in rows[0]["text"] and "원)" in rows[0]["text"]
+    assert [r["label"] for r in rows] == ["오늘", "이번 달", "전체", "최근 요청"], rows
+    assert "다시 읽음 50" in rows[0]["text"]
+    assert "모델 호출 2회" in rows[3]["text"] and "도구 0회" in rows[3]["text"]  # 지난 요청의 호출 수를 다시 볼 수 있다(G3)
+    assert "요청 1회" in rows[0]["text"] and "새 입력 100" in rows[0]["text"] and "출력 20" in rows[0]["text"] and "원)" in rows[0]["text"]
     ctl.setSetting("usd_krw", 1500)
     assert ctl.settingsMap["usd_krw"] == 1500
     # 대화가 길어져도 앱은 띠·정리 단추를 띄우지 않는다(CLI가 스스로 정리, R2). 큰 사용량이 와도 대화는 그대로
@@ -2169,6 +2171,206 @@ def s_guide_info(tmp):
     pump(lambda: g.property("visible") and not r.property("visible"), what="규칙 사전에서 가이드 화면")
     check_qml(gui)
     ctl.shutdown()
+
+def s_activity(tmp):
+    """5차 G2: 지금 무엇을 기다리는지 한 줄로 보인다(생각 중 / 도구 실행 중 / 승인·답 대기 / AI 응답을 기다리는 중 · 흐른 시간).
+    중지하면 다음 요청 앞에 알림을 붙이도록 실행층에 알리고, 무응답으로 다시 연결한 일은 파일에 남긴다."""
+    import types
+
+    gui, ctl = make_gui(tmp)
+    seen, gate = {}, {}
+    stops = []
+    ctl.session.execu = types.SimpleNamespace(note_user_stop=lambda: stops.append(1), note_closed=lambda *a: None,
+                                              reset_approvals=lambda: None)
+    line = gui.window.findChild(QObject, "activityLine")
+    assert line is not None and not line.property("visible") and ctl.activity == ""
+
+    def snap(name):
+        for _ in range(8):
+            QCoreApplication.processEvents()
+            time.sleep(0.01)
+        seen[name] = (ctl.activity, bool(line.property("visible")))
+
+    async def step(name):
+        gate[name] = False
+        while not gate[name]:
+            await asyncio.sleep(0.01)
+
+    async def script(r, text, images):
+        io = ctl.io
+        await step("think")
+        io.event(E.make(E.TOOL_START, name="get_state", args={}))
+        await step("tool")
+        io.event(E.make(E.TOOL_END, name="get_state", ok=True, elapsed=0.1, summary="ok"))
+        io.event(E.make(E.AI_WAIT, seconds=72))
+        await step("wait")
+        io.event(E.make(E.AI_WAIT, seconds=0))
+        await step("back")
+        io.event(E.make(E.AI_STALL, provider="antigravity_cli", clues=["E 00:18:13 rpc.go:77 deadline exceeded"]))
+        t = asyncio.create_task(asyncio.to_thread(io.approve, "등록할까요?", ["a: 1"]))
+        await step("approve")
+        io.decide(io.broker.active_ids()[0], True)
+        await t
+        t = asyncio.create_task(asyncio.to_thread(io.ask, "어느 쪽?", ["A", "B"]))
+        await step("ask")
+        io.answer(io.broker.active_ids()[0], "A")
+        await t
+        await step("hang")
+
+    def go(name, cond=lambda: True):
+        pump(lambda: name in gate and cond(), what=name)
+        snap(name)
+        gate[name] = True
+
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    ctl.send("일해줘")
+    go("think")
+    go("tool", lambda: ctl.activity.startswith("도구 실행 중"))
+    go("wait", lambda: ctl.activity.startswith("AI 응답"))
+    go("back", lambda: ctl.activity == "AI가 생각하는 중")
+    go("approve", lambda: bool(ctl.io.broker.active_ids()) and ctl.activity.startswith("승인"))
+    go("ask", lambda: bool(ctl.io.broker.active_ids()) and ctl.activity.startswith("답"))
+    pump(lambda: "hang" in gate, what="마지막 단계")
+    assert seen["think"] == ("AI가 생각하는 중", True), seen
+    assert seen["tool"][0].startswith("도구 실행 중: ") and seen["wait"] == ("AI 응답을 기다리는 중 · 1분 12초째", True), seen
+    assert seen["back"][0] == "AI가 생각하는 중" and seen["approve"][0] == "승인을 기다리는 중" and seen["ask"][0] == "답을 기다리는 중", seen
+    shot(gui, "activity")
+    ctl.stop()
+    gate["hang"] = True
+    pump(lambda: not ctl.busy, what="중지 후 종료")
+    assert stops == [1]  # 다음 요청 앞에 '직전 작업은 사용자가 중지했습니다'를 붙이게 실행층에 알렸다
+    for _ in range(8):
+        QCoreApplication.processEvents()
+    assert ctl.activity == "" and not line.property("visible")
+    log = (tmp / "logs" / "ai_stall.log").read_text(encoding="utf-8")
+    assert "antigravity_cli 무응답으로 다시 연결" in log and "rpc.go:77 deadline exceeded" in log
+    ctl.stop()  # 일하지 않을 때의 중지는 알리지 않는다
+    assert stops == [1]
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def _hit_server():
+    """요청을 세는 로컬 서버(이 시험만 쓴다). (주소 앞부분, 받은 경로 목록, 서버)를 돌려준다."""
+    import base64
+    import http.server
+    import threading
+
+    hits: list[str] = []
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png)))
+            self.end_headers()
+            self.wfile.write(png)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return "http://127.0.0.1:%d" % srv.server_address[1], hits, srv
+
+
+def _walk(item, out=None):
+    out = [] if out is None else out
+    out.append(item)
+    for ch in item.childItems():
+        _walk(ch, out)
+    return out
+
+
+def s_hostile_text(tmp):
+    """5차 G1: 바깥에서 온 글(AI 답·승인 카드의 코드 줄·질문·창 제목)에 그림 문법과 태그가 있어도
+    화면이 스스로 요청을 보내지 않고, 글자 그대로 보이며, 부품 너비를 넘지 않는다."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine, QQmlExpression
+
+    base, hits, srv = _hit_server()
+    bad = '<img src="%s/%s.png" width="1600" height="900"> <b>굵게</b>'
+    gui, ctl = make_gui(tmp)
+    client = FakeClient()
+    ctl.session.targets.extend([Target((bad % (base, "chip")) + " - 브라우저", client, "d", generic=True, title=bad % (base, "title"), hwnd=1)])
+    ctl._refresh_use()
+    ctl._title = bad % (base, "conv")
+    ctl.titleChanged.emit()
+    # 닫힌 태그(<img …/>)여야 화면 부품이 거르지 않았을 때 실제로 그림이 된다. 끝의 세 줄은 독립 검토에서 살아남았던 모양
+    md = ("답 ![도표](%s/md.png) 과 <img src=\"%s/mdhtml.png\"/>\n\n| 칸 | 값 |\n|---|---|\n| ![c](%s/cell.png) | <img src=\"%s/cellhtml.png\"/> |\n\n"
+          "- 목록 ![l](%s/list.png)\n\n> 인용 <img src=\"%s/quote.png\"/>\n\n"
+          "!![겹침](%s/bang.png) ![이름 `코드` 끝](%s/span.png) \\`<img src=\"%s/esc.png\"/>\\`" % ((base,) * 9))
+    for ev in [
+        E.make(E.TURN_START, turn_id="t1", text=bad % (base, "user"), attachments=[{"name": bad % (base, "att")}]),
+        E.make(E.TOOL_START, name="web_run", args={"description": bad % (base, "toolarg")}),
+        E.make(E.TOOL_END, name="web_run", ok=True, elapsed=0.1, summary=bad % (base, "toolsum")),
+        E.make(E.TEXT, text=md),
+        E.make(E.ASK, card_id="c1", question=bad % (base, "ask"), options=[bad % (base, "opt1"), "보통 답"]),
+        E.make(E.PICK, card_id="c2", question=bad % (base, "pick"), reason="not_found", kind="field", program="mockapp",
+               candidates=[{"id": "w:1", "label": bad % (base, "cand"), "kind": "edit", "value": bad % (base, "candval")}]),
+        E.make(E.APPROVE, card_id="c3", title=bad % (base, "aptitle"), danger=True,
+               lines=["const html = '<img src=\"%s/card.png\">'; hid.dispatchEvent(new ClipboardEvent('paste'))" % base,
+                      bad % (base, "line2"), "<img src='%s/line3.png'>" % base]),
+        E.make(E.NOTICE, level="warn", text=bad % (base, "notice")),
+        E.make(E.ERROR, text=bad % (base, "error")),
+    ]:
+        ctl._apply(ev)
+    for _ in range(100):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    shot(gui, "hostile_text")
+    check_qml(gui)
+    assert hits == [], "화면이 스스로 요청을 보냈다: %r" % hits
+    # 보이는 글 부품은 모두 글자 그대로 형식이고(Text 0), 마크다운(3)은 TextEdit뿐이다. 그림 때문에 넓어진 것이 없다
+    items = _walk(gui.window.contentItem())
+    texts = [it for it in items if it.metaObject().className().startswith("QQuickText")
+             and "Edit" not in it.metaObject().className() and "Input" not in it.metaObject().className()
+             and "Field" not in it.metaObject().className() and "Area" not in it.metaObject().className()]
+    assert len(texts) > 40, len(texts)
+    def fmt(it):  # 열거형은 파이썬으로 바로 못 읽어 QML 식으로 숫자로 바꿔 읽는다
+        v = QQmlExpression(gui.engine.rootContext(), it, "textFormat + 0").evaluate()
+        return int(v[0] if isinstance(v, tuple) else v)
+
+    wrong = [(it.objectName(), str(it.property("text"))[:40]) for it in texts if fmt(it) != 0]
+    assert not wrong, wrong
+    shown = [it for it in texts if "<img" in str(it.property("text") or "")]
+    assert len(shown) >= 6, len(shown)  # 사용자 글·질문·카드 제목·코드 줄·알림 등에서 태그가 글자로 보인다
+    win_w = gui.window.width()
+    wide = [(it.metaObject().className(), round(float(it.property("paintedWidth") or 0)), str(it.property("text"))[:30])
+            for it in items if it.metaObject().className().startswith("QQuickText") and float(it.property("paintedWidth") or 0) > win_w]
+    assert not wide, wide
+    tall = [(round(float(it.property("paintedHeight") or 0)), str(it.property("text"))[:30]) for it in shown
+            if float(it.property("paintedHeight") or 0) > 400]
+    assert not tall, tall
+    # 툴팁의 공용 부품도 글자 그대로
+    tip_fmt = QQmlExpression(QQmlEngine.contextForObject(gui.window), gui.window,
+                             "inputBar.ToolTip.toolTip.contentItem.textFormat + 0").evaluate()
+    tip_fmt = tip_fmt[0] if isinstance(tip_fmt, tuple) else tip_fmt
+    assert int(tip_fmt) == 0, tip_fmt
+    # 둘째 방어선: 서식 글 부품이 실수로 생겨도 화면 엔진은 바깥에 요청을 보내지 못한다
+    qml = ('import QtQuick\nItem { width: 300; height: 100\n Text { textFormat: Text.RichText; text: "<img src=\\"%s/engine.png\\">" }\n'
+           ' Image { source: "%s/image.png" } }' % (base, base))
+    comp = QQmlComponent(gui.engine)
+    comp.setData(qml.encode("utf-8"), QUrl("file:///probe.qml"))
+    obj = comp.create()
+    assert obj is not None, comp.errorString()
+    for _ in range(80):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    assert hits == [], "화면 엔진이 요청을 보냈다(차단이 듣지 않음): %r" % hits
+    # 이 시험이 실제로 잡아내는지: 차단이 없는 새 엔진에서는 같은 부품이 요청을 보낸다
+    free = QQmlEngine()
+    comp2 = QQmlComponent(free)
+    comp2.setData(qml.encode("utf-8"), QUrl("file:///probe.qml"))
+    obj2 = comp2.create()
+    assert obj2 is not None, comp2.errorString()
+    pump(lambda: len(hits) >= 1, 8, "차단 없는 엔진의 요청(시험이 살아 있는지)")
+    srv.shutdown()
+    ctl.shutdown()
+
 
 if __name__ == "__main__":
     tmp = Path(tempfile.mkdtemp(prefix="eww-ui-"))

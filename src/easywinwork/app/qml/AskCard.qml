@@ -21,8 +21,8 @@ Item {
             x: 16; y: 14; width: card.width - 32; spacing: 10
             RowLayout { spacing: 6
                 Icon { name: "help"; size: 16; color: Theme.accent }
-                Text { text: "질문"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fs } }
-            Text { Layout.fillWidth: true; text: root.payload.question || ""; wrapMode: Text.Wrap
+                Text { textFormat: Text.PlainText; text: "질문"; color: Theme.accent; font.bold: true; font.family: Theme.fontFamily; font.pixelSize: Theme.fs } }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.payload.question || ""; wrapMode: Text.Wrap
                    color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs }
             Flow {
                 Layout.fillWidth: true; spacing: 8; visible: root.active
@@ -44,6 +44,7 @@ Item {
                             onClicked: controller.answer(root.cardId, free.text) }
             }
             Text {
+                textFormat: Text.PlainText
                 visible: !root.active
                 text: (root.state === "answered" ? "✓ " : "– ") + (root.summary || (root.state === "cancelled" ? "취소됨" : "만료됨"))
                 color: Theme.sub; font.family: Theme.fontFamily; font.pixelSize: Theme.fsSmall + 1

@@ -617,6 +617,12 @@ class AgentSession:
             execu._howto_sent.clear()  # 작업 요령도 새 연결에 다시 싣는다
         else:
             execu = ToolExecutor(self.targets, self.io)
+        from .liveness import Liveness
+
+        if getattr(execu, "live", None) is None:  # AI 무응답 감지(G2): 두 연결이 같은 시계를 쓴다
+            execu.live = Liveness(execu)
+        execu.live.notice_after = float(max(5, self.settings.ai_quiet_notice_s))
+        execu.live.ask_after = float(max(execu.live.notice_after + 5, self.settings.ai_quiet_ask_s))
         execu.allow_screenshots = self.settings.allow_screenshots
         execu.preapprove_plan = self.settings.preapprove_plan
         execu.approval_level = getattr(self.settings, "approval_level", "normal")
