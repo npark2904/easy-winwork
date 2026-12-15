@@ -191,6 +191,15 @@ def test_attach_real_browser_window_scope(running):
         assert titles and all("웹 시험 페이지" in t for t in titles), titles
         # 번호를 알아낼 수 없는 다른 창 탭은 직접 지정해도 거절된다
         assert tb.call("web_use_tab", {"tab": 99})["error"]["code"] == "no_tab"
+        # 고른 창의 탭이 연 새 창(팝업)은 '연 탭' 정보로 확인해 같이 다룬다(2026-12-15)
+        tid = bridge._targets()[0]["id"]
+        sid = bridge._root.call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+        bridge._root.call("Runtime.evaluate", {"expression": "window.open(location.href + '?popup', '_blank', 'popup,width=400,height=300')",
+                                               "userGesture": True}, session=sid)
+        time.sleep(1.5)
+        st2 = tb.call("web_state")
+        assert len(st2["tabs"]) == len(st["tabs"]) + 1 and st2.get("adopted_windows"), st2
+        assert all("다른 창 탭" not in t["title"] for t in st2["tabs"])  # 앞에서 만든(연 탭이 없는) 다른 창은 여전히 빠짐
         # 일반 흐름: 스냅샷 → 입력(승인 후) → 검증
         sn = tb.call("web_snapshot")
         assert sn["ok"]
@@ -490,3 +499,30 @@ def test_tab_dragged_to_another_window_leaves_the_chosen_window():
     assert {t["id"] for t in b._targets()} == {"A", "B"}
     where["B"], where["C"] = 2, 1  # B를 다른 창으로, C를 고른 창으로
     assert {t["id"] for t in b._targets()} == {"A", "C"}
+
+
+def test_window_opened_by_chosen_tab_is_adopted_but_existing_windows_are_not():
+    """2026-12-15: 고른 창(1)의 탭 A가 연 새 창(3)은 같이 다루고, 연결 때 이미 있던 창(2)과 연 탭이 없는 새 창(4)은 다루지 않는다."""
+    tabs = {"A": (1, ""), "B": (2, "")}
+
+    class Root(FakeRoot):
+        def call(self, method, params=None, timeout=20.0, session=None):
+            if method == "Target.getTargets":
+                return {"targetInfos": [{"targetId": t, "type": "page", "title": t, "url": "https://example.test/" + t, "openerId": o}
+                                        for t, (w, o) in tabs.items()]}
+            if method == "Browser.getWindowForTarget":
+                return {"windowId": tabs[params["targetId"]][0], "bounds": {}}
+            return {}
+
+    b = M.MyBrowserBridge(1, "/devtools/browser/a", window_id=1)
+    b._root = Root()
+    assert {t["id"] for t in b._targets()} == {"A"}
+    tabs["P"] = (3, "A")  # A가 연 팝업 창
+    tabs["Q"] = (4, "")  # 사용자가 따로 연 새 창
+    tabs["R"] = (2, "A")  # A가 열었지만 원래 있던 창(2)에 들어간 탭 → 창 2 전체를 넘겨받지 않게, 새 창만
+    got = {t["id"] for t in b._targets()}
+    assert "P" in got and "Q" not in got and b.adopted == ["P"], (got, b.adopted)
+    assert "B" not in got
+    tabs["S"] = (5, "P")  # 팝업이 또 연 창
+    assert "S" in {t["id"] for t in b._targets()}
+

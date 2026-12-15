@@ -539,6 +539,44 @@ def give_foreground(h) -> bool:
     return fg() == h
 
 
+def parent_pid(pid: int) -> int:
+    """프로세스의 부모 프로세스 번호(모르면 0). 새 창을 '우리 대상 프로그램이 실행한 프로그램'인지 볼 때 쓴다."""
+    class PE(ctypes.Structure):
+        _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ProcessID", wt.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD), ("th32ParentProcessID", wt.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wt.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+    k32 = ctypes.windll.kernel32
+    k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+    snap = k32.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == wt.HANDLE(-1).value:
+        return 0
+    try:
+        e = PE()
+        e.dwSize = ctypes.sizeof(PE)
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            if e.th32ProcessID == pid:
+                return int(e.th32ParentProcessID)
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(snap)
+    return 0
+
+
+def app_windows() -> dict[int, tuple[int, str]]:
+    """보이는 제목 있는 최상위 창 {hwnd: (pid, 제목)}. 작은 창·도구 창은 뺀다(새 창 알아보기용, 가벼움)."""
+    out = {}
+    for h in top_windows(None, visible_only=True):
+        t = caption(h)
+        if not t:
+            continue
+        x, y, cw, ch = rect(h)
+        if cw < 120 or ch < 80:
+            continue
+        out[h] = (pid_of(h), t)
+    return out
+
+
 # ---------------------------------------------------------------- 사용자 입력 감지
 def last_input_tick() -> int:
     """마지막 키보드·마우스 입력 시각(GetTickCount 기준 ms)."""

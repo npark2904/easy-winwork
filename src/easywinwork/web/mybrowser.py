@@ -217,6 +217,11 @@ class MyBrowserBridge(CdpBridge):
         self.title_fn = title_fn  # 고른 창의 지금 제목(활성 탭을 알아내는 데 쓴다)
         self.rect_fn = rect_fn  # 고른 창의 화면 위치(제목이 같은 창이 여럿일 때 구별)
         self.window_id = window_id
+        # 고른 창의 탭이 연 새 창(팝업·새 창으로 열린 링크): 브라우저가 알려 주는 '연 탭'(openerId)으로 확인해 같이 다룬다(2026-12-15).
+        # 연결할 때 이미 있던 창은 넣지 않는다(사용자의 다른 창).
+        self.extra_windows: set[int] = set()
+        self._known_tabs: set[str] | None = None
+        self.adopted: list[str] = []  # 새로 넣은 창의 탭 제목(도구 결과로 한 번 알림)
         self._root: Cdp | None = None
         self.owns_connection = True  # False면 여러 창이 함께 쓰는 연결: close()가 끊지 않는다
         self._win_of: dict[str, int] = {}
@@ -228,6 +233,12 @@ class MyBrowserBridge(CdpBridge):
         """연결을 열고 고른 창을 정한다."""
         self.open(wait)
         self._select_window()
+        try:
+            allp = self._all_pages(internal=True)  # 연결 때 이미 있던 탭(사용자의 다른 창 포함)
+            self._known_tabs = None
+            self._adopt_opened(allp, {t["id"]: self._window_of(t["id"], fresh=True) for t in allp})
+        except Exception:  # noqa: BLE001 - 첫 도구 호출 때 다시 기억한다
+            self._known_tabs = None
 
     @property
     def connection(self) -> Cdp | None:
@@ -347,7 +358,7 @@ class MyBrowserBridge(CdpBridge):
             url = str(i.get("url", ""))
             if i.get("type") != "page" or url.startswith("devtools://") or (not internal and is_internal_url(url)):
                 continue
-            out.append({"id": i["targetId"], "title": i.get("title", ""), "url": url})
+            out.append({"id": i["targetId"], "title": i.get("title", ""), "url": url, "opener": i.get("openerId") or ""})
         return out
 
     def _window_of(self, tid: str, fresh: bool = False) -> int | None:
@@ -365,12 +376,42 @@ class MyBrowserBridge(CdpBridge):
         if self._root is None or self._root.ws.closed:
             raise BridgeError("extension_disconnected", "%s와 연결이 끊겼습니다. 다시 연결하려면 브라우저의 허용 창에서 '허용'을 눌러야 합니다." % self.LABEL)
         # 탭은 다른 창으로 끌어 옮길 수 있으므로 매번 다시 확인한다(고른 창의 탭만 다루게)
-        pages = [t for t in self._all_pages() if self._window_of(t["id"], fresh=True) == self.window_id]
+        allp = self._all_pages()
+        wins = {t["id"]: self._window_of(t["id"], fresh=True) for t in allp}
+        self._adopt_opened(allp, wins)
+        mine = {self.window_id} | self.extra_windows
+        pages = [t for t in allp if wins.get(t["id"]) in mine]
+        pages.sort(key=lambda t: wins.get(t["id"]) != self.window_id)  # 고른 창의 탭이 먼저
         want = _title_candidates(self.title_fn()) if self.title_fn else []
         act = next((t for t in pages if _norm(t["title"]) in want), None)
         if act:
             pages = [act] + [t for t in pages if t is not act]
         return [{**t, "type": "page"} for t in pages]
+
+    def _adopt_opened(self, allp: list[dict], wins: dict) -> None:
+        """고른 창(과 이미 넣은 창)의 탭이 연 새 탭이 다른 창에 있으면 그 창도 다룬다. 처음 본 목록은 '원래 있던 탭'으로 기억만."""
+        ids = {t["id"] for t in allp}
+        mine = {self.window_id} | self.extra_windows
+        if self._known_tabs is None:
+            self._known_tabs = ids
+            self._foreign = {wins.get(i) for i in ids} - mine - {None}
+            return
+        foreign = getattr(self, "_foreign", set())
+        changed = True
+        while changed:  # 새 창의 탭이 또 새 창을 열 수 있다
+            changed = False
+            mine_tabs = {t["id"] for t in allp if wins.get(t["id"]) in mine}
+            for t in allp:
+                wid = wins.get(t["id"])
+                if t["id"] in self._known_tabs or wid is None or wid in mine or wid in foreign:
+                    continue  # 원래 있던 창(사용자의 다른 창)에 들어간 탭이면 그 창을 넘겨받지 않는다
+                if t.get("opener") and t["opener"] in mine_tabs:
+                    self.extra_windows.add(wid)
+                    mine.add(wid)
+                    self.adopted.append(t["title"] or t["url"])
+                    changed = True
+        self._known_tabs |= ids
+        self._foreign = (foreign | {wins.get(i) for i in ids}) - mine - {None}
 
     def _activate(self, t: dict) -> None:
         self._root.call("Target.activateTarget", {"targetId": t["id"]})

@@ -116,7 +116,8 @@ TOOL_SPECS = [
      _obj({"element": I, "action": S, "label": S, "text": S, "approval": S}, ["element", "action", "label"])),
     ("win_scroll", "창·목록을 스크롤해 가려진 부분을 보이게 한다(내용을 바꾸지 않음, 참조 전용 창에서도 됨). direction: down, up, left, right. element(win_uia_tree 번호)나 control 안을, 없으면 가장 큰 스크롤 영역을 pages쪽(1~10) 넘긴다.",
      _obj({"direction": S, "element": I, "control": I, "pages": I}, ["direction"])),
-    ("win_windows", "이 프로그램의 열려 있는 창 목록(번호, 제목, 크기)을 본다. 클릭으로 새 창(예: 채팅창)이 열릴 수 있다.", _obj({})),
+    ("win_windows", "이 창에서 다룰 수 있는 창 목록(번호, 제목, 크기): 사용자가 고른 창, 그 창의 팝업, 내 동작으로 새로 열린 창. "
+     "같은 프로그램이라도 사용자가 고르지 않은 다른 창(다른 문서·대화방)은 나오지 않는다(필요하면 request_window).", _obj({})),
     ("win_use_window", "win_windows의 번호로 조작할 창을 바꾼다. 이후 win_screenshot·win_controls·win_click이 그 창을 대상으로 한다.",
      _obj({"n": I}, ["n"])),
 ]
@@ -196,6 +197,12 @@ class GenericToolbox:
         self.user_wait = 3.0  # 미루기 전에 사용자가 쉬기를 기다리는 시간(초)
         self._real_used = False
         self._depth = 0
+        # 쓸 수 있는 창(구멍 막기, 2026-12-15): 사용자가 고른 창 + 그 창이 주인인 팝업 + AI 동작 직후 새로 생긴 같은 프로그램 창.
+        # 고르기 전부터 열려 있던 같은 프로세스의 다른 창(다른 문서·다른 대화방)은 쓰지 않는다.
+        self.allowed: set[int] = set()
+        self._known: set[int] = set()  # 이미 본 창(이 안에 있는데 allowed가 아니면 '원래 있던 남의 창')
+        self._act_end = (0.0, 0)  # 마지막 조작 동작이 끝난 시각, 그때의 마지막 입력 시각(사용자 입력이 없었는지 보려고)
+        self.adopted: list[str] = []  # 이번 호출에서 자동으로 넣은 창 제목(결과에 알림)
         from .uia import UiaSession
 
         self.uia = UiaSession()
@@ -206,6 +213,9 @@ class GenericToolbox:
             raise ValueError("창을 찾지 못했습니다.")
         self.frame = self.cur = hwnd
         self.pid = w.pid_of(hwnd)
+        self.allowed = {int(hwnd)}
+        self._known = set(self._raw_windows())
+        self._act_end = (0.0, 0)
         self.shot, self.ctrls, self.wins, self.last_point = None, {}, {}, None
         self.uia.elems = {}  # 이전 창의 UIA 요소 번호는 버린다(다른 창의 요소를 누르지 않게)
         self.grant_until = 0.0
@@ -286,6 +296,11 @@ class GenericToolbox:
         fg0, tin = (w.fg(), w.last_input_tick()) if outer else (0, 0)
         if outer:
             self._real_used = False
+            self._tin = tin
+        if outer:
+            self.adopted = []
+            self._sweep_new()  # 앞 동작 뒤 늦게 뜬 창
+            before = set(self._raw_windows()) if name not in READ_ONLY else None
         self._depth += 1
         try:
             res = self._call_once(name, args)
@@ -293,6 +308,12 @@ class GenericToolbox:
             self._depth -= 1
             if outer:
                 restored = self._restore_foreground(fg0, tin)
+        if outer and before is not None and self.pid:
+            self._adopt_after(before, tin)
+            self._act_end = (time.time(), w.last_input_tick())
+        if outer and self.adopted and "new_windows" not in res:
+            res["adopted_windows"] = {"titles": self.adopted, "note": "방금 동작으로 이 프로그램의 새 창이 열려 쓸 수 있는 창에 넣었습니다. "
+                                      "win_windows로 번호를 보고 win_use_window로 옮기세요."}
         if outer and restored:
             res["foreground_restored"] = True
         self.log.write(name, args, res, time.time() - t0)
@@ -492,7 +513,49 @@ class GenericToolbox:
             time.sleep(0.15)
 
     # ------------------------------------------------------------ 정보
-    def _other_windows(self) -> list[int]:
+    # ------------------------------------------------------------ 쓸 수 있는 창(구멍 막기·새 창 자동 추가)
+    def _owned_by_allowed(self, h: int) -> bool:
+        o, n = w.owner(h), 0
+        while o and n < 6:
+            if o in self.allowed:
+                return True
+            o, n = w.owner(o), n + 1
+        return False
+
+    def permitted(self, h: int) -> bool:
+        """이 창을 AI가 다뤄도 되는가: 고른 창, 그 창(또는 AI가 연 창)이 주인인 팝업, AI 동작 직후 새로 생긴 같은 프로그램 창."""
+        h = int(h)
+        return h in self.allowed or self._owned_by_allowed(h)
+
+    def _adopt_after(self, before: set[int], tin: int) -> None:
+        """조작 동작 동안 새로 생긴 같은 프로그램 창: 그 사이 사용자 입력이 없었으면(또는 우리 실제 입력이면) 쓸 수 있는 창에 넣는다."""
+        self._adopt([h for h in self._raw_windows() if h not in before], tin)
+
+    def _adopt(self, hs, tin: int | None = None) -> None:
+        tin = getattr(self, "_tin", 0) if tin is None else tin
+        quiet = w.last_input_tick() == tin or self._real_used
+        for h in hs:
+            if h not in self._known:
+                self._known.add(h)
+                if quiet and not self.permitted(h):
+                    self.allowed.add(h)
+                    self.adopted.append(w.caption(h) or w.class_name(h))
+
+    def _sweep_new(self) -> None:
+        """앞 조작 동작이 끝난 뒤 늦게 뜬 창(15초 안, 그 뒤 사용자 입력 없음)도 AI가 연 것으로 본다. 나머지 새 창은 '본 창'으로만."""
+        if not self.pid:
+            return
+        t_end, tick_end = self._act_end
+        quiet = t_end and time.time() - t_end < 15.0 and w.last_input_tick() == tick_end
+        for h in self._raw_windows():
+            if h not in self._known:
+                self._known.add(h)
+                if quiet and not self.permitted(h):
+                    self.allowed.add(h)
+                    self.adopted.append(w.caption(h) or w.class_name(h))
+        self.allowed = {h for h in self.allowed if w.IsWindow(h)} or self.allowed
+
+    def _raw_windows(self) -> list[int]:
         out = []
         for h in w.top_windows(self.pid, visible_only=True):
             if w.class_name(h).startswith(("tooltips", "IME", "MSCTFIME")):
@@ -502,6 +565,13 @@ class GenericToolbox:
                 continue
             out.append(h)
         return out
+
+    def _hidden_count(self) -> int:
+        return sum(1 for h in self._raw_windows() if not self.permitted(h))
+
+    def _other_windows(self) -> list[int]:
+        """쓸 수 있는 창만(사용자가 고르지 않은 같은 프로그램의 다른 창은 목록에도 넣지 않는다)."""
+        return [h for h in self._raw_windows() if self.permitted(h)]
 
     def t_state(self) -> dict:
         wins = self.t_windows()
@@ -518,7 +588,12 @@ class GenericToolbox:
             self.wins[i] = h
             x, y, cw, ch = w.rect(h)
             out.append({"n": i, "title": w.caption(h), "size": [cw, ch], "current": h == self.cur})
-        return {"windows": out}
+        res = {"windows": out}
+        hidden = self._hidden_count()
+        if hidden:
+            res["other_windows"] = ("이 프로그램에는 사용자가 고르지 않은 창이 %d개 더 있습니다(다른 문서·대화방 등). 그 창이 필요하면 "
+                                    "request_window로 사용자에게 고르게 하세요." % hidden)
+        return res
 
     def t_use_window(self, n: int) -> dict:
         self.t_windows()
@@ -679,7 +754,7 @@ class GenericToolbox:
             need = self._need(approval, action, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % shown)
             if need:
                 return need
-        before = set(self._other_windows())
+        before = set(self._raw_windows())
         if real:
             self._real_click_at(sx, sy, double)  # 허용·휴지 확인은 안에서(사용자가 쉴 때까지 기다림)
         else:
@@ -690,7 +765,9 @@ class GenericToolbox:
         res = {"clicked": label, "target_class": w.class_name(h)}
         if real:
             res["real"] = True
-        new = [h2 for h2 in self._other_windows() if h2 not in before]
+        new = [h2 for h2 in self._raw_windows() if h2 not in before]
+        self._adopt(new)
+        new = [h2 for h2 in new if self.permitted(h2)]
         if new:
             self.t_windows()
             res["new_windows"] = [{"n": n, "title": w.caption(h2)} for n, h2 in self.wins.items() if h2 in new]
@@ -870,7 +947,7 @@ class GenericToolbox:
                 return _err("needs_foreground", "이 편집 영역은 창 메시지로 보낸 Enter를 무시합니다. 줄바꿈에는 실제 키보드 입력이 필요합니다.",
                             setting="allow_real_input", retry_real=True)
             real = True
-        before = set(self._other_windows())
+        before = set(self._raw_windows())
         if real:
             self._real_key(h, vk)
         else:
@@ -881,6 +958,7 @@ class GenericToolbox:
         res = {"key": k, "target_class": w.class_name(h)}
         if real:
             res["real"] = True
+        self._adopt(set(self._raw_windows()) - before)
         if set(self._other_windows()) - before:
             res["hint"] = "새 창이 열렸을 수 있습니다. win_windows로 확인하세요."
         return res
@@ -898,7 +976,7 @@ class GenericToolbox:
                               "%s 키는 닫기·저장·전송·삭제가 될 수 있어 그때마다 승인이 필요합니다." % combo.upper())
             if need:
                 return need
-        before = set(self._other_windows())
+        before = set(self._raw_windows())
         res: dict = {"key": combo, "target_class": w.class_name(h)}
         ctrl_letter = mods == [MOD_VK["ctrl"]] and len(k) == 1 and k.isalpha()
         if not real and combo == "ctrl+a" and h != self.cur and _kind(w.class_name(h), h) == "edit":
@@ -920,6 +998,7 @@ class GenericToolbox:
                 time.sleep(0.15)
             res["real"] = True
         time.sleep(0.3)
+        self._adopt(set(self._raw_windows()) - before)
         if set(self._other_windows()) - before:
             res["hint"] = "새 창이 열렸을 수 있습니다. win_windows로 확인하세요."
         return res
@@ -1045,7 +1124,7 @@ class GenericToolbox:
             need = self._need(approval, act, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % shown)
             if need:
                 return need
-        before = set(self._other_windows())
+        before = set(self._raw_windows())
         if action in ("click", "select"):
             self._defer_if_user_active()
         try:
@@ -1054,6 +1133,7 @@ class GenericToolbox:
             return _err("uia", str(e))
         time.sleep(0.3)
         res["label"] = label
+        self._adopt(set(self._raw_windows()) - before)
         if set(self._other_windows()) - before:
             res["hint"] = "새 창이 열렸을 수 있습니다. win_windows로 확인하세요."
         return res

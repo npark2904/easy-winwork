@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -224,6 +225,13 @@ class ToolExecutor:
         self._howto_sent: set[str] = set()  # 이 AI 연결에 이미 실은 작업 요령(id). 새 연결이면 비운다(session.make_runner)
         self._howto_hinted: set[str] = set()  # 요령 저장 제안 안내를 붙인 프로그램(요청마다 비움)
         self._howto_proposed: set[str] = set()
+        # 다른 프로그램의 새 창(2026-12-15): AI 동작 직후 생긴 창. 우리 대상이 실행한 프로그램이면 자동 추가, 아니면 창 고르기 카드에 '방금 열림'으로 추천.
+        self.probe = None  # () -> {hwnd: (pid, 제목)}  (GUI가 넣음. 없으면 이 기능을 쓰지 않음)
+        self.parent_of = None  # pid -> 부모 pid
+        self.input_tick = None  # () -> 마지막 사용자 입력 시각
+        self._snap: dict | None = None
+        self._act: tuple | None = None  # (끝난 시각, 입력 시각, 대상 이름)
+        self._recent: dict[int, float] = {}  # 방금 열린 다른 프로그램 창 → 본 시각
         self.external_seen = False  # 이 대화에서 메일·첨부·웹 글을 읽었는가(승인 카드 알림, T5)
         self._ext_urls: set[str] = set()  # 메일·첨부에서 본 주소(host/path): AI가 web_navigate로 열지 못함
         self._user_text = ""  # 이번 요청의 사용자 글(사용자가 직접 적은 주소는 열 수 있게)
@@ -631,7 +639,14 @@ class ToolExecutor:
             pre, self._pre = self._pre, None  # 데이터를 바꿀 수 있는 동작이면 계획 승인은 한 번 쓰고 끝
         else:
             pre = None
+        acting = name not in READ_ONLY and self.probe is not None
+        if acting:
+            self._scan_opened(target, None)  # 앞 동작 뒤 늦게 뜬 창부터
+            before, tick0 = self._probe(), self._tick()
         res = target.client.call_tool(name, **args)
+        if acting:
+            time.sleep(0.3)
+            self._scan_opened(target, (before, tick0), res)
         if res.get("ok") is False and res.get("error", {}).get("code") == "needs_foreground" and res["error"].get("retry_real"):
             res = self._grant_real_once(target, name, args, res)
         for _ in range(3):  # 일반 모드는 '조작 시작' 승인 뒤에 '전송' 승인이 이어질 수 있다
@@ -726,6 +741,76 @@ class ToolExecutor:
         head = "첨부 원문 대조(%d칸): %s" % (len(book), "모두 일치" if not bad else "%d칸이 다릅니다" % bad)
         more = ["…외 %d칸은 생략" % (len(book) - 40)] if len(book) > 40 else []
         return [head] + rows + more
+
+    # ------------------------------------------------------------ 다른 프로그램의 새 창(2026-12-15)
+    def _probe(self) -> dict:
+        try:
+            return dict(self.probe() or {})
+        except Exception:  # noqa: BLE001 - 창 목록 실패가 도구를 막으면 안 된다
+            return {}
+
+    def _tick(self) -> int:
+        try:
+            return int(self.input_tick()) if self.input_tick else 0
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def _target_pids(self, now: dict) -> set[int]:
+        pids = set()
+        for t in self.targets.values():
+            if t.hwnd and t.hwnd in now:
+                pids.add(now[t.hwnd][0])
+        return pids
+
+    def _scan_opened(self, target: Target, start: tuple | None, res: dict | None = None) -> None:
+        """AI 동작 동안(또는 끝난 뒤 20초 안에) 새로 생긴 다른 프로그램 창. 그 사이 사용자 입력이 있었으면 아무것도 하지 않는다.
+        대상 프로그램이 실행한 프로그램(부모 프로세스)이면 같은 권한으로 자동 추가, 그 밖은 기억만 해 두고 창 고르기 카드에서 추천."""
+        now = self._probe()
+        if start is not None:
+            before, tick0 = start
+        elif self._snap is not None and self._act and time.time() - self._act[0] < 20:
+            before, tick0 = self._snap, self._act[1]
+            target = self.targets.get(self._act[2], target)
+        else:
+            self._snap = now
+            return
+        quiet = self._tick() == tick0
+        self._snap = now
+        if start is not None:
+            self._act = (time.time(), self._tick(), target.name)
+        if not quiet or target.name not in self.targets:
+            return
+        tpids = self._target_pids(now)
+        mypid = os.getpid()
+        tpid = now.get(target.hwnd, (0, ""))[0] if target.hwnd else 0
+        added, seen = [], []
+        for h, (pid, title) in now.items():
+            if h in before or pid in tpids or pid == mypid or any(t.hwnd == h for t in self.targets.values()):
+                continue  # 이미 있던 창, 대상 프로그램 자신의 창(워커가 따로 다룸), 우리 앱
+            spawned = bool(tpid) and self.parent_of is not None and self._parent(pid) == tpid
+            if spawned and self.windows is not None:
+                try:
+                    r = self.windows.attach(h, target.access)
+                    added.append(r.get("name") or title)
+                    self.io.event(Event("notice", {"text": "AI 동작으로 열린 새 창 '%s'을(를) 사용 목록에 넣었습니다(%s). 필요 없으면 칩에서 빼세요."
+                                                   % (r.get("name") or title, "보기만" if target.access == "read" else "입력·클릭")}))
+                    continue
+                except Exception:  # noqa: BLE001 - 붙지 못하면 추천만
+                    pass
+            self._recent[h] = time.time()
+            seen.append(title)
+        if res is not None and isinstance(res, dict):
+            if added:
+                res["adopted_windows"] = {"names": added, "note": "방금 동작으로 열린 새 창을 사용 중인 창에 넣었습니다. program 인자로 그 창을 쓰세요."}
+            if seen:
+                res["opened_elsewhere"] = {"titles": seen[:5], "note": "방금 동작 뒤 다른 프로그램 창이 열렸습니다. 그 창이 필요하면 request_window를 "
+                                           "부르세요(사용자에게 '방금 열림'으로 추천됩니다)."}
+
+    def _parent(self, pid: int) -> int:
+        try:
+            return int(self.parent_of(pid))
+        except Exception:  # noqa: BLE001
+            return 0
 
     # ------------------------------------------------------------ 외부 내용(T5)
     def _mark_external(self, name: str, out: ToolOutput) -> ToolOutput:
@@ -940,6 +1025,16 @@ class ToolExecutor:
             closed = None
         for _ in range(6):  # '목록 새로 고침'을 누르면 다시 묻는다
             cands = svc.candidates(hint)  # 사용 중이 아닌 열린 창(이름 일치가 먼저). 목록은 사용자에게만 보인다
+            if self.probe is not None:
+                self._scan_opened(next(iter(self.targets.values())) if self.targets else Target("", None, ""), None)
+            fresh = {h for h, t0 in self._recent.items() if time.time() - t0 < 300}
+            if fresh:  # AI 동작 직후 열린 다른 프로그램 창을 맨 위에 '방금 열림'으로
+                for c in cands:
+                    if int(c.get("id") or 0) in fresh:
+                        c["hit"] = True
+                        old = str(c.get("badges") or "").replace("방금 열림", "").strip(" ·")
+                        c["badges"] = "방금 열림" + (" · " + old if old else "")
+                cands.sort(key=lambda c: (int(c.get("id") or 0) not in fresh, not c.get("hit")))
             if closed and closed["exe"]:  # 닫힌 창과 같은 프로그램을 먼저 추천
                 for c in cands:
                     c["hit"] = c.get("hit") or (c.get("exe") or "").lower() == closed["exe"]

@@ -133,6 +133,11 @@ class WebToolbox:
         args = {**(args or {}), **kw}
         t0 = time.time()
         res = self._call_once(name, args)
+        new = getattr(self.bridge, "adopted", None)
+        if new:  # 내 브라우저: 고른 창의 탭이 연 새 창을 같이 다루게 됐음
+            res["adopted_windows"] = {"titles": list(new), "note": "고른 창의 탭이 새 창을 열어 그 창의 탭도 다룰 수 있게 했습니다. "
+                                      "web_state로 탭 번호를 보고 web_use_tab으로 옮기세요."}
+            new.clear()
         self.log.write(name, {k: v for k, v in args.items() if k not in ("text", "html", "code", "png_base64")}
                        | {k: "(%d자)" % len(str(args[k])) for k in ("text", "html", "code", "png_base64") if k in args},
                        res, time.time() - t0)

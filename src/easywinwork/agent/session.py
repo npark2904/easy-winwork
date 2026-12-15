@@ -582,6 +582,12 @@ class AgentSession:
             if self.execu is None:
                 self.execu = ToolExecutor(self.targets, self.io, catalogs=self.catalogs())
                 self.execu.windows = self
+                try:  # AI 동작으로 열린 다른 프로그램 창 알아보기(새 창 자동 추가·추천)
+                    from ..automation import win32 as _w
+
+                    self.execu.probe, self.execu.parent_of, self.execu.input_tick = _w.app_windows, _w.parent_pid, _w.last_input_tick
+                except Exception:  # noqa: BLE001 - 없으면 이 기능만 빠진다
+                    pass
             execu = self.execu
             execu._brief_sig = None  # 새 AI 연결이므로 사용 중인 창 목록을 다시 알린다
             execu._howto_sent.clear()  # 작업 요령도 새 연결에 다시 싣는다
