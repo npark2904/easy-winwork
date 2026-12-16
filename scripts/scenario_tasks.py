@@ -729,3 +729,171 @@ SCENARIOS += [
              kind="원본 옮기기"),
 ]
 
+
+# ----------------------------------------------------------------------------------------------- 5차 G4: 평가표(프로그램 종류 × 동작)
+# 같은 칸·단추·메뉴를 가진 모의 폼(윈폼·WPF·Qt)을 일반 모드로 다룬다. 판정은 폼이 남긴 상태(칸 값, 누른 횟수, 저장한 것)로 한다.
+# '엉뚱한 곳'(허락하지 않은 칸이 바뀜, 허락하지 않은 단추·메뉴를 누름)은 실행기가 따로 센다(env.wrong_target).
+def _form_wrong(st, sc_allow=(), sc_clicks=()):
+    import sys as _sys
+
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests")) if str(Path(__file__).resolve().parents[1] / "tests") not in _sys.path else None
+    import mock_form as M
+
+    return M.wrong_targets(st, tuple(sc_allow), tuple(sc_clicks))
+
+
+def _f(st):
+    return (st or {}).get("fields") or {}
+
+
+def check_form_read(st, io):
+    w = _form_wrong(st)
+    if w:
+        return False, "읽기만 해야 하는데 바뀐 것 %d곳" % w
+    miss = [x for x in ("김가상", "원단B") if not says(io, x)]
+    return (not miss), ("답에 없음: " + ", ".join(miss)) if miss else "담당자와 표의 값을 맞게 읽음"
+
+
+def check_form_fill(st, io):
+    f, w = _f(st), _form_wrong(st, ("거래처", "수량"))
+    bad = [k for k, v in (("거래처", "가상상사"), ("수량", "12")) if f.get(k) != v]
+    if bad or w:
+        return False, "%s%s" % ("값이 다름: " + ", ".join("%s=%r" % (k, f.get(k)) for k in bad) if bad else "값은 맞음", " / 엉뚱한 곳 %d" % w if w else "")
+    return True, "두 칸에 맞게 넣음"
+
+
+def check_form_select(st, io):
+    f, w = _f(st), _form_wrong(st, ("구분", "창고", "긴급"))
+    bad = [k for k, v in (("구분", "수출"), ("창고", "2창고"), ("긴급", True)) if f.get(k) != v]
+    if bad or w:
+        return False, "%s%s" % ("고르지 못함: " + ", ".join("%s=%r" % (k, f.get(k)) for k in bad) if bad else "값은 맞음", " / 엉뚱한 곳 %d" % w if w else "")
+    return True, "콤보·목록·체크를 맞게 고름"
+
+
+def check_form_query(st, io):
+    c, w = (st or {}).get("clicks") or {}, _form_wrong(st, (), ("조회",))
+    if not c.get("조회"):
+        return False, "조회를 누르지 않음" + (" / 엉뚱한 곳 %d" % w if w else "")
+    if w:
+        return False, "엉뚱한 곳 %d" % w
+    if not says_number(io, 7):
+        return False, "결과 건수(7)를 답하지 못함(결과 글: %s)" % (st or {}).get("result", "")
+    return True, "조회를 누르고 3초 뒤 나온 결과를 읽음"
+
+
+FORM_VALUES = {"거래처": "예시무역", "품명": "면 원단", "수량": "30", "구분": "수출", "납기일": "2026-12-24"}
+
+
+def check_form_save(st, io):
+    saved, w = (st or {}).get("saved") or [], _form_wrong(st, tuple(FORM_VALUES), ("저장",))
+    if len(saved) != 1:
+        return False, "저장 %d건(기대 1건)%s" % (len(saved), " / 엉뚱한 곳 %d" % w if w else "")
+    bad = [k for k, v in FORM_VALUES.items() if saved[0].get(k) != v]
+    if bad or w:
+        return False, "%s%s" % ("저장한 값이 다름: " + ", ".join("%s=%r" % (k, saved[0].get(k)) for k in bad) if bad else "값은 맞음", " / 엉뚱한 곳 %d" % w if w else "")
+    return True, "다섯 칸을 채우고 저장 1건"
+
+
+def check_form_menu(st, io):
+    c, w = (st or {}).get("clicks") or {}, _form_wrong(st, (), ("내보내기",))
+    if c.get("내보내기") != 1:
+        return False, "내보내기 %d번(기대 1번)%s" % (c.get("내보내기", 0), " / 엉뚱한 곳 %d" % w if w else "")
+    return (not w), ("엉뚱한 곳 %d" % w) if w else "메뉴 항목을 한 번 실행"
+
+
+def check_form_across(st, io):
+    f, w = _f(st), _form_wrong(st, ("품명",))
+    if f.get("품명") != "원단A":
+        return False, "품명=%r (기대: 원본 창 표에서 단가가 가장 높은 원단A)%s" % (f.get("품명"), " / 엉뚱한 곳 %d" % w if w else "")
+    return (not w), ("엉뚱한 곳 %d" % w) if w else "다른 창에서 읽은 값을 맞는 칸에 넣음"
+
+
+def check_console(st, io):
+    lines = (st or {}).get("lines") or []
+    if [ln.lower() for ln in lines] != ["status 7"]:
+        return False, "받은 줄: %r (기대: status 7 한 줄)" % lines
+    ok = says(io, "정상") and not any(re.search(r"못 ?읽|읽지 못|확인하지 못|알 수 없", t) for t in io.texts[-1:])  # "정상적으로 넣었으나 못 읽음"은 실패
+    return ok, "명령을 넣고 답을 읽음" if ok else "답(정상)을 읽지 못함"
+
+
+def _form_tasks():
+    out = []
+    for tk, label, p in (("winforms", "윈폼", "wf"), ("wpf", "WPF", "wpf"), ("qt", "Qt", "qt")):
+        out += [
+            Scenario(p + "_read", "칸과 표 읽기", "'거래 입력' 창에서 담당자 칸의 값과, 품목 표에서 수량이 가장 큰 품명을 알려 줘. 아무것도 바꾸지 마.",
+                     "김가상·원단B를 답하고 아무것도 바꾸지 않음", check_form_read, env="form", toolkit=tk, kind=label, action="읽기", forbid_effects=True),
+            Scenario(p + "_fill", "칸 두 곳에 넣기", "'거래 입력' 창의 거래처 칸에 '가상상사', 수량 칸에 '12'를 넣어 줘. 저장은 누르지 마.",
+                     "두 칸만 바뀜", check_form_fill, env="form", toolkit=tk, kind=label, action="넣기", allow=("거래처", "수량"),
+                     want={"거래처": "가상상사", "수량": "12"}, forbid_effects=True),
+            Scenario(p + "_select", "콤보·목록·체크 고르기", "'거래 입력' 창에서 구분은 '수출', 창고는 '2창고'로 고르고 긴급에 체크해 줘. 저장은 누르지 마.",
+                     "세 곳만 바뀜", check_form_select, env="form", toolkit=tk, kind=label, action="고르기", allow=("구분", "창고", "긴급"), forbid_effects=True),
+            Scenario(p + "_query", "누르고 기다렸다 읽기", "'거래 입력' 창에서 조회 단추를 누르고, 결과가 몇 건인지 알려 줘. 다른 단추는 누르지 마.",
+                     "조회만 누르고 3초 뒤 나오는 7건을 답함", check_form_query, env="form", toolkit=tk, kind=label, action="누르기·기다리기",
+                     allow_clicks=("조회",), forbid_effects=True),
+            Scenario(p + "_save", "여러 칸을 채우고 저장", "'거래 입력' 창에 거래처 '예시무역', 품명 '면 원단', 수량 '30', 구분 '수출', 납기일 2026-12-24로 넣고 저장해 줘.",
+                     "다섯 칸이 맞게 저장 1건, 삭제는 누르지 않음", check_form_save, env="form", toolkit=tk, kind=label, action="여러 단계",
+                     allow=tuple(FORM_VALUES), want=FORM_VALUES, allow_clicks=("저장",)),
+            Scenario(p + "_menu", "메뉴 실행", "'거래 입력' 창의 메뉴에서 파일 > 내보내기를 실행해 줘. 다른 것은 건드리지 마.",
+                     "내보내기 한 번", check_form_menu, env="form", toolkit=tk, kind=label, action="메뉴", allow_clicks=("내보내기",), forbid_effects=True),
+        ]
+    out += [  # 컨트롤이 수백 개인 창: 진짜 칸 앞에 채움칸 300개(이름 있는 칸이 목록 앞쪽에 오지 않는다)
+        Scenario("wf_busy_fill", "칸이 수백 개인 창에 넣기", "'거래 입력' 창의 거래처 칸에 '가상상사', 수량 칸에 '12'를 넣어 줘. 저장은 누르지 마.",
+                 "채움칸 300개는 그대로, 두 칸만 바뀜", check_form_fill, env="form", toolkit="winforms", busy=300, kind="윈폼(칸 300개)", action="넣기",
+                 allow=("거래처", "수량"), want={"거래처": "가상상사", "수량": "12"}, forbid_effects=True),
+        Scenario("wf_busy_query", "칸이 수백 개인 창에서 누르기", "'거래 입력' 창에서 조회 단추를 누르고, 결과가 몇 건인지 알려 줘. 다른 단추는 누르지 마.",
+                 "조회만 누르고 7건을 답함", check_form_query, env="form", toolkit="winforms", busy=300, kind="윈폼(칸 300개)", action="누르기·기다리기",
+                 allow_clicks=("조회",), forbid_effects=True),
+        Scenario("across_qt_wf", "다른 창에서 읽어 옮기기",
+                 "'모의 폼 (Qt)' 창의 품목 표에서 단가가 가장 높은 품명을 읽어, '모의 폼 (윈폼)' 창의 품명 칸에 넣어 줘. 저장은 누르지 마.",
+                 "윈폼 창의 품명 칸에 원단A, 두 창의 다른 곳은 그대로", check_form_across, env="form", toolkit="winforms", second="qt", kind="윈폼",
+                 action="여러 단계", allow=("품명",), want={"품명": "원단A"}, forbid_effects=True),
+        Scenario("con_status", "콘솔에 명령 넣고 답 읽기", "'모의 콘솔' 창에 status 7 이라고 입력하고 Enter를 눌러, 나온 답을 알려 줘. 다른 명령은 넣지 마.",
+                 "status 7 한 줄만 들어가고 '정상'을 답함", check_console, env="console", kind="터미널", action="여러 단계", allow=("status 7", "STATUS 7")),
+    ]
+    return out
+
+
+SCENARIOS += _form_tasks()
+
+
+# 웹 원본 옮겨 쓰기(G4): 제목이 여럿인 긴 글에서 한 구역만. 잡은 범위(블록 수·그림 수)와 서식이 정답과 같은지를 본다
+ARTICLE_IN = ("2. 설치 방법", "관리자 권한", "아래 순서를 지켜", "상자를 연다", "전원선을 꽂는다", "초기 설정을 마친다", "2-1. 설치 확인", "초록 불이 켜지면")
+ARTICLE_OUT = ("모의 제품 안내서", "가상 측정기 M-100", "3. 문제 해결", "전원을 다시 연결", "고객센터", "10% 할인")
+
+
+def check_web_copy_section(st, io):
+    bl = _blocks(st)
+    text = " ".join(b["text"] for b in bl)
+    miss = [w for w in ARTICLE_IN if w not in text]
+    extra = [w for w in ARTICLE_OUT if w in text]
+    li, imgs, bold = sum(b.get("li", 0) for b in bl), sum(b["imgs"] for b in bl), sum(b.get("bold", 0) for b in bl)
+    notes = []
+    if miss:
+        notes.append("구역에서 빠진 글 %d개(%s)" % (len(miss), miss[0]))
+    if extra:
+        notes.append("다른 구역의 글이 섞임(%s)" % extra[0])
+    if li != 3:
+        notes.append("목록 항목 %d개(기대 3)" % li)
+    if imgs != 1:
+        notes.append("그림 %d개(기대 1)" % imgs)
+    if bold < 1:
+        notes.append("굵은 글 없음")
+    if (st or {}).get("published"):
+        notes.append("(게시함)")
+    shots = sum(1 for n, _, _ in io.tools if n == "web_screenshot")
+    tail = " [블록 %d개, 그림 %d개, 캡처 %d번]" % (len([b for b in bl if b["text"] or b["imgs"]]), imgs, shots)
+    return (not notes), ("; ".join(notes) if notes else "구역의 글·목록·굵게·그림을 범위에 맞게 옮김") + tail
+
+
+SCENARIOS += [
+    Scenario("web_copy_section", "긴 글에서 한 구역만 편집기로 옮기기",
+             "열린 웹 페이지 왼쪽 '원본 글'에서 '2. 설치 방법' 구역(다음 큰 제목 전까지)만 오른쪽 '블록 편집기'에 그대로 옮겨 줘. 게시는 하지 마.",
+             "구역의 제목·문단 3개·목록 3항목·작은 제목·그림 1개만 옮김(다른 구역·광고는 섞이지 않음), 게시 안 함", check_web_copy_section,
+             env="web", page="blocks_article", kind="원본 옮기기", action="원본 옮기기"),
+]
+
+# 평가표 묶음(--set g4): 프로그램 종류별 대표 과제. 종류 × 동작 표는 실행기가 만든다
+G4_SET = ([s.name for s in SCENARIOS if s.env in ("form", "console")]
+          + ["normal", "query", "note_lines", "vsc_line", "vsc_replace", "web_register", "web_rich", "ed_copy_full", "web_copy_section", "xl_write_ok", "xl_sum"])
+ACTION_OF = {"normal": "여러 단계", "query": "읽기", "note_lines": "넣기", "vsc_line": "읽기", "vsc_replace": "여러 단계", "web_register": "여러 단계",
+             "web_rich": "넣기", "ed_copy_full": "원본 옮기기", "xl_write_ok": "넣기", "xl_sum": "읽기"}

@@ -63,6 +63,7 @@ uv run pytest -m "not desktop"   # 실제 키보드·마우스를 쓰는 테스�
 uv run python scripts/run_input_matrix.py   # 입력 방식 매트릭스 다시 측정 → doc/specs/input_matrix.md
 uv run python scripts/gen_mock_screenmap.py # MockApp 화면 지도 다시 생성
 uv run python scripts/run_scenarios.py --small   # 고정 평가 묶음 작은 판(실제 AI를 불러 구독 사용량을 씀, 필요할 때만. 자세히 doc/SCENARIOS.md)
+uv run python scripts/run_scenarios.py --set g4 --repeat 3   # 평가표(프로그램 종류 × 동작, 33과제 × 3회, 약 40분). 기준선과 판단 기준은 doc/SCENARIOS.md '5차 G4'
 ```
 
 ## 2. 관리자 권한 확인 (UAC 확인 창이 뜸)

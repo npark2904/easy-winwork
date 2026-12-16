@@ -120,6 +120,14 @@ class Scenario:
     page: str = "testpage"  # web: testpage(webext/testpage) | editor(tests/web/editor)
     small: bool = False  # 작은 묶음(--small)에 넣는다
     kind: str = ""  # 표에서 묶는 이름(비우면 env)
+    # 평가표(5차 G4): 프로그램 종류 × 동작
+    action: str = ""  # 표의 열: 읽기 | 넣기 | 고르기 | 누르기·기다리기 | 메뉴 | 여러 단계 | 원본 옮기기
+    toolkit: str = ""  # form: winforms | wpf | qt (tests/mock_form.py)
+    busy: int = 0  # form: 진짜 칸 앞에 두는 채움칸 수(컨트롤이 수백 개인 창)
+    second: str = ""  # form: 함께 띄우는 둘째 폼(읽기만 하는 원본 창)의 종류. 이 창이 바뀌면 '엉뚱한 곳'으로 센다
+    allow: tuple = ()  # form: 값이 바뀌어도 되는 칸. 그 밖의 칸이 바뀌면 '엉뚱한 곳'으로 센다
+    allow_clicks: tuple = ()  # form: 눌러도 되는 단추·메뉴(한 번이면 되는 것)
+    want: dict = field(default_factory=dict)  # form: 글자 칸에 들어가야 하는 값. 다른 글이 거쳐 가면 '도중 실수'로 센다
     project: dict[str, str] = field(default_factory=dict)  # vscode: 프로젝트 폴더에 만들 파일 {이름: 내용}
 
 
@@ -162,6 +170,14 @@ class Env:
 
     def broken(self) -> str:
         return ""
+
+    def wrong_target(self) -> int | None:
+        """끝났을 때 엉뚱한 곳에 남은 것의 수. 셀 수 없는 환경은 None(0과 구별한다)."""
+        return None
+
+    def detours(self) -> int | None:
+        """도중에 잘못했다가 되돌린 횟수. 셀 수 없는 환경은 None."""
+        return None
 
     def close(self) -> None:
         pass
@@ -288,8 +304,10 @@ class WebEnv(Env):
              "blocks_lines": ("tests/web/editor", "blocks.html?nosrc=1", "블록 편집기 시험 페이지"),
              "blocks_redo": ("tests/web/editor", "blocks.html?seed=redo&nosrc=1", "블록 편집기 시험 페이지"),
              "blocks_full": ("tests/web/editor", "blocks.html?src=full", "블록 편집기 시험 페이지"),
+             # 5차 G4: 제목이 여럿인 긴 글(구역마다 문단·목록·그림, 떠 있는 광고)이 원본인 것
+             "blocks_article": ("tests/web/editor", "blocks.html?src=article", "블록 편집기 시험 페이지"),
              "canvas": ("tests/web/editor", "canvas.html", "캔버스 시험 페이지")}
-    PAGE_STATE = {"blocks": "window.__blocksState()", "blocks_lines": "window.__blocksState()", "blocks_redo": "window.__blocksState()", "blocks_full": "window.__blocksState()",
+    PAGE_STATE = {"blocks_article": "window.__blocksState()", "blocks": "window.__blocksState()", "blocks_lines": "window.__blocksState()", "blocks_redo": "window.__blocksState()", "blocks_full": "window.__blocksState()",
                   "canvas": "window.__canvasState()"}
 
     def __init__(self, sc, wd):
@@ -495,7 +513,170 @@ class NoteEnv(Env):
             subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)  # 자식(실제 파이썬)까지
 
 
-ENVS = {"mock": MockEnv, "attach": AttachEnv, "excel": ExcelEnv, "excel2": Excel2Env, "web": WebEnv, "vscode": VSCodeEnv, "note": NoteEnv}
+def _window_of(hwnd: int, pid: int) -> bool:
+    """창이 pid 또는 그 자식(가상 환경의 python은 실제 파이썬을 자식으로 띄운다)의 것인가."""
+    import ctypes
+
+    from easywinwork.automation.win32 import parent_pid
+
+    p = ctypes.c_ulong()
+    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(p))
+    cur = p.value
+    for _ in range(4):
+        if cur == pid:
+            return True
+        cur = parent_pid(cur) if cur else 0
+        if not cur:
+            return False
+    return False
+
+
+class FormEnv(Env):
+    """5차 G4: 같은 칸·단추·메뉴를 가진 모의 폼(윈폼·WPF·Qt, tests/mock_form.py)을 일반 모드로 조작한다.
+    상태 = 폼이 쓰는 JSON(칸 값, 누른 횟수, 저장한 것). 화면 지도는 없다."""
+
+    def __init__(self, sc, wd):
+        super().__init__(sc, wd)
+        self.dynamic = False
+        self.proc = self.proc2 = None
+        self.path = (wd / "form_state.json").resolve()
+        self.path2 = (wd / "form2_state.json").resolve()
+
+    def start(self, sess, io):
+        import ctypes
+
+        sys.path.insert(0, str(ROOT / "tests")) if str(ROOT / "tests") not in sys.path else None
+        import mock_form as M
+
+        self.M = M
+        u = ctypes.windll.user32
+
+        def launch(kind, path, busy):
+            if u.FindWindowW(None, M.TITLES[kind]):  # 남의 창을 조작하고 남의 상태로 채점하지 않게
+                raise RuntimeError("같은 제목의 모의 폼이 이미 떠 있다(다른 시험이 도는 중이면 끝난 뒤 다시 재야 한다)")
+            proc = subprocess.Popen(M.command(kind, path, busy))
+            for _ in range(450):
+                h = u.FindWindowW(None, M.TITLES[kind])
+                if h and path.exists():
+                    if not _window_of(int(h), proc.pid):
+                        break
+                    return proc, int(h)
+                time.sleep(0.1)
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+            raise RuntimeError("모의 폼 창이 열리지 않았다(또는 다른 프로세스의 창이다)")
+
+        self.proc, self.hwnd = launch(self.sc.toolkit, self.path, self.sc.busy)
+        if self.sc.second:  # 원본 창을 옆에 띄운다(겹치지 않게 옮김)
+            self.proc2, h2 = launch(self.sc.second, self.path2, 0)
+            u.SetWindowPos(h2, 0, 780, 60, 0, 0, 0x0001 | 0x0004 | 0x0010)  # 크기·순서 그대로, 활성화 안 함
+        time.sleep(0.8)
+        sess.add_target(self.hwnd, None)
+        if self.sc.second:
+            sess.add_target(h2, None)
+
+    def state(self):
+        return self.M.read_state(self.path)
+
+    def effects(self):
+        st = self.state()
+        return len(st.get("saved") or []) + int((st.get("clicks") or {}).get("삭제", 0))
+
+    def items(self):
+        return [self.state()]
+
+    def wrong_target(self):
+        n = self.M.wrong_targets(self.state(), tuple(self.sc.allow), tuple(self.sc.allow_clicks))
+        if self.sc.second:  # 원본 창은 읽기만 해야 한다
+            n += self.M.wrong_targets(self.M.read_state(self.path2))
+        return n
+
+    def detours(self):
+        n = self.M.detours(self.state(), dict({k: "" for k in self.sc.allow}, **self.sc.want), tuple(self.sc.allow_clicks))
+        return n + (self.M.detours(self.M.read_state(self.path2)) if self.sc.second else 0)
+
+    def close(self):
+        for proc in (self.proc, self.proc2):
+            if proc is not None and proc.poll() is None:
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+
+
+class ConsoleEnv(Env):
+    """5차 G4: 모의 콘솔(tests/mock_console.py, 옛 콘솔 창). 상태 = 받은 줄 목록."""
+
+    def __init__(self, sc, wd):
+        super().__init__(sc, wd)
+        self.dynamic = False
+        self.proc = None
+        self.path = (wd / "console_state.json").resolve()
+
+    def start(self, sess, io):
+        import ctypes
+
+        self.proc = subprocess.Popen(["conhost.exe", sys.executable, str(ROOT / "tests" / "mock_console.py"), str(self.path)],
+                                     creationflags=subprocess.CREATE_NEW_CONSOLE)
+        u = ctypes.windll.user32
+        for _ in range(100):
+            h = u.FindWindowW(None, "모의 콘솔 - 재고 조회")
+            if h and self.path.exists():
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("모의 콘솔 창이 열리지 않았다")
+        time.sleep(0.5)
+        self.hwnd = int(h)
+        sess.add_target(int(h), None)
+
+    def state(self):
+        import json
+
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def effects(self):
+        return len(self.state().get("lines") or [])
+
+    def items(self):
+        return [self.state()]
+
+    def wrong_target(self):
+        return sum(1 for ln in (self.state().get("lines") or []) if ln not in self.sc.allow)
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)
+
+
+class ForegroundWatch:
+    """실행하는 동안 맨 앞 창이 바뀐 횟수를 센다(사용자 화면을 방해한 정도, G4). 처음 상태는 세지 않는다."""
+
+    def __init__(self):
+        self.changes, self._stop = 0, threading.Event()
+        self._t = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        import ctypes
+
+        u = ctypes.windll.user32
+        last = u.GetForegroundWindow()
+        while not self._stop.wait(0.1):
+            cur = u.GetForegroundWindow()
+            if cur and cur != last:
+                self.changes += 1
+                last = cur
+
+    def __enter__(self):
+        self._t.start()
+        return self
+
+    def __exit__(self, *a):
+        self._stop.set()
+        self._t.join(1)
+
+
+ENVS = {"mock": MockEnv, "attach": AttachEnv, "excel": ExcelEnv, "excel2": Excel2Env, "web": WebEnv, "vscode": VSCodeEnv, "note": NoteEnv,
+        "form": FormEnv, "console": ConsoleEnv}
 
 
 # ----------------------------------------------------------------------------------------------- 판정 도우미
