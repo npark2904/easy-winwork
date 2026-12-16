@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>편집기 마 (Enter로 보내는 대화 입력)</title>
+<!-- 가상의 대화 입력 편집기 마(5차 G25 검토 반영 시험용). 모든 내용은 가상이다.
+     - 글쓰기 영역에서 Enter 키(Shift 없이)를 누르면 그 글을 '보낸다'(보낸 목록에 쌓이고 칸이 비워짐). 줄 나누기는 Shift+Enter.
+     - 한 줄 메모 칸(작은 contenteditable)도 있다: 값 쓰기(web_fill)가 그대로 되는지 보는 용도.
+     - 시험 판정은 window.__state()로 한다. -->
+<style>
+  body{font:15px sans-serif;margin:12px}
+  #chat{border:1px solid #888;min-height:80px;padding:6px 10px;outline:none}
+  #one{border:1px solid #aaa;width:240px;padding:2px 6px;outline:none}
+</style>
+</head><body>
+<h3>편집기 마: Enter로 보내는 대화 입력 (가상)</h3>
+<div id="one" contenteditable="true" aria-label="한 줄 메모"></div>
+<div id="chat" contenteditable="true" aria-label="편집기 마"></div>
+<script>
+(() => {
+  const chat = document.getElementById("chat"), one = document.getElementById("one");
+  const sent = [];
+  chat.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sent.push(chat.innerText.trim()); chat.innerHTML = ""; }
+  });
+  window.__state = () => ({ sent: sent.slice(), lines: chat.innerText.split("\n").map((x) => x.trim()).filter(Boolean),
+    text: chat.innerText, one: one.textContent });
+})();
+</script></body></html>

@@ -19,7 +19,7 @@ from .ws import WebSocket, WsError
 AGENT_PATH = Path(__file__).resolve().parents[3] / "webext" / "page_agent.js"
 PAGE_CMDS = {"snapshot", "text", "fill", "select", "check", "click", "press", "insert_rich", "focus_info", "type_sim", "mouse_sim", "view_info",
              "blocks", "delete_block", "paste_image", "replace_text", "outline", "read_blocks", "file_info", "fetch_file", "pic_original", "pic_prepare", "pic_restore",
-             "edit_backup", "edit_restore", "insert_check"}
+             "edit_backup", "edit_restore", "insert_check", "insert_keys"}
 # 페이지 확인 창(alert·confirm·prompt)이 떠 있어도 보낼 수 있는 명령. 그 밖의 명령은 창이 닫힐 때까지 답이 오지 않는다
 DIALOG_FREE = ("Page.handleJavaScriptDialog", "Page.enable", "Target.", "Browser.")
 DIALOG_KINDS = {"alert": "알림", "confirm": "확인/취소 물음", "prompt": "글자를 묻는 창", "beforeunload": "페이지를 떠날지 묻는 창"}
@@ -377,6 +377,8 @@ class CdpBridge:
     # ------------------------------------------------------------ 진짜 입력(Input.*): 사이트가 사람의 키보드·마우스 입력으로 받는다
     def _input(self, cdp: Cdp, cmd: str, args: dict, timeout: float) -> dict:
         if cmd == "input_text":
+            if args.get("single_line") and ("\n" in str(args.get("text", "")) or "\r" in str(args.get("text", ""))):
+                raise BridgeError("bad_args", "한 줄 조각에 줄바꿈이 있어 치지 않았습니다(줄바꿈은 Enter 키가 된다).")
             lines = str(args.get("text", "")).split("\n")
             for i, ln in enumerate(lines):
                 if self.stop_event is not None and self.stop_event.is_set():

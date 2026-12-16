@@ -102,11 +102,12 @@ def _counts(st: dict, ch: str) -> dict:
 
 
 def insert_outcomes(tried) -> list[tuple[str, bool]]:
-    """웹 넣기 결과의 tried(["paste:none", "command:ok"])에서 [(방법, 성공?)]. 확인까지 된 것(ok)만 성공이다."""
+    """웹 넣기 결과의 tried(["paste:none", "command:ok"])에서 [(방법, 성공?)]. 확인까지 된 것(ok)만 성공이다.
+    해 보지 않은 것(keys:unusable, 치기 직전 포커스 확인에서 멈춤)은 그 방법의 성패가 아니라 적지 않는다."""
     out: list[tuple[str, bool]] = []
     for t in tried if isinstance(tried, list) else ():
         step, _, how = str(t).partition(":")
-        if step in INSERT_STEPS and how:
+        if step in INSERT_STEPS and how and how != "unusable":
             out.append((step, how == "ok"))
     return out
 

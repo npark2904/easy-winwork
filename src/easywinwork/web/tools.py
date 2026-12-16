@@ -15,6 +15,7 @@ import json
 import re
 import time
 import traceback
+import uuid
 from pathlib import Path
 
 from ..automation.filenames import BLOCKED_EXT, blocked, clean_name
@@ -23,6 +24,7 @@ from ..automation.screenmap import is_danger_text
 from . import png
 from .bridge import BridgeError, WebBridge
 from .cdp import NO_TAB_MESSAGE, png_size
+from .protocol import MAX_TO_EXTENSION
 
 GRANT_TTL = 600.0
 # 조합키 중 전송·저장·닫기가 될 수 있는 것: 어디서든 매번 승인. 낱개 Enter·Delete는 묻지 않는다(2026-12-15 사용자 결정)
@@ -67,10 +69,10 @@ TOOL_SPECS = [
     ("web_fill", "입력칸(ref)에 글자를 넣는다. 줄바꿈은 넣을 수 없다(web_press Enter). "
      "넣은 뒤 읽어서 확인한 값(verified)을 돌려준다. 비밀번호 칸은 거절된다.", _obj({"ref": I, "text": S, "approval": S}, ["ref", "text"])),
     ("web_insert_rich", "글쓰기 편집기(snapshot의 rich=true·maybe)에 제목·목록·표·굵게·링크·코드·그림이 든 글을 넣는다. 붙여넣기→편집 명령→치기 순으로 "
-     "해 보고 매번 다시 읽어 확인한다(일부만 들어가면 멈춤). html: h1~h6, p, ul/ol/li, table/tr/th/td, strong/em/code/pre/blockquote/a(http·mailto), "
-     "br, img, svg(앱이 그림으로 그림). 스크립트·스타일은 걸러짐. pictures: 작업 폴더 그림 이름(web_grab_image의 file·첨부 번호) 목록, 자리는 "
-     "html의 <img data-pic=\"1\">. mode: append(기본), replace(전체), before/after(block 앞/뒤), replace_block(그 블록만, 사라진 글은 replaced_text) — "
-     "번호는 web_blocks, '3.2'는 목록 항목. 클립보드는 안 쓴다. verify_failed면 missing(모자란 것)만 보충하고 같은 글을 다시 넣지 않는다.",
+     "해 보고 매번 다시 읽어 확인(일부만 들어가면 멈춤). html: h1~h6, p, ul/ol/li, table/tr/th/td, strong/em/code/pre/blockquote/a(http·mailto), "
+     "br, svg(그림으로 바뀜). 스크립트·스타일·바깥 그림은 빠짐. pictures: 작업 폴더 그림 이름(web_grab_image의 file·첨부 번호, 첨부는 승인) "
+     "(도형 포함 12개), 자리는 html의 <img data-pic=\"1\">. mode: append(기본), replace(전체), before/after(block 앞/뒤), replace_block(그 블록만, "
+     "사라진 글은 replaced_text) — 번호는 web_blocks, '3.2'는 목록 항목. verify_failed면 missing(모자란 것)만 보충하고 같은 글을 다시 넣지 않는다.",
      _obj({"ref": I, "html": S, "mode": {"type": "string", "enum": ["append", "replace", "before", "after", "replace_block"]},
            "block": {"type": ["integer", "string"], "description": "블록 번호(3) 또는 목록 항목(\"3.2\")"},
            "pictures": {"type": "array", "items": {"type": "string"}, "description": "작업 폴더 그림 이름"},
@@ -210,6 +212,11 @@ def is_web_danger(text: str) -> bool:
 
 
 MAX_RICH_CHARS = 40000  # web_insert_rich 한 번에 넣는 html 상한
+MAX_PICTURES = 12  # web_insert_rich 한 번에 넣는 그림(작업 폴더 그림 + svg 도형 합계)
+EXT_SEND_MAX = MAX_TO_EXTENSION - 64 * 1024  # 확장 방식에서 넣기 한 번에 보낼 수 있는 크기(글 + 그림 바이트, 메시지 머리 몫을 뺌)
+KEYS_MAX_CHUNKS = 5000  # 사람처럼 치기 조각 수 상한
+_B64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+PIC_MARKER = re.compile(r"\[\[EWW-PIC-(?:[a-z0-9]{1,12}-)?\d+\]\]")  # 실행층이 만든 그림 자리표(부를 때마다 무작위 표를 품는다)
 OUTLINE_MAX_CHARS = 12000  # web_outline 한 번의 결과(JSON 글자 수) 상한. 넘으면 블록 경계에서 끊고 next_start를 준다
 READ_BLOCKS_MAX = 6000  # web_read_blocks 한 번에 주는 글자 수(기본). 넘으면 블록 경계에서 끊고 next를 준다
 
@@ -425,12 +432,25 @@ class WebToolbox:
         return res
 
     def _focus(self, ref=None) -> dict:
-        """키·글자를 받을 요소의 정보(여러 줄 칸·편집기인지, 비밀번호 칸인지). ref를 주면 그 요소에 포커스를 둔다."""
+        """키·글자를 **실제로 받을** 요소의 정보(여러 줄 칸·편집기인지, 비밀번호 칸인지). ref를 주면 그 요소(숨은 입력칸 편집기면 받는 칸)에
+        포커스를 두고, 포커스가 정말 그 안에 갔는지(in_ref)도 준다."""
         args: dict = {}
         if ref is not None:
             self._elem(ref, ["edit", "button", "link", "select", "checkbox", "radio"])
             args["ref"] = int(ref)
         return self._ext("focus_info", **args)
+
+    @staticmethod
+    def _focus_bad(info: dict, verb: str) -> dict | None:
+        """글자·키를 보내면 안 되는 포커스면 그 오류: 비밀번호 칸, 다른 출처 프레임 안(어떤 칸인지 볼 수 없음), ref를 줬는데 포커스가 그 안에 가지 않음."""
+        if info.get("secret"):
+            return _err("secret", "비밀번호 칸에는 %s 않습니다. 사용자가 직접 입력해야 합니다." % verb)
+        if info.get("cross"):
+            return _err("cross_frame", "포커스가 다른 출처 프레임 안에 있어 어떤 칸인지(비밀번호 칸인지) 확인할 수 없습니다. %s 않았습니다. "
+                        "사용자에게 직접 입력해 달라고 하세요." % verb)
+        if info.get("in_ref") is False:
+            return _err("focus_moved", "그 칸에 포커스를 두지 못했습니다(페이지가 포커스를 다른 곳으로 옮김). %s 않았습니다. web_snapshot으로 다시 보세요." % verb)
+        return None
 
     # ------------------------------------------------------------ 도구
     def t_state(self):
@@ -721,7 +741,9 @@ class WebToolbox:
         return {"png_base64": b64, "w": res.get("w"), "h": res.get("h")}
 
     def t_fill(self, ref, text, approval=None):
-        self._elem(ref, ["edit"])
+        e = self._elem(ref, ["edit"])
+        if e.get("editor") in ("hidden-input", "per-block"):  # 값 쓰기는 편집기 내용을 통째로 지운다(5차 G25 검토 3). 페이지 부품도 한 번 더 막는다
+            return _err("rich_editor", "글 편집기입니다. web_insert_rich를 쓰세요(값 쓰기는 편집기 내용을 통째로 지웁니다). 아무것도 바꾸지 않았습니다.")
         if "\n" in text or "\r" in text:
             e = self.elems.get(int(ref), {})
             if e.get("tag") != "textarea":
@@ -733,8 +755,9 @@ class WebToolbox:
         return {"value": res.get("value"), "verified": True}
 
     def t_insert_rich(self, ref, html, mode="append", check_structure=True, block=None, pictures=None, memory=None, approval=None):
-        """서식 있는 글 넣기(넣기 사다리, 5차 G25). pictures는 실행층이 만든 [{marker, png_base64, mime, label}](AI가 직접 주지 않음),
-        memory는 실행층이 통로 기억에서 준 {"host": 호스트, "start": {편집기 종류: 먼저 해 볼 방법}}(지금 탭의 호스트가 같을 때만 쓴다)."""
+        """서식 있는 글 넣기(넣기 사다리, 5차 G25). pictures는 실행층이 만든 [{marker, png_base64, mime, label, file, upload}](AI가 직접 주지 않음):
+        upload=True인 그림(받아 둔 그림이 아닌 작업 폴더 파일)은 파일 올리기처럼 넣을 때마다 승인받는다. memory는 실행층이 통로 기억에서 준
+        {"host": 호스트, "start": {편집기 종류: 먼저 해 볼 방법}}(지금 탭의 호스트가 같을 때만 쓴다)."""
         self._elem(ref, ["edit"])
         e = self.elems.get(int(ref), {})
         if not e.get("rich"):
@@ -750,8 +773,18 @@ class WebToolbox:
         blk = _block_arg(block) if block is not None else None
         if block is not None and blk is None:
             return _err("bad_args", "block은 3이나 '3.2'(목록 항목)처럼 줍니다.")
-        if pictures and any(not isinstance(p, dict) or not p.get("marker") or not p.get("png_base64") for p in pictures):
+        pictures = list(pictures or [])
+        if any(not isinstance(p, dict) or not p.get("marker") or not p.get("png_base64") for p in pictures):
             return _err("bad_args", "pictures에는 작업 폴더의 그림 이름을 줍니다(실행층이 그림으로 바꿔 넘깁니다).")
+        if len(pictures) > MAX_PICTURES:  # 자르지 않는다(자른 그림의 자리표가 글자로 남는다, 검토 6)
+            return _err("too_many", "그림과 도형은 합쳐 한 번에 %d개까지입니다. 나눠서 넣으세요. 아무것도 바꾸지 않았습니다." % MAX_PICTURES)
+        if any(not _B64.fullmatch(str(p["png_base64"])) or not PIC_MARKER.fullmatch(str(p["marker"])) for p in pictures):
+            return _err("bad_image", "그림 바이트(base64)나 자리표가 올바르지 않습니다. 아무것도 바꾸지 않았습니다.")
+        if not self.real_input:  # 확장 방식: 한 메시지가 약 1MB를 넘으면 확장에 닿지 않는다(검토 12). 보내기 전에 알린다
+            size = len(html.encode("utf-8")) + sum(len(str(p["png_base64"])) + 200 for p in pictures)
+            if size > EXT_SEND_MAX:
+                return _err("too_large", "그림이 커서 확장 방식으로는 한 번에 보낼 수 없습니다(합계 약 %dKB, 한도 약 %dKB). 그림을 몇 개씩 나눠서 넣으세요. "
+                            "아무것도 바꾸지 않았습니다." % (size // 1024, EXT_SEND_MAX // 1024))
         gone = None
         if mode == "replace_block":  # 블록을 통째로 바꾸면 그 블록의 글이 사라진다: 묻지 않고(사용자 결정), 사라진 글을 결과에 돌려준다
             cur = self._ext("blocks", ref=int(ref)).get("blocks", [])
@@ -760,32 +793,46 @@ class WebToolbox:
                 return _err("bad_block", "블록 번호 %s이(가) 없습니다. web_blocks로 다시 보세요." % blk)
             gone = {"text": str(old.get("text", ""))[:2000], "items": [x["text"] for x in old.get("items") or []][:30]}
         self._session_gate(approval)
+        host = _host(self._cur_url())  # 지금 탭의 호스트(마지막 도구 결과의 주소가 아니라, 검토 16)
+        ups = [str(p.get("file") or p.get("label") or "그림") for p in pictures if p.get("upload")]
+        if ups:  # 받아 둔 그림이 아닌 작업 폴더 파일(첨부·받은 파일 등): 파일 올리기처럼 넣을 때마다 승인(그 사이트·파일 이름에 묶임)
+            shown = ", ".join(" ".join(n.split()).replace(":", " ") for n in ups)
+            self._need(approval, "web_upload:'%s' 편집기에 파일 넣기(%s)" % (host or "이 페이지", shown),
+                       "작업 폴더의 파일(web_grab_image로 받아 둔 그림이 아님)을 편집기에 넣으려면 사용자 승인이 필요합니다"
+                       "(붙여 넣자마자 그 사이트 서버에 올리는 편집기가 많습니다).")
         extra: dict = {"block": blk} if blk is not None else {}
         labels: dict = {}
         if pictures:  # 자리표 → 그림(실행층이 작업 폴더 그림·svg에서 만든 것)
             extra["pictures"] = [{"marker": str(p["marker"]), "png_base64": str(p["png_base64"]), "mime": str(p.get("mime") or "image/png")}
-                                 for p in pictures][:12]
+                                 for p in pictures]
             labels = {str(p["marker"]): p.get("label", p["marker"]) for p in pictures}
-        host = _host(self.last_url)
         if isinstance(memory, dict) and isinstance(memory.get("start"), dict) and host and str(memory.get("host") or "") == host:
             extra["first"] = {str(k): str(v) for k, v in memory["start"].items()}  # 이 사이트 이 종류 편집기에서 통했던 방법부터(순서만)
         wait = 25.0 + 3.0 * len(extra.get("pictures") or [])
-        res = self._ext("insert_rich", wait, True, ref=int(ref), html=html, mode=mode, check_structure=bool(check_structure),
-                        keys=self.real_input, **extra)
-        if res.get("need_keys"):  # 사람처럼 치기: 페이지가 자리를 잡아 두었다. 진짜 입력(Input.insertText, 페이지 안 입력)으로 치고 페이지가 다시 판단한다
-            fi = self._ext("focus_info", _raw=True)
-            if fi.get("ok") is not False and not fi.get("secret") and fi.get("tag") != "body":  # 그새 포커스가 비밀번호 칸·빈 곳으로 갔으면 치지 않는다
-                self._ext("input_text", text=str(res.get("text") or ""))
-            res = self._ext("insert_check", wait, True, token=str(res.get("token") or ""))
+        once = uuid.uuid4().hex[:16]  # 이 넣기의 일회용 번호: 페이지 부품이 같은 넣기를 두 번 실행하지 않는다(검토 11)
+        try:
+            res = self._ext("insert_rich", wait, True, ref=int(ref), html=html, mode=mode, check_structure=bool(check_structure),
+                            keys=self.real_input, once=once, **extra)
+            if res.get("need_keys"):  # 사람처럼 치기: 페이지가 조각마다 포커스를 확인해 준 글만 진짜 입력으로 친다(Enter 키는 보내지 않는다)
+                res = self._insert_keys(str(res.get("token") or ""), wait)
+        except BridgeError as ex:  # 시간 초과·연결 끊김: 페이지 안에서는 넣기가 계속되고 있을 수 있다(다시 부르면 두 번 들어간다)
+            return _err(ex.code, "%s 넣기가 페이지에서 아직 진행 중이거나 일부만 됐을 수 있습니다. 같은 글을 다시 넣지 말고 web_blocks로 들어간 것을 "
+                        "확인하세요." % ex.message, **({"replaced_text": gone} if gone is not None else {}))
         meta = {k: res.get(k) for k in ("tried", "editor") if res.get(k)}
-        host = _host(self.last_url) or host
+        host = _host(self._cur_url()) or host
         if host:
             meta["host"] = host  # 실행층이 통로 기억에 쓰고 AI에게는 빼서 준다(주소·글은 기억하지 않는다)
         if res.get("ok") is False:
             er = res.get("error") or {}
-            return _err(str(er.get("code", "page_error")), str(er.get("message", "")), **meta)
+            more_err = {k: res[k] for k in ("changed", "restored_block") if k in res}
+            if gone is not None and res.get("restored_block") is not True:
+                more_err["replaced_text"] = gone
+            return _err(str(er.get("code", "page_error")), str(er.get("message", "")), **more_err, **meta)
         st = res.get("structure") or {}
-        more: dict = {k: res[k] for k in ("placed_at_end",) if res.get(k)}
+        more: dict = {k: res[k] for k in ("placed_at_end", "stopped", "markers_removed") if res.get(k)}
+        if res.get("external_images_removed"):
+            more["image_note"] = ("바깥 주소 그림 %d개는 넣지 않았습니다(넣으면 그 주소로 요청이 나갑니다). 그림은 web_grab_image로 받아 pictures로 주세요."
+                                  % int(res["external_images_removed"]))
         pics = res.get("pictures")
         if isinstance(pics, dict):
             more["pictures"] = {"placed": pics.get("placed", 0), "missed": [labels.get(m, m) for m in pics.get("missed") or []]}
@@ -799,8 +846,12 @@ class WebToolbox:
         if res.get("verified") is False:
             why = ", ".join(_missing_name(x) for x in missing) or ", ".join(STRUCT_NAMES.get(k, k) for k in st.get("mismatch") or [])
             if res.get("inserted") == "partial":
-                msg = ("일부만 들어갔습니다(%s). 다른 방법으로 다시 넣지 않았습니다(두 번 들어감). 같은 글을 다시 넣지 말고 "
-                       "web_blocks로 들어간 것을 확인해 사용자에게 알리세요." % (why or "글이 다 보이지 않음"))
+                msg = ("일부만 들어갔습니다(%s%s). 다른 방법으로 다시 넣지 않았습니다(두 번 들어감). 같은 글을 다시 넣지 말고 "
+                       "web_blocks로 들어간 것을 확인해 사용자에게 알리세요." % (why or "글이 다 보이지 않음",
+                                                                     ("; 치다가 멈춤: %s" % res["stopped"]) if res.get("stopped") else ""))
+            elif any(x.get("what") == "position" for x in missing):
+                msg = ("넣었지만 끝이 아니라 글 중간에 들어갔습니다(뒤에 글이 더 있음). 같은 글을 다시 넣지 말고 web_blocks로 자리를 확인해 "
+                       "사용자에게 알리세요(%s)." % why)
             else:
                 msg = ("넣었지만 구조가 기대와 다릅니다(%s). 같은 글을 다시 넣지 말고(두 번 들어감) missing만 보충하거나, "
                        "게시하지 말고 사용자에게 알리세요." % (why or "구조 수가 다름"))
@@ -812,6 +863,44 @@ class WebToolbox:
             out["blocks"] = res["blocks"]
         return out
 
+    def _cur_url(self) -> str:
+        """지금 탭의 주소(탭 목록에서). 못 읽으면 마지막 도구 결과의 주소."""
+        try:
+            tab = self._tab_args()["tab"]
+            t = next((x for x in self._tabs() if x.get("id") == tab), None)
+            return str((t or {}).get("url") or self.last_url or "")
+        except Exception:  # noqa: BLE001
+            return str(self.last_url or "")
+
+    def _insert_keys(self, token: str, wait: float) -> dict:
+        """사람처럼 치기(5차 G25, 검토 1·2): 조각마다 페이지가 포커스(그 편집기의 여러 줄 글쓰기 자리, 비밀번호 칸 아님)를 다시 보고, 줄은
+        편집 명령으로 나눈 뒤 칠 글을 준다. 워커는 그 글만 진짜 입력(Input.insertText)으로 친다. Enter 키는 보내지 않는다.
+        멈추면(포커스가 옮겨짐 등) 더 치지 않고 페이지가 들어간 만큼을 판단한다(다른 방법으로 다시 넣지 않음)."""
+        stopped, halt = "", False
+        for _ in range(KEYS_MAX_CHUNKS):
+            if self.stop.stopped:  # 비상정지: 페이지에 더 아무것도 시키지 않는다(남은 방법도 잇지 않는다)
+                return _err("stopped", "비상정지로 넣기를 멈췄습니다. 일부가 들어갔을 수 있으니 같은 글을 다시 넣지 말고 web_blocks로 확인하세요.")
+            step = self._ext("insert_keys", 15, True, token=token)
+            if step.get("ok") is False:
+                return step
+            if step.get("done"):
+                break
+            if step.get("stop"):
+                stopped = str(step["stop"])[:100]
+                break
+            text = str(step.get("text") or "")
+            if "\n" in text or "\r" in text:  # 줄바꿈은 페이지가 편집 명령으로 나눈다. 조각에 들었으면 치지 않는다(Enter가 된다)
+                stopped = "줄바꿈이 든 조각"
+                break
+            if text:
+                try:
+                    self._ext("input_text", text=text, single_line=True)
+                except BridgeError as ex:  # 친 글이 일부 들어갔을 수 있다: 페이지가 판단만 하고 남은 방법은 잇지 않는다
+                    stopped, halt = "입력이 끊김(%s)" % ex.code, True
+                    break
+        else:
+            stopped = "조각이 너무 많음"
+        return self._ext("insert_check", wait, True, token=token, **({"stopped": stopped} if stopped else {}), **({"halt": True} if halt else {}))
     def t_select(self, ref, option, approval=None):
         self._elem(ref, ["select"])
         self._session_gate(approval)
@@ -868,8 +957,9 @@ class WebToolbox:
         combo = key.lower().replace(" ", "")
         self._session_gate(approval)  # 조작 시작 승인이 먼저(순서가 바뀌면 두 승인이 서로의 토큰을 써 버려 끝없이 묻는다)
         info = self._focus(ref)
-        if info.get("secret"):
-            return _err("secret", "비밀번호 칸에는 키를 보내지 않습니다.")
+        bad = self._focus_bad(info, "키를 보내지")
+        if bad:
+            return bad
         if combo in COMBO_NEEDS_APPROVAL:
             self._need(approval, "web_press:%s 키" % key, "%s 키는 전송·저장·닫기를 일으킬 수 있어 사용자 승인이 필요합니다." % key)
         if self.real_input:
@@ -888,9 +978,10 @@ class WebToolbox:
             return _err("bad_args", "칠 글자가 없습니다.")
         self._session_gate(approval)
         info = self._focus(ref)
-        if info.get("secret"):
-            return _err("secret", "비밀번호 칸에는 입력하지 않습니다. 사용자가 직접 입력해야 합니다.")
-        if info.get("tag") == "body":
+        bad = self._focus_bad(info, "치지")
+        if bad:
+            return bad
+        if info.get("tag") == "body" and not info.get("rich"):
             lc = self._last_click
             if not (self.real_input and ref is None and lc and lc[0] == self.tab and time.time() - lc[1] <= 30):
                 return _err("no_focus", "글자를 받을 칸이 없습니다. ref를 주거나 먼저 칸을 web_click 하세요"
@@ -983,13 +1074,22 @@ class WebToolbox:
         res = self._ext("delete_block", ref=int(ref), block=int(_block_arg(block)))
         return {"deleted": res.get("deleted"), "verified": bool(res.get("verified")), "blocks": res.get("blocks", [])}
 
-    def t_paste_image(self, ref, png_base64=None, block=None, mime="image/png", approval=None, **_ignored):
+    def t_paste_image(self, ref, png_base64=None, block=None, mime="image/png", source_file=None, approval=None, **_ignored):
+        """그림 붙이기. png_base64·mime·source_file은 실행층이 채운다: source_file은 받아 둔 그림이 아닌 작업 폴더 파일(첨부 등)일 때만
+        그 이름이고, 그러면 파일 올리기처럼 붙일 때마다 승인받는다(5차 G25 검토 7). 화면 캡처·받아 둔 그림은 묻지 않는다."""
         self._elem(ref, ["edit"])
         if not (self.elems.get(int(ref)) or {}).get("rich"):
             return _err("not_rich", "글쓰기 편집기(rich=true)에만 그림을 붙일 수 있습니다.")
         if not png_base64:
             return _err("bad_args", "그림(file 또는 window+region)을 주세요.")
+        if not _B64.fullmatch(str(png_base64)):
+            return _err("bad_image", "그림 바이트(base64)가 올바르지 않습니다.")
         self._session_gate(approval)
+        if source_file:
+            site = _host(self._cur_url()) or "이 페이지"
+            self._need(approval, "web_upload:'%s' 편집기에 파일 넣기(%s)" % (site, " ".join(str(source_file).split()).replace(":", " ")),
+                       "작업 폴더의 파일(web_grab_image로 받아 둔 그림이 아님)을 편집기에 붙이려면 사용자 승인이 필요합니다"
+                       "(붙여 넣자마자 그 사이트 서버에 올리는 편집기가 많습니다).")
         extra = {"block": int(block)} if block is not None else {}
         res = self._ext("paste_image", ref=int(ref), png_base64=str(png_base64), mime=str(mime), **extra)
         return {"method": res.get("method"), "verified": bool(res.get("verified")), "images": res.get("images")}
@@ -1515,7 +1615,8 @@ class WebToolbox:
 
 BACKUP_WAIT = 4.5  # 편집 전 백업을 읽을 때 페이지 응답을 기다리는 상한(초)
 FRAME_NOTE = "편집기가 다른 출처 프레임 안에 있을 수 있어 이 도구로는 넣을 수 없습니다. 사용자에게 알리고 멈추세요."
-MISSING_NAMES = {"bold": "굵게", "heading_levels": "제목 단계", "pictures": "그림", "picture_position": "그림 자리"}
+MISSING_NAMES = {"bold": "굵게", "heading_levels": "제목 단계", "pictures": "그림", "picture_position": "그림 자리",
+                 "marker_text": "남은 그림 자리표 글자", "position": "넣은 자리(끝이 아님)", "old_text_left": "원래 글이 남음"}
 
 
 def _host(url) -> str:

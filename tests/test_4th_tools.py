@@ -146,8 +146,9 @@ def test_executor_turns_svg_into_pictures_for_web_insert_rich():
                                      "pictures": [{"marker": "가짜", "png_base64": "AAAA"}]})
     assert not out.is_error, out.text
     name, a = c.calls[-1]
-    assert name == "web_insert_rich" and "<svg" not in a["html"] and "[[EWW-PIC-1]]" in a["html"]
-    assert len(a["pictures"]) == 1 and a["pictures"][0]["marker"] == "[[EWW-PIC-1]]"  # AI가 준 pictures는 버린다
+    mk = a["pictures"][0]["marker"]  # 자리표는 부를 때마다 실행층이 만든 무작위 표를 품는다(5차 G25 검토 13)
+    assert name == "web_insert_rich" and "<svg" not in a["html"] and mk in a["html"] and mk.startswith("[[EWW-PIC-") and mk.endswith("-1]]")
+    assert len(a["pictures"]) == 1  # AI가 준 pictures는 버린다
     assert base64.b64decode(a["pictures"][0]["png_base64"]).startswith(b"\x89PNG")
     ex.run("web_insert_rich", {"program": "편집기 — chrome", "ref": 3, "html": "<p>그림 없음</p>"})
     assert "pictures" not in c.calls[-1][1]

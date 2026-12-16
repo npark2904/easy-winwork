@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>편집기 바 (숨은 글쓰기 칸, 아무것도 받지 않음)</title>
+<!-- 가상의 편집기 바(5차 G25 검토 반영 시험용). 모든 내용은 가상이다.
+     - 보이는 글 영역은 글쓰기가 꺼진 div다. 입력은 영역 안의 아주 작은 투명 글쓰기 칸(contenteditable)이 받는다.
+     - 이 편집기는 아무것도 받아들이지 않는다(보이는 글은 그대로). 받는 칸에 글이 들어가도 편집기 내용이 아니다.
+     - 시험 판정은 window.__state()로 한다. -->
+<style>
+  body{font:15px sans-serif;margin:12px}
+  .surface{position:relative;border:1px solid #888;min-height:120px;padding:6px 10px;cursor:text}
+  .sink{position:absolute;left:4px;top:4px;width:1px;height:1px;opacity:0;overflow:hidden;outline:none}
+</style>
+</head><body>
+<h3>편집기 바: 숨은 글쓰기 칸이 입력을 받는 편집기 (가상)</h3>
+<div id="ed6" class="surface" aria-label="편집기 바">
+  <div class="sink" contenteditable="true" aria-label="입력 받는 곳"></div>
+  <div class="view"><p>처음 문단입니다.</p></div>
+</div>
+<script>
+(() => {
+  const surface = document.getElementById("ed6"), sink = surface.querySelector(".sink"), view = surface.querySelector(".view");
+  surface.addEventListener("mousedown", (e) => { e.preventDefault(); sink.focus(); });
+  sink.addEventListener("paste", (e) => e.preventDefault());
+  window.__state = () => ({ view: view.textContent, sink: sink.textContent });
+})();
+</script></body></html>

@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>다른 출처 상자</title></head>
+<!-- 가상의 다른 출처 프레임(시험용). 포커스를 받으면 안의 입력칸이 글자를 받고, 받은 글을 부모에게 알린다(시험 판정용). -->
+<body style="margin:0">
+<textarea id="ta" aria-label="프레임 안 칸" style="width:300px;height:40px"></textarea>
+<script>
+  const ta = document.getElementById("ta");
+  window.addEventListener("focus", () => ta.focus());
+  ta.addEventListener("input", () => parent.postMessage({ typed: ta.value }, "*"));
+</script></body></html>

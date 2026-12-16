@@ -81,10 +81,10 @@ def render_png(svg: str) -> tuple[bytes, int, int]:
         return bytes(ba.data()), W, H
 
 
-def split_html(html: str, start: int = 1) -> tuple[str, list[dict], list[str]]:
+def split_html(html: str, start: int = 1, tag: str = "") -> tuple[str, list[dict], list[str]]:
     """html 속 svg를 그림 자리표(글자)로 바꾸고 각 svg를 PNG로 그린다.
     (자리표가 든 html, [{marker, png_base64, w, h}], 그리지 못한 svg의 이유 목록). 그리지 못한 svg는 html에 그대로 둔다.
-    start는 첫 자리표 번호(앞에 다른 그림 자리표가 있으면 그 다음 번호부터, 5차 G25)."""
+    start는 첫 자리표 번호(앞에 다른 그림 자리표가 있으면 그 다음 번호부터, 5차 G25). tag는 실행층이 부를 때마다 만든 무작위 표(자리표에 넣는다)."""
     pics: list[dict] = []
     failed: list[str] = []
 
@@ -97,7 +97,7 @@ def split_html(html: str, start: int = 1) -> tuple[str, list[dict], list[str]]:
         except Exception as e:  # noqa: BLE001 - 못 그리면 svg 그대로(편집기가 받으면 들어감)
             failed.append(str(e)[:120])
             return m.group(0)
-        marker = "[[EWW-PIC-%d]]" % (len(pics) + start)
+        marker = "[[EWW-PIC-%s%d]]" % (tag + "-" if tag else "", len(pics) + start)
         pics.append({"marker": marker, "png_base64": base64.b64encode(png).decode("ascii"), "w": w, "h": h})
         return "<p>%s</p>" % marker
 

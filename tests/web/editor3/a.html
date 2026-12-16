@@ -6,6 +6,8 @@
        빈 블록이면 그 블록을 바꾼다. 블록 맨 앞이면 그 블록 앞에 넣는다.
      - 주소 뒤 ?droplist=1: 목록을 문단으로 바꾸는 편집기, ?ignore=1: 아무것도 받지 않는 편집기(붙여넣기 무시, 직접 고친 것은 되돌림),
        ?nopaste=1: 붙여넣기 이벤트는 처리하지 않고 편집 명령으로 바뀐 내용만 받아들이는 편집기.
+       ?slow=800: 붙여넣기를 0.8초 뒤에 처리하는 편집기. ?atstart=1: 붙여 넣은 블록을 늘 문서 맨 앞에 넣는 편집기.
+       ?nodelete=1: 글을 지우는 변경은 되돌리는 편집기. ?noinsert=1: 붙여넣기는 무시하고 글을 지우는 변경만 받는 편집기.
      - 시험 판정은 window.__state()로 한다(AI 도구가 아니라 시험 코드가 부름). -->
 <style>
   body{font:15px sans-serif;margin:12px}
@@ -24,7 +26,11 @@
 <script>
 (() => {
   const q = new URLSearchParams(location.search);
-  const MODE = { droplist: q.has("droplist"), ignore: q.has("ignore"), nopaste: q.has("nopaste") };
+  const MODE = { droplist: q.has("droplist"), ignore: q.has("ignore"), nopaste: q.has("nopaste"), slow: Number(q.get("slow") || 0),
+    atstart: q.has("atstart"), nodelete: q.has("nodelete"), noinsert: q.has("noinsert") };
+  const plain = (s) => String(s).replace(/\s+/g, "");
+  const modelText = () => plain(model.map((b) => b.type === "list" ? b.items.join("") : String(b.html || "").replace(/<[^>]*>/g, "")).join(""));
+  const subseq = (a, b) => { let i = 0; for (const c of b) if (c === a[i]) i++; return i === a.length; }; // a가 b에서 글자를 빼기만 한 것인가
   const ed = document.getElementById("ed"), docBox = ed.querySelector(".doc"), sec = ed.querySelector(".sec");
   let model = [{ type: "paragraph", html: "처음 문단입니다." }, { type: "paragraph", html: "둘째 문단입니다." }];
   let published = 0;
@@ -94,6 +100,7 @@
     return { i, start: !r.toString().length && !!kids[i].textContent.trim() };
   }
   function insertBlocks(add) {
+    if (MODE.atstart) { model.splice(0, 0, ...add); render(add.length - 1); return; }
     const at = caretAt(), i = at.i;
     let pos;
     if (i >= 0 && model[i] && model[i].type === "paragraph" && !String(model[i].html).replace(/<[^>]*>/g, "").trim()) { model.splice(i, 1, ...add); pos = i; } // 빈 블록은 바꾼다
@@ -105,17 +112,26 @@
   ed.addEventListener("paste", (e) => {
     if (MODE.nopaste) return; // 처리하지 않는다(가짜 붙여넣기에는 브라우저 기본 동작도 없다)
     e.preventDefault();
-    if (MODE.ignore) return;
+    if (MODE.ignore || MODE.noinsert) return;
     const files = Array.from(e.clipboardData.files || []);
-    if (files.length) { insertBlocks(files.map((f) => ({ type: "image", src: URL.createObjectURL(f) }))); return; }
+    const later = (f) => (MODE.slow ? setTimeout(f, MODE.slow) : f());
+    if (files.length) { const add = files.map((f) => ({ type: "image", src: URL.createObjectURL(f) })); later(() => insertBlocks(add)); return; }
     const html = e.clipboardData.getData("text/html");
     const d = new DOMParser().parseFromString("<body>" + html + "</body>", "text/html");
     const add = fromNodes(Array.from(d.body.childNodes));
-    if (add.length) insertBlocks(add);
+    if (add.length) later(() => insertBlocks(add));
   });
   ed.addEventListener("beforeinput", (e) => { if (MODE.ignore) e.preventDefault(); });
   ed.addEventListener("input", () => {
     if (MODE.ignore) { render(); return; } // 모델에 없는 변경은 되돌린다
+    if (MODE.nodelete || MODE.noinsert) { // 지우기만 막거나(nodelete), 지우기만 받는다(noinsert)
+      const now = plain(sec.textContent), old = modelText(), del = now.length < old.length && subseq(now, old);
+      if (MODE.nodelete ? now.length < old.length : !del) { render(); return; }
+      if (MODE.noinsert) { // 지운 것만 받는다(빈 문단은 남기지 않는다)
+        model = fromNodes(Array.from(sec.childNodes)).filter((b) => b.type !== "paragraph" || String(b.html).replace(/<[^>]*>/g, "").trim());
+        render(); return;
+      }
+    }
     // 편집 명령이 상자 밖(영역 끝)에 넣은 것은 블록 상자 안으로 옮긴다(커서가 든 블록은 옮기지 않는다)
     const stray = Array.from(ed.childNodes).filter((n) => n !== docBox).concat(Array.from(docBox.childNodes).filter((n) => n !== sec));
     for (const n of stray) sec.appendChild(n);

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>편집기 라 (사람이 친 글자만)</title>
+<!-- 가상의 편집기 라(5차 G25 검토 반영 시험용). 모든 내용은 가상이다.
+     - 글쓰기 영역(contenteditable)은 붙여넣기와 편집 명령을 받지 않고, 사람처럼 친 글자(입력 직전 알림 beforeinput의 insertText)만 받는다.
+     - 주소 뒤 ?steal=pw: 글자를 처음 받은 직후 페이지가 포커스를 비밀번호 칸으로 옮긴다.
+       ?steal=title: 한 줄 입력칸으로 옮긴다. ?steal=frame: 글쓰기 영역에 포커스가 오면 바로 다른 출처 프레임으로 옮긴다.
+     - 시험 판정은 window.__state()로 한다(가상의 값만 담는다). -->
+<style>
+  body{font:15px sans-serif;margin:12px}
+  #ed{border:1px solid #888;min-height:120px;padding:6px 10px;outline:none}
+  iframe{width:320px;height:60px;border:1px solid #aaa}
+</style>
+</head><body>
+<h3>편집기 라: 사람이 친 글자만 받는 편집기 (가상)</h3>
+<p><input id="title" aria-label="제목 한 줄" style="width:300px"> <input id="pw" type="password" aria-label="비밀번호" autocomplete="off"></p>
+<div id="ed" contenteditable="true" aria-label="편집기 라"><p>처음 문단입니다.</p></div>
+<p><iframe id="xf" title="다른 출처 상자"></iframe></p>
+<script>
+(() => {
+  const q = new URLSearchParams(location.search), STEAL = q.get("steal") || "";
+  const ed = document.getElementById("ed"), title = document.getElementById("title"), pw = document.getElementById("pw"), xf = document.getElementById("xf");
+  xf.src = location.origin.replace("127.0.0.1", "localhost") + location.pathname.replace(/[^/]*$/, "xframe.html");
+  let typed = "", frameTyped = "", stolen = false;
+  const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+  function render() {
+    ed.innerHTML = "<p>처음 문단입니다.</p>" + (typed ? "<p>" + esc(typed) + "</p>" : "");
+    const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false);
+    if (document.activeElement === ed) { const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+  }
+  ed.addEventListener("paste", (e) => e.preventDefault()); // 붙여넣기는 받지 않는다
+  ed.addEventListener("beforeinput", (e) => {
+    e.preventDefault();
+    if (e.inputType === "insertText" && e.data) {
+      typed += e.data;
+      render();
+      if (!stolen && (STEAL === "pw" || STEAL === "title")) { stolen = true; setTimeout(() => (STEAL === "pw" ? pw : title).focus(), 0); }
+    }
+  });
+  ed.addEventListener("input", () => render()); // 알림 없이 바뀐 것(편집 명령)은 되돌린다
+  ed.addEventListener("focus", () => { if (STEAL === "frame") xf.focus(); });
+  window.addEventListener("message", (e) => { if (e.data && typeof e.data.typed === "string") frameTyped = e.data.typed; });
+  window.__state = () => ({ typed, title: title.value, pw: pw.value, frameTyped, active: document.activeElement ? document.activeElement.id : "" });
+})();
+</script></body></html>

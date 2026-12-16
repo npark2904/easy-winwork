@@ -4,7 +4,8 @@
      - 보이는 글 영역은 글쓰기가 꺼진 div다(편집 명령이 듣지 않음). 입력은 화면 밖의 아주 작은 투명 textarea가 받는다(코드 편집기·일부 블로그 편집기 방식).
      - 글 영역을 누르면 편집기가 그 textarea에 포커스를 준다. 붙여넣기(HTML)와 글자 입력을 문서 모델로 받아 글 영역을 다시 그린다.
      - 주소 뒤 ?ignore=1: 아무것도 받지 않는 편집기. ?typed=1: 붙여넣기는 받지 않고, 글자 입력은 입력 직전 알림(beforeinput)으로만 받는 편집기
-       (브라우저가 편집 명령에는 이 알림을 보내지 않으므로 사람처럼 친 글자만 들어간다).
+       (브라우저가 편집 명령에는 이 알림을 보내지 않으므로 사람처럼 친 글자만 들어간다). ?pwtrap=1: 숨은 입력칸이 포커스를 받으면
+       페이지가 바로 비밀번호 칸으로 옮긴다(받는 칸 대신 비밀번호 칸이 글자를 받게 되는 페이지).
      - 시험 판정은 window.__state()로 한다. -->
 <style>
   body{font:15px sans-serif;margin:12px}
@@ -20,7 +21,7 @@
   <textarea class="sink" aria-label="입력 받는 곳" autocomplete="off" spellcheck="false"></textarea>
   <div class="view"></div>
 </div>
-<div style="margin-top:8px"><button id="publish">게시</button></div>
+<div style="margin-top:8px"><button id="publish">게시</button> <input id="pw" type="password" aria-label="비밀번호" autocomplete="off"></div>
 <script>
 (() => {
   const IGNORE = new URLSearchParams(location.search).has("ignore"), TYPED = new URLSearchParams(location.search).has("typed");
@@ -67,6 +68,8 @@
     }
   }
   surface.addEventListener("mousedown", (e) => { e.preventDefault(); sink.focus(); }); // 글 영역을 누르면 숨은 입력칸이 글자를 받는다
+  const pw = document.getElementById("pw");
+  if (new URLSearchParams(location.search).has("pwtrap")) sink.addEventListener("focus", () => pw.focus());
   sink.addEventListener("beforeinput", (e) => {
     if (!TYPED) return;
     e.preventDefault();
@@ -99,6 +102,7 @@
       return { type: b.type, level: b.level, text: body(b.html).textContent, bold: Array.from(body(b.html).querySelectorAll("strong")).map((x) => x.textContent) };
     }),
     focused: document.activeElement === sink,
+    pw: pw.value,
   });
   render();
 })();

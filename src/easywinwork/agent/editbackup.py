@@ -73,6 +73,7 @@ class EditBackups:
                "structure": data.get("structure") if isinstance(data.get("structure"), dict) else None,
                "fmt": data.get("fmt") if isinstance(data.get("fmt"), dict) else None,
                "mark": data.get("mark") if isinstance(data.get("mark"), dict) else None,
+               "editor": str(data.get("editor") or ""),  # hidden-input·per-block이면 [자동 되돌리기]를 하지 않는다(보기·복사만, 5차 G25)
                "html": str(data.get("html") or ""), "text": str(data.get("text") or "")}
         (self.dir / (bid + ".json")).write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
         self._prune()

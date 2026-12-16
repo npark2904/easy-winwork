@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import os
@@ -219,6 +220,10 @@ MATERIAL_MIN = 2000  # 이만큼(글자) 넘는 결과만 새 자료로 둔다(�
 RICH_FILE_TOOLS = ("win_paste_rich", "web_insert_rich")  # html 대신 보관한 서식 글 이름(file)을 받는 붙이기 도구
 DATA_PIC = re.compile(r"""<img\b[^>]*?\bdata-pic\s*=\s*["']?(\d+)["']?[^>]*>""", re.I)  # web_insert_rich html 속 그림 자리(pictures의 몇 번째)
 DATA_PIC_P = re.compile(r"""<p\b[^>]*>\s*(<img\b[^>]*?\bdata-pic\s*=\s*["']?\d+["']?[^>]*>)\s*</p>""", re.I)  # 그림 자리만 든 문단
+PIC_LIKE = re.compile(r"\[\[\s*EWW-PIC[^\]]{0,40}\]\]", re.I)  # 그림 자리표 모양 글자(넣을 글에 원래 든 것은 넣기 전에 뺀다, 5차 G25 검토 13)
+IMG_TAG = re.compile(r"<img\b[^>]*>", re.I)
+IMG_SRC = re.compile(r"""\bsrc\s*=\s*["']?\s*([^"'\s>]*)""", re.I)
+MAX_INSERT_PICTURES = 12  # web_insert_rich 한 번에 넣는 그림(pictures + svg 도형 합계)
 LEDGER_STATES = ("doing", "entered", "verified", "failed", "skipped", "waiting")
 # 위험 버튼을 **누르기 전에** 실패한 것이 분명한 워커 오류(automation/tools.py t_click: 승인·이름·화면·대화상자·비활성 검사는 누르기 전).
 # 이 밖의 실패(응답 없음·내부 오류·중지 등)와 예외는 눌렸는지 모르므로 진행 장부에 '넣는 중(됐는지 모름)'으로 남긴다(G22)
@@ -323,6 +328,9 @@ class ToolExecutor:
         self._calls: dict[str, int] = {}  # 이번 요청에서 창별 도구 호출 수(요령 저장 제안 기준)
         self._repeat: tuple[str, int] = ("", 0)  # 같은 도구·같은 인자 연속 호출(서명, 횟수): 반복 가드(R3)
         self._previewed: dict = {}  # 붙이기 전에 AI에게 보여 준 캡처: (창, 영역) → (시각, PNG base64)(F4)
+        # web_grab_image로 받아 둔 그림: 전체 경로 → 내용의 sha256(5차 G25 검토 7). 이것과 같은 그림만 묻지 않고 편집기에 넣는다.
+        # 그 밖의 작업 폴더 파일(첨부·받은 파일·코드가 만든 파일)은 파일 올리기처럼 넣을 때마다 승인받는다(이름만 pictures/로 옮겨도 마찬가지)
+        self._grabbed: dict[str, str] = {}
         self._versions: dict[str, str] = {}  # 창 이름 → 프로그램 제품 버전
         self._batch: dict | None = None  # 일괄 승인: {target, action, file, rows(승인 당시 사본), fields, consumed, until}
         self.result_budget = 0  # 도구 결과를 한 번에 받을 수 있는 바이트 수(0이면 제한 없음). AI 방식이 정한다
@@ -838,7 +846,7 @@ class ToolExecutor:
             return _to_output(declined)
         if name in ("web_paste_image", "win_paste_image"):  # 그림은 실행층이 준비한다(AI가 그림 바이트를 옮기지 않음): 대화 작업 폴더의 파일 또는 다른 창 캡처
             try:
-                args = self._image_source(args)
+                args = self._image_source(args, web=name == "web_paste_image")
             except _Preview as p:  # 다른 창 캡처: 붙이기 전에 잘라낸 그림을 AI에게 먼저 보여 준다(F4)
                 return p.output
             except (ValueError, KeyError) as e:
@@ -921,6 +929,8 @@ class ToolExecutor:
             pre = None
             if res.get("error", {}).get("code") == "user_declined":
                 break
+        if name == "web_grab_image" and isinstance(res, dict) and res.get("ok", True) is not False and res.get("file"):
+            self._note_grabbed(str(res["file"]))
         if name == "web_insert_rich" and isinstance(res, dict):
             self._learn_insert(res)
             if pic_notes:
@@ -1057,6 +1067,10 @@ class ToolExecutor:
         rec = self.edit_backup_record(bid)
         if rec is None:
             return {"ready": False, "why": "백업 파일이 없습니다(대화를 바꾸면 지워집니다)."}
+        if rec.get("editor") in ("hidden-input", "per-block"):  # 5차 G25 검토 3: 보기·복사만
+            return {"ready": False, "why": ("이 편집기는 블록마다 따로 쓰는 편집기라" if rec.get("editor") == "per-block" else
+                                            "이 편집기는 보이는 글과 입력을 받는 칸이 따로인 편집기라")
+                    + " 한 덩어리로 되돌릴 수 없어 자동 되돌리기를 하지 않습니다. [복사]로 직접 붙여 넣으세요."}
         if self._in_request or self.tool_active:
             return {"ready": False, "why": "AI가 작업 중입니다. 끝난 뒤에 누르세요."}
         t = self.targets.get(str(rec.get("window")))
@@ -1645,7 +1659,12 @@ class ToolExecutor:
     def _insert_pictures(self, args: dict) -> tuple[dict, list[str]]:
         """web_insert_rich의 그림(5차 G25): AI가 준 pictures(작업 폴더 그림 이름·첨부 번호, 몇 번째가 html의 <img data-pic="n">)와
         svg 도형을 자리표 글자 + 그림 바이트로 바꿔 넘긴다. 그림 파일은 실행층이 작업 폴더 안에서만 찾는다(AI가 경로·바이트를 주지 못함).
+        - 그림과 도형은 합쳐 12개까지(넘으면 아무것도 하지 않고 ValueError). 자리표는 부를 때마다 만든 무작위 표를 품는다([[EWW-PIC-k3f9-2]]).
+        - 넣을 글에 원래 든 자리표 모양 글자는 빼고, 같은 data-pic 번호가 여러 번이면 첫 자리만 쓴다. 바깥 주소 그림(<img src="http…">)은 뺀다.
+        - web_grab_image로 받아 둔 그림이 아닌 파일은 upload=True로 넘긴다(워커가 파일 올리기처럼 승인받는다).
         잘못된 이름·작업 폴더 밖이면 ValueError. (넘길 인자, AI에게 알릴 말)."""
+        import secrets
+
         names = args.pop("pictures", None)
         args.pop("memory", None)  # 먼저 해 볼 방법은 실행층만 정한다
         html = str(args.get("html", ""))
@@ -1658,29 +1677,54 @@ class ToolExecutor:
         if forged:  # 그림 바이트·자리표를 AI가 직접 줄 수는 없다(버린다)
             names = [f for f in names if f not in forged]
             notes.append("pictures에는 작업 폴더 그림 이름만 줍니다. 이름이 아닌 %d개는 버렸습니다." % len(forged))
-        if len(names) > 12:
-            raise ValueError("pictures는 한 번에 12개까지입니다. 나눠서 넣으세요.")
+        fake = len(PIC_LIKE.findall(html))
+        if fake:  # 원본 글·AI가 쓴 글에 든 자리표 모양 글자: 그림이 엉뚱한 자리에 들어가지 않게 뺀다
+            html = PIC_LIKE.sub("", html)
+            notes.append("넣을 글에 든 그림 자리표 모양 글자 %d개는 뺐습니다." % fake)
+        html, web_imgs = self._drop_web_images(html)
+        if web_imgs:
+            notes.append("바깥 주소 그림 %d개는 넣지 않았습니다(넣는 순간 그 주소로 요청이 나갑니다). 그림은 web_grab_image로 받아 pictures로 주세요." % web_imgs)
+        from . import svgpng
+
+        n_svg = len(svgpng.SVG_RE.findall(html)) if "<svg" in html.lower() else 0
+        if len(names) + n_svg > MAX_INSERT_PICTURES:
+            raise ValueError("그림(pictures %d개)과 도형(svg %d개)은 합쳐 한 번에 %d개까지입니다. 나눠서 넣으세요. 아무것도 넣지 않았습니다."
+                             % (len(names), n_svg, MAX_INSERT_PICTURES))
+        tag = secrets.token_hex(3)
+        mark = lambda k: "[[EWW-PIC-%s-%d]]" % (tag, k)  # noqa: E731
         pics: list[dict] = []
         for i, f in enumerate(names, 1):
-            b64, mime = self._picture_bytes(f)
-            pics.append({"marker": "[[EWW-PIC-%d]]" % i, "png_base64": b64, "mime": mime, "label": i})
+            b64, mime, rel, upload = self._picture_bytes(f)
+            pics.append({"marker": mark(i), "png_base64": b64, "mime": mime, "label": i, "file": rel, "upload": upload})
         slots = [int(k) for k in DATA_PIC.findall(html)]
         if slots or pics:
             html = DATA_PIC_P.sub(lambda m: m.group(1), html)  # <p><img data-pic></p> → 문단 하나(문단 안에 문단을 만들지 않는다)
-            html = DATA_PIC.sub(lambda m: "<p>[[EWW-PIC-%d]]</p>" % int(m.group(1)) if 1 <= int(m.group(1)) <= len(pics) else "", html)
+            used: set[int] = set()
+            dups: list[int] = []
+
+            def slot(m: re.Match) -> str:
+                k = int(m.group(1))
+                if not 1 <= k <= len(pics):
+                    return ""
+                if k in used:  # 같은 번호가 또 나왔다: 첫 자리만 쓴다
+                    dups.append(k)
+                    return ""
+                used.add(k)
+                return "<p>%s</p>" % mark(k)
+            html = DATA_PIC.sub(slot, html)
+            if dups:
+                notes.append("그림 자리 %s이(가) 여러 번 나와 첫 자리에만 넣고 나머지 자리는 뺐습니다." % ", ".join(map(str, sorted(set(dups))[:10])))
             empty = sorted({k for k in slots if not 1 <= k <= len(pics)})
             if empty:
                 notes.append("그림 자리 %s에 줄 그림이 없어 그 자리는 뺐습니다(그 그림을 web_grab_image로 받아 pictures에 같은 순서로 주세요)."
                              % ", ".join(map(str, empty[:10])))
             rest = [p["label"] for p in pics if p["label"] not in slots]
             if rest:  # 자리를 적지 않은 그림은 끝에
-                html += "".join("<p>[[EWW-PIC-%d]]</p>" % k for k in rest)
+                html += "".join("<p>%s</p>" % mark(k) for k in rest)
                 if slots:
                     notes.append("자리(<img data-pic>)가 없는 그림 %s은(는) 끝에 넣었습니다." % ", ".join(map(str, rest)))
-        if "<svg" in html.lower():
-            from . import svgpng
-
-            new, svgs, _failed = svgpng.split_html(html, start=len(pics) + 1)
+        if n_svg:
+            new, svgs, _failed = svgpng.split_html(html, start=len(pics) + 1, tag=tag)
             if svgs:
                 html = new
                 pics += [{"marker": p["marker"], "png_base64": p["png_base64"], "mime": "image/png", "label": "도형 %d" % j}
@@ -1689,6 +1733,23 @@ class ToolExecutor:
         if pics:
             args["pictures"] = pics
         return args, notes
+
+    @staticmethod
+    def _drop_web_images(html: str) -> tuple[str, int]:
+        """AI가 쓴 html(자료 file에서 꺼낸 html 포함)의 바깥 주소 그림을 뺀다: 그림 자리(data-pic)와 글 안에 든 그림(data:image)만 남긴다(검토 14)."""
+        n = 0
+
+        def one(m: re.Match) -> str:
+            nonlocal n
+            tag = m.group(0)
+            if re.search(r"\bdata-pic\s*=", tag, re.I):
+                return tag
+            src = IMG_SRC.search(tag)
+            if src and src.group(1).lower().startswith("data:image/"):
+                return tag
+            n += 1
+            return ""
+        return IMG_TAG.sub(one, html), n
 
     def _insert_memory(self, target: Target) -> dict | None:
         """통로 기억(5차 G25): 이 사이트(호스트 이름)의 편집기 종류마다 지난번에 통한 넣기 방법. 워커는 지금 탭의 호스트가 같을 때만 쓴다."""
@@ -1717,8 +1778,9 @@ class ToolExecutor:
         except Exception:  # noqa: BLE001 - 기억은 덤이다(동작 결과는 그대로)
             pass
 
-    def _picture_bytes(self, f) -> tuple[str, str]:
-        """그림 파일(첨부 번호 또는 작업 폴더 안의 이름: web_grab_image의 file·보관한 그림)을 (base64, mime)으로. 작업 폴더 밖·그림이 아니면 ValueError."""
+    def _picture_bytes(self, f) -> tuple[str, str, str, bool]:
+        """그림 파일(첨부 번호 또는 작업 폴더 안의 이름: web_grab_image의 file·보관한 그림)을 (base64, mime, 작업 폴더 기준 이름, 승인 필요)로.
+        승인 필요 = web_grab_image로 받아 둔 그 그림(내용까지 같음)이 아니다. 작업 폴더 밖·그림이 아니면 ValueError."""
         import base64
 
         if self.store is None:
@@ -1735,10 +1797,32 @@ class ToolExecutor:
         if not path.is_file() or path.stat().st_size > 10_000_000:
             raise ValueError("그림 파일을 찾지 못했거나 너무 큽니다(10MB 이하): %s" % name)
         data = path.read_bytes()
-        mime = next((v for k, v in self.IMAGE_MIME.items() if data.startswith(k)), "")
+        mime = self._image_mime(data)
         if not mime:
             raise ValueError("PNG·JPEG·GIF·WEBP 그림만 넣을 수 있습니다: %s" % name)
-        return base64.b64encode(data).decode("ascii"), mime
+        return base64.b64encode(data).decode("ascii"), mime, path.relative_to(root).as_posix(), not self._is_grabbed(path, data)
+
+    @classmethod
+    def _image_mime(cls, data: bytes) -> str:
+        """그림 바이트의 종류(PNG·JPEG·GIF·WEBP). RIFF는 WEBP 표시까지 봐야 그림이다(WAV·AVI도 RIFF로 시작한다, 검토 21)."""
+        if data.startswith(b"RIFF"):
+            return "image/webp" if data[8:12] == b"WEBP" else ""
+        return next((v for k, v in cls.IMAGE_MIME.items() if k != b"RIFF" and data.startswith(k)), "")
+
+    def _note_grabbed(self, rel: str) -> None:
+        """web_grab_image가 작업 폴더에 둔 그림을 적어 둔다(경로와 내용). 편집기에 넣을 때 이것과 같으면 승인 없이 넣는다."""
+        if self.store is None:
+            return
+        try:
+            root = Path(self.store.root).resolve()
+            path = (root / str(rel).replace("\\", "/").lstrip("/")).resolve()
+            if root in path.parents and path.is_file():
+                self._grabbed[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            pass
+
+    def _is_grabbed(self, path: Path, data: bytes) -> bool:
+        return self._grabbed.get(str(path)) == hashlib.sha256(data).hexdigest()
 
     def _file_dialog_args(self, args: dict) -> dict:
         """win_file_dialog 인자: AI가 준 경로 인자(path·save_dir)는 버리고, open이면 file(첨부 번호·작업 폴더 안 이름)을 그 파일의 전체 경로로,
@@ -1793,8 +1877,9 @@ class ToolExecutor:
             out.append(str(path))
         return out
 
-    def _image_source(self, args: dict) -> dict:
-        """web_paste_image·win_paste_image의 file 또는 window+region을 그림 바이트(base64)로 바꾼다."""
+    def _image_source(self, args: dict, web: bool = False) -> dict:
+        """web_paste_image·win_paste_image의 file 또는 window+region을 그림 바이트(base64)로 바꾼다. web이면 받아 둔 그림이 아닌 작업 폴더 파일에
+        source_file(작업 폴더 기준 이름)을 붙인다: 워커가 파일 올리기처럼 승인받는다(5차 G25 검토 7). AI가 준 source_file은 버린다."""
         import base64
 
         out = {k: v for k, v in args.items() if k in ("ref", "block")}
@@ -1813,10 +1898,12 @@ class ToolExecutor:
             if not path.is_file() or path.stat().st_size > 10_000_000:
                 raise ValueError("그림 파일을 찾지 못했거나 너무 큽니다(10MB 이하): %s" % name)
             data = path.read_bytes()
-            mime = next((v for k, v in self.IMAGE_MIME.items() if data.startswith(k)), "")
+            mime = self._image_mime(data)
             if not mime:
                 raise ValueError("PNG·JPEG·GIF·WEBP 그림만 붙일 수 있습니다.")
             out.update(png_base64=base64.b64encode(data).decode("ascii"), mime=mime)
+            if web and not self._is_grabbed(path, data):
+                out["source_file"] = path.relative_to(root).as_posix()
             return out
         if win:
             src = self._target(str(win))
