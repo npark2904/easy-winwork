@@ -142,7 +142,7 @@ _PROBLEM = {
 def window_note(rows: list[dict], recorded: bool = True, pending: int = 0) -> tuple[str, bool]:
     """대화를 불러온 뒤의 창 상태를 사실대로 적은 글과, 사용자가 손볼 것이 있는지(True면 경고로 보인다).
 
-    rows: [{"name", "state", "access", "count", "error"}]. state는 "on"(지금 연결돼 있음), "attaching"(이 대화에서 앞서 시작한
+    rows: [{"name", "state", "access", "count", "error", "lowered"}]. lowered는 기록은 조작이었지만 보기만으로 낮춰 붙였다는 뜻. state는 "on"(지금 연결돼 있음), "attaching"(이 대화에서 앞서 시작한
     연결이 아직 진행 중) 또는 _PROBLEM의 열쇠.
     recorded=False면 이 대화에 창 기록이 없는 것(이 기능 전에 한 대화), pending은 아직 연결 중인 창 수."""
     on = [r for r in rows if r.get("state") == "on"]
@@ -154,6 +154,10 @@ def window_note(rows: list[dict], recorded: bool = True, pending: int = 0) -> tu
     if on:
         parts.append("연결된 창: %s." % ", ".join("'%s'(%s)" % (r.get("name", ""), ACCESS_TEXT.get(r.get("access"), "조작 가능"))
                                                 for r in on))
+        low = [r for r in on if r.get("lowered")]
+        if low:  # 적어 둔 바로 그 창이 아니라 다시 찾은 창: 조작 권한은 사용자가 직접 줄 때만 생긴다
+            parts.append("%s 창은 프로그램을 다시 켠 창이라 참조 전용으로 연결했습니다. 조작하려면 창 칩에서 바꾸세요."
+                         % ", ".join("'%s'" % r.get("name", "") for r in low))
     elif not pending and not going:
         parts.append("이 대화에서 쓰던 창이 없고, 지금 연결된 창도 없습니다." if recorded and not rows else "지금 연결된 창은 없습니다.")
     if going:

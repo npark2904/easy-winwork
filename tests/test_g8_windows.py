@@ -254,12 +254,58 @@ def make_session(monkeypatch, browser=None):
 def test_reattach_uses_saved_access_and_never_elevates(monkeypatch):
     ses, calls = make_session(monkeypatch)
     assert ses.reattach(11, spec(access="read"), "Notepad", "문서")["access"] == "read"
+    monkeypatch.setattr(AgentSession, "_exact", staticmethod(lambda hwnd, s: True))  # 적어 둔 바로 그 창
     assert ses.reattach(12, spec(access="write"), "Frm", "접수")["access"] == "write"
     assert ses.reattach(13, {"kind": "generic"}, "Notepad", "권한을 모르는 기록")["access"] == "read"  # 적힌 권한이 없으면 보기만
     assert calls == [("add", 11, None, False, "read"), ("add", 12, "fiti", False, "write"), ("add", 13, None, False, "read")]
     # 관리자 권한 창은 붙이지 않는다(윈도우 확인 창을 앱이 스스로 띄우지 않는다)
     assert ses.reattach(14, spec(), "Notepad", "문서", needs_admin=True) == {"skipped": "admin"}
     assert len(calls) == 3
+
+
+def test_reattach_gives_write_only_to_the_very_window_that_was_recorded(monkeypatch):
+    """결정 1: 조작 권한은 적어 둔 바로 그 창(창 번호·프로세스 번호가 같음)에만 되살린다. 조건이 같아 다시 찾은 창은 보기만."""
+    import ctypes
+    import os
+
+    ses, calls = make_session(monkeypatch)
+    mine = ctypes.windll.kernel32.GetConsoleWindow() or ctypes.windll.user32.GetDesktopWindow()
+    pid = ctypes.c_ulong(0)
+    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(mine), ctypes.byref(pid))
+    same = spec(access="write", hwnd=mine, pid=pid.value)
+    res = ses.reattach(mine, same, "Notepad", "문서")
+    assert res["access"] == "write" and "lowered" not in res
+    # 창 번호는 같아도 프로세스가 다르면(번호가 다른 창에 다시 쓰인 경우) 바로 그 창이 아니다
+    res = ses.reattach(mine, dict(same, pid=pid.value + 1 if pid.value != os.getpid() else 1), "Notepad", "문서")
+    assert res["access"] == "read" and res["lowered"] is True
+    # 프로그램을 다시 켜 창 번호가 바뀐 창
+    res = ses.reattach(mine, dict(same, hwnd=mine + 4), "Notepad", "문서")
+    assert res["access"] == "read" and res["lowered"] is True
+    assert [c[4] for c in calls] == ["write", "read", "read"]
+    # 보기만이던 기록은 낮춘 것이 아니다
+    assert "lowered" not in ses.reattach(mine, dict(same, access="read", hwnd=mine + 4), "Notepad", "문서")
+    # 붙이지 않고 건너뛴 것에는 표시를 달지 않는다
+    assert ses.reattach(mine, dict(same, hwnd=mine + 4), "Notepad", "문서", needs_admin=True) == {"skipped": "admin"}
+
+
+def test_keep_access_never_raises_a_refound_window_to_write(monkeypatch):
+    """이미 붙어 있는 창의 권한을 대화 기록에 맞출 때: 기록을 넘지 않고, 조작은 바로 그 창이거나 사용자가 지금 조작으로 둔 창만."""
+    ses, _ = make_session(monkeypatch)
+    t = ses._register(Target("문서", FakeWorker(), "", generic=True, access="read", hwnd=777))
+    rec = spec(access="write", hwnd=555, pid=1)  # 다른 창 번호로 적힌 기록(다시 찾은 창)
+    assert ses.keep_access("문서", rec) is True and t.access == "read"  # 보기만으로 붙어 있던 것을 올리지 않는다
+    t.access = "write"  # 사용자가 지금 조작으로 붙여 둔 창
+    assert ses.keep_access("문서", rec) is False and t.access == "write"
+    assert ses.keep_access("문서", dict(rec, access="read")) is False and t.access == "read"  # 기록이 보기만이면 낮춘다(낮춘 표시는 없음)
+    monkeypatch.setattr(AgentSession, "_exact", staticmethod(lambda hwnd, s: True))
+    assert ses.keep_access("문서", rec) is False and t.access == "write"  # 바로 그 창이면 기록대로
+
+
+def test_window_note_tells_why_a_window_came_back_read_only():
+    note, bad = WM.window_note([{"name": "문서", "state": "on", "access": "read", "lowered": True},
+                                {"name": "표", "state": "on", "access": "write", "lowered": False}])
+    assert "'문서' 창은 프로그램을 다시 켠 창이라 참조 전용으로 연결했습니다" in note and "창 칩에서" in note and not bad
+    assert "'표' 창은 프로그램" not in note
 
 
 def test_reattach_never_triggers_browser_allow_prompt(monkeypatch):
@@ -693,6 +739,10 @@ def test_unreadable_conversation_leaves_everything_as_it_was():
     run_child("unreadable")
 
 
+def test_refound_window_comes_back_read_only_until_user_raises_it():
+    run_child("refound")
+
+
 def test_record_without_access_means_read_only():
     run_child("no_access")
 
@@ -728,6 +778,10 @@ class Env:
         S.browser_kind = C.browser_kind = lambda h: None
         S.is_browser_window = S.is_excel_window = lambda h: False
         S.find_app_for_window = C.find_app_for_window = lambda cls, title: None
+        # 가짜 창의 '바로 그 창' 판정: 창 번호와 가짜 프로세스 번호(9000+창 번호)가 기록과 같을 때
+        S.AgentSession._exact = staticmethod(lambda hwnd, s: bool(hwnd) and int(s.get("hwnd") or 0) == int(hwnd)
+                                             and int(s.get("pid") or 0) == 9000 + int(hwnd)
+                                             and any(w.hwnd == int(hwnd) for w in self.wins))
         self.ctl = ctl = C.ChatController(settings=Settings(), store=HistoryStore(tmp / "h.db"), settings_path=tmp / "s.json",
                                           rules_path=tmp / "rules.json")
         self.wins = [self.win(101, "문서 가", "note.exe"), self.win(102, "문서 나", "note.exe"), self.win(103, "계산기", "calc.exe")]
@@ -970,6 +1024,26 @@ def c_no_access(e):
     e.open(a)
     e.open(b)
     assert e.chips() == [(101, "read")] and "참조 전용" in e.ctl.chat.items[-1]["text"]
+
+
+def c_refound(e):
+    """결정 1: 프로그램을 다시 켜 다시 찾은 창은 기록이 조작이어도 보기만으로 붙고, 사용자가 칩에서 올린 뒤에는 그대로 간다."""
+    ctl, w = e.ctl, e.wins[0]
+    a, b = e.conv(e.spec(w, hwnd=901, pid=9901)), e.conv()  # 옛 창 번호로 적힌 '조작' 기록
+    e.open(a)
+    assert e.chips() == [(101, "read")], e.chips()
+    assert any("프로그램을 다시 켠 창이라 참조 전용으로 연결했습니다" in t for t in e.texts()), e.texts()
+    assert e.recs(a) == [(101, "read")]  # 옛 조작 기록이 남아 나중에 되살아나지 않는다
+    e.open(b)
+    e.open(a)
+    assert e.chips() == [(101, "read")] and e.recs(a) == [(101, "read")]  # 오가도 저절로 올라가지 않는다
+    ctl.setAccess(ctl.session.targets[0].name, "write")  # 사용자가 칩에서 조작으로 올림
+    e.pump(lambda: e.recs(a) == [(101, "write")], "권한 기록")
+    n = len(e.texts())
+    e.open(b)
+    e.open(a)
+    assert e.chips() == [(101, "write")]  # 이제는 적어 둔 바로 그 창이다
+    assert not any("프로그램을 다시 켠 창" in t for t in e.texts()[n:])
 
 
 def c_attach_log(e):

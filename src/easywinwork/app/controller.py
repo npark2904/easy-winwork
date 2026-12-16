@@ -2288,9 +2288,8 @@ class ChatController(QObject):
             t = web_t if r["status"] == WM.WEB_BROWSER else by_hwnd.get(int(w.hwnd)) if w is not None else None
             if t is not None:  # 지금도 붙어 있다: 다시 붙이지 않고, 권한만 이 대화에 적힌 대로 맞춘다(모르면 참조)
                 keep.add(t.name)
-                if any(x is t for x in left):
-                    self.session.set_access(t.name, "write" if s.get("access") == "write" else "read")
-                rows.append({"name": t.name, "state": "on", "access": t.access})
+                low = self.session.keep_access(t.name, s) if any(x is t for x in left) else False
+                rows.append({"name": t.name, "state": "on", "access": t.access, "lowered": low})
             elif r["status"] in ("same", "found", WM.WEB_BROWSER) and any(j.hwnd == (int(w.hwnd) if w is not None else 0) for j in going):
                 pass  # 이 대화에서 앞서 시작한 연결이 이 창을 붙이는 중이다(waiting 줄로 알린다)
             elif r["status"] in ("same", "found", WM.WEB_BROWSER):
@@ -2329,6 +2328,8 @@ class ChatController(QObject):
                         with self.session.running(job):
                             res = self.session.reattach(j["hwnd"], j["spec"], j["cls"], j["title"], j["admin"], self._browser_status_fn)
                         row["state"] = res.get("skipped") or "on"
+                        if res.get("lowered"):
+                            row.update(lowered=True, name=res.get("name") or row["name"])
                 except AttachDropped:
                     pass
                 except Exception as e:  # noqa: BLE001
@@ -2358,7 +2359,9 @@ class ChatController(QObject):
 
     def _window_rows(self, out: list[dict]) -> list[dict]:
         """알림에 쓸 창 상태 줄: 연결된 창은 지금 실제로 붙어 있는 것만, 그리고 아직 붙이는 중인 창과 다시 붙이지 못한 창(out)."""
-        rows = [{"name": t.name, "state": "on", "access": t.access} for t in self.session.targets if WM.make_spec(t) is not None]
+        low = {r.get("name") for r in out if r.get("lowered")}
+        rows = [{"name": t.name, "state": "on", "access": t.access, "lowered": t.name in low and t.access == "read"}
+                for t in self.session.targets if WM.make_spec(t) is not None]
         mine = [job for job, _ in self._restore_out]
         rows += [{"name": j.title, "state": "attaching"} for j in self._jobs
                  if self.session.accepts(j) and not j.done and not any(j is x for x in mine)]

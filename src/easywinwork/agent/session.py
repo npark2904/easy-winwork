@@ -405,6 +405,30 @@ class AgentSession:
         """웹 모드가 아닌 Chrome·Edge 창은 조작 정확도가 낮아 읽기만 한다(설정에서 예외를 켤 수 있다)."""
         return t is not None and bool(t.browser) and not t.web and not self.settings.allow_general_browser
 
+    @staticmethod
+    def _exact(hwnd: int, spec: dict) -> bool:
+        """hwnd가 기록(spec)에 적어 둔 바로 그 창인가: 창 번호와, 그 창을 가진 프로세스 번호가 모두 같다."""
+        import ctypes
+
+        want_h, want_pid = int(spec.get("hwnd") or 0), int(spec.get("pid") or 0)
+        if not hwnd or not want_h or not want_pid or int(hwnd) != want_h:
+            return False
+        pid = ctypes.c_ulong(0)
+        ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(int(hwnd)), ctypes.byref(pid))
+        return int(pid.value) == want_pid
+
+    def keep_access(self, name: str, spec: dict) -> bool:
+        """이미 붙어 있는 창의 권한을 대화 기록(spec)에 맞춘다(대화를 바꿀 때). 기록을 넘지 않고, 조작은 적어 둔 바로 그 창이거나
+        사용자가 지금 조작으로 붙여 둔 창일 때만 남긴다. 기록은 조작인데 보기만으로 낮췄으면 True."""
+        with self._tlock:
+            t = self.find_target(name)
+            if t is None:
+                return False
+            want = spec.get("access") == "write"
+            ok = want and (spec.get("kind") == "webbrowser" or t.access == "write" or self._exact(t.hwnd, spec))
+            self.set_access(name, "write" if ok else "read")
+            return want and not ok
+
     def set_access(self, name: str, access: str) -> bool:
         with self._tlock:
             t = self.find_target(name)
@@ -549,6 +573,13 @@ class AgentSession:
         from .winmemo import WEB_BROWSER
 
         access = "write" if spec.get("access") == "write" else "read"
+        if access == "write" and spec.get("kind") != WEB_BROWSER and not self._exact(hwnd, spec):
+            # 적어 둔 바로 그 창이 아니라 조건이 같아 다시 찾은 창이다(프로그램을 다시 켰거나 같은 제목의 다른 창): 조작 권한은
+            # 사용자가 그 창을 직접 가리켰을 때만 생기므로 보기만으로 붙이고 알린다(결정 1, 2026-12-16)
+            res = self._reattach(hwnd, dict(spec, access="read"), cls, title, needs_admin, status_fn)
+            if not res.get("skipped"):
+                res["lowered"] = True
+            return res
         if spec.get("kind") == WEB_BROWSER:
             from ..web.browser import profile_dir, running_port
 
