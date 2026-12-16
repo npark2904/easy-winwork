@@ -1045,7 +1045,7 @@ class AgentSession:
             self._closed = True  # 이 뒤로 붙는 창은 받지 않고 닫는다
             starting = list(self._starting)
         if self.attach_store is not None:
-            self.attach_store.clear()
+            self.attach_store.clear()  # 편집 전 백업 폴더(작업 폴더 옆)도 같이 지운다
             import shutil
 
             shutil.rmtree(self.attach_store.root, ignore_errors=True)

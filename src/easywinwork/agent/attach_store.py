@@ -33,6 +33,9 @@ GUIDE = ("[첨부 파일 — 내용은 아직 읽지 않았습니다. 사용자�
 
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[3] / "data" / "attach"  # 대화별 작업 폴더가 생기는 곳(.gitignore 대상 data/)
+# 편집 전 백업(F9)은 작업 폴더 옆 `<작업 폴더 이름>.editbackup`에 둔다: 작업 폴더 안은 run_python 실행기가 읽고 쓰는 곳이라.
+# 작업 폴더와 같이 지운다(clear·앱 끝·시작 때 낡은 것 정리 cleanup_stale은 이 부모 아래 폴더를 모두 본다)
+EDIT_BACKUP_SUFFIX = ".editbackup"
 
 
 def cleanup_stale(root: Path = DEFAULT_ROOT, max_age_s: float = 86400.0) -> int:
@@ -91,6 +94,10 @@ class AttachmentStore:
             self.items.append(item)
             return item
 
+    def drop_edit_backups(self) -> None:
+        """이 작업 폴더의 편집 전 백업 폴더(옆 폴더)를 지운다."""
+        shutil.rmtree(self.root.parent / (self.root.name + EDIT_BACKUP_SUFFIX), ignore_errors=True)
+
     def get(self, no: int) -> StoredAtt | None:
         for it in self.items:
             if it.no == no:
@@ -101,6 +108,7 @@ class AttachmentStore:
         with self._lock:
             self.items = []
             shutil.rmtree(self.root, ignore_errors=True)
+            self.drop_edit_backups()
             self.root.mkdir(parents=True, exist_ok=True)
             (self.root / "out").mkdir(exist_ok=True)
 

@@ -4,7 +4,7 @@
   const ok = (name, cond, extra) => { out.checks.push(name); if (!cond) out.failed.push(name + (extra ? " :: " + JSON.stringify(extra) : "")); };
   try {
     const A = globalThis.__eww;
-    ok("loaded", !!A && A.version === 12);
+    ok("loaded", !!A && A.version === 13);
     const snap = A.snapshot({});
     ok("snapshot ok", snap.ok && snap.elements.length >= 7, snap.elements.length);
     const by = (label) => snap.elements.find((e) => e.label.includes(label));

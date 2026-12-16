@@ -2651,17 +2651,18 @@ def s_edit_backup(tmp):
             assert method == "web_edit", method
             a = p.get("args") or {}
             if p["op"] == "backup":
-                if a.get("known"):
-                    return {"ok": True, "key": "pg:3", "known": True}
+                page = "4|http://wiki.test/edit"
+                if page in (a.get("seen") or {}):  # 이번 요청에 이미 본 페이지(워커가 묻지 않고 넘김)
+                    return {"ok": True, "skip": True, "page": page, "ref": a.get("ref")}
                 self.backups += 1
-                return {"ok": True, "key": "pg:3", "tab": 4, "ref": 3, "page_id": "pg", "url": "http://wiki.test/edit", "title": "회의 기록 - 위키",
+                return {"ok": True, "key": "pg:3", "tab": 4, "ref": 3, "page_id": "pg", "page": page, "url": "http://wiki.test/edit", "title": "회의 기록 - 위키",
                         "html": '<h2>회의 기록</h2><p onclick="bad()">원래 글 <img src="https://x.test/a.png" alt="도표"></p><script>bad()</script>',
                         "text": "회의 기록\n원래 글", "structure": {"images": 1}}
             if p["op"] == "check":
                 return {"ok": True, "ready": self.tab_open, "why": "" if self.tab_open else "그 탭이 닫혔습니다."}
             if p["op"] == "restore":
                 self.restored.append(a)
-                return {"ok": True, "same": True, "diffs": []}
+                return {"ok": True, "same": True, "format_differs": False, "diffs": []}
             raise AssertionError(p["op"])
 
         def call_tool(self, name, **a):
@@ -2718,6 +2719,9 @@ def s_edit_backup(tmp):
     QMetaObject.invokeMethod(gui.window.findChild(QObject, "editBackupCopy"), "click", Qt.ConnectionType.DirectConnection)
     md = QGuiApplication.clipboard().mimeData()
     assert md.hasHtml() and "<h2>회의 기록</h2>" in md.html() and "script" not in md.html() and md.text() == "회의 기록\n원래 글"
+    ctl._undoing_edit = True  # 되돌리는 동안에는 새 요청을 보내지 않는다(되돌린 것을 AI가 모른 채 시작하지 않게)
+    assert ctl.send("다른 일") is False
+    ctl._undoing_edit = False
     QMetaObject.invokeMethod(restore, "click", Qt.ConnectionType.DirectConnection)
     res = gui.window.findChild(QObject, "editBackupResult")
     pump(lambda: res.property("visible") is True and dlg.property("restoring") is False, 10, "되돌림 결과")

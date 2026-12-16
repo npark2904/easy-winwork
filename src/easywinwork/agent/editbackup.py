@@ -1,6 +1,9 @@
-"""편집 전 백업(4차 F9): AI가 웹 글 편집기에 처음 쓰기 직전의 본문을 대화 작업 폴더 `backups/`에 둔다.
+"""편집 전 백업(4차 F9): AI가 웹 글 편집기가 있는 탭을 처음 바꾸기 직전의 본문을 대화 작업 폴더 **옆** `<작업 폴더>.editbackup/`에 둔다.
 
-- 백업은 실행층(toolexec)이 시킨다. 한 요청에서 그 편집 영역에 처음 쓰는 도구 직전에 한 번. AI에게는 이름만 알린다(내용은 주지 않음).
+- 작업 폴더 안에 두지 않는다: 첨부 코드 실행기(run_python)와 web_upload가 닿는 곳이라 AI가 백업을 읽거나 고쳐 사용자의 되돌리기를 속일 수 있다.
+  실행기의 격리 권한은 작업 폴더에만 준다(pyrun._Sandbox.ensure_access의 fresh). 이 폴더는 작업 폴더와 함께 지워진다(attach_store).
+
+- 백업은 실행층(toolexec)이 시킨다. 한 요청에서 그 탭·주소를 처음 바꾸는 도구 직전에 한 번(승인이 필요하면 승인 뒤). AI에게는 이름만 알린다.
 - 파일 하나 = 백업 하나(JSON: 주소·탭 제목·시각·편집 영역 HTML과 글). 대화마다 최근 KEEP개까지. 대화를 바꾸거나 지우면 작업 폴더째 지워진다.
 - 화면의 [보기] 창은 걸러 낸 HTML만 미리 보이고(스크립트·이벤트 속성·그림 주소·링크 주소 없음), [복사]는 걸러 낸 서식 + 글을 준다.
 - 되돌리기는 사용자가 누르는 [자동 되돌리기]뿐이다(AI용 되돌리기 도구는 없다). 명세: doc/WEB_BROWSER.md '편집 전 백업'.
@@ -14,11 +17,18 @@ from pathlib import Path
 
 from ..automation.richclip import clean_html
 
-FOLDER = "backups"
+from .attach_store import EDIT_BACKUP_SUFFIX
+
 KEEP = 5  # 대화마다 남기는 백업 수(오래된 것부터 지운다)
 COPY_LIMIT = 1_200_000  # 복사할 때 읽는 원문 글자 수 상한(페이지 부품은 100만 자 넘는 편집 영역을 백업하지 않는다)
 PREVIEW_LIMIT = 200_000  # 미리보기에 싣는 원문 글자 수(넘으면 앞부분만 보이고 그렇다고 적는다)
 _ID = re.compile(r"^([0-9]{8})-([0-9]{9,10})-tab[0-9A-Za-z_]{1,24}$")  # 날짜-시분초천분의일초-탭
+
+
+def folder_for(work_root: Path | str) -> Path:
+    """대화 작업 폴더(work_root)의 편집 전 백업 폴더: 같은 부모 아래 `<이름>.editbackup`."""
+    w = Path(work_root)
+    return w.parent / (w.name + EDIT_BACKUP_SUFFIX)
 
 
 def _order(name: str) -> tuple:
@@ -43,7 +53,8 @@ def copy_formats(html: str, text: str) -> tuple[str, str]:
 
 class EditBackups:
     def __init__(self, root: Path | str):
-        self.dir = Path(root) / FOLDER
+        """root는 대화 작업 폴더. 백업은 그 옆 폴더에 둔다(작업 폴더 안이 아니다)."""
+        self.dir = folder_for(root)
 
     def save(self, window: str, data: dict) -> dict:
         """페이지 부품이 준 백업(html·text·url·title·tab·ref·page_id…)을 파일로 두고 요약을 돌려준다. 오래된 것은 KEEP개만 남기고 지운다."""
@@ -60,6 +71,8 @@ class EditBackups:
                "label": str(data.get("label") or ""), "frame": str(data.get("frame") or ""),
                "ref": data.get("ref"), "page_id": str(data.get("page_id") or ""),
                "structure": data.get("structure") if isinstance(data.get("structure"), dict) else None,
+               "fmt": data.get("fmt") if isinstance(data.get("fmt"), dict) else None,
+               "mark": data.get("mark") if isinstance(data.get("mark"), dict) else None,
                "html": str(data.get("html") or ""), "text": str(data.get("text") or "")}
         (self.dir / (bid + ".json")).write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
         self._prune()

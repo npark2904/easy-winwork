@@ -101,7 +101,7 @@ Dialog {
                        font.bold: true
                        color: dlg.outcome && dlg.outcome.ok && dlg.outcome.same ? Theme.ok : (dlg.outcome && dlg.outcome.ok ? Theme.warn : Theme.danger)
                        text: !dlg.outcome ? "" : dlg.outcome.ok && dlg.outcome.same ? "✓ 되돌림 완료"
-                             : dlg.outcome.ok ? "되돌렸지만 백업과 다른 곳이 있습니다. 편집기가 일부를 다르게 받아들였을 수 있으니 [복사]로 직접 되돌리세요."
+                             : dlg.outcome.ok ? (dlg.outcome.message || "되돌렸지만 백업과 다른 곳이 있습니다. [복사]로 직접 되돌리세요.")
                              : "되돌리지 못했습니다: " + (dlg.outcome.message || "") }
                 Repeater {
                     model: dlg.outcome && dlg.outcome.ok && !dlg.outcome.same ? (dlg.outcome.diffs || []) : []

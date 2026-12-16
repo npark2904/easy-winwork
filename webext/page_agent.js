@@ -7,7 +7,7 @@
  * 모든 함수는 JSON으로 보낼 수 있는 값만 돌려준다: { ok: true, ... } 또는 { ok: false, error: { code, message } }.
  */
 (() => {
-  if (globalThis.__eww && globalThis.__eww.version >= 12) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
+  if (globalThis.__eww && globalThis.__eww.version >= 13) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
   const PAGE_ID = Math.random().toString(36).slice(2, 10); // 이 부품을 올린 페이지 하나의 표(다시 불러오면 번호가 처음부터라 같은 번호가 다른 요소일 수 있다)
   const refOf = new WeakMap(); // 요소 → 번호(같은 요소는 다시 훑어도 같은 번호)
   const byRef = new Map(); // 번호 → WeakRef(요소)
@@ -589,8 +589,38 @@
     if (html.length > 40000) return err("too_long", "한 번에 넣을 수 있는 내용은 약 4만 자까지입니다. 나눠서 넣으세요.");
     return richInsert(el, html, args);
   }
+  // 사용자의 [자동 되돌리기]만 쓰는 가벼운 거르기(F9): 그 페이지에서 나온 내용을 그 페이지에 되돌리는 것이라 서식(style·class·data-*)은 남기고,
+  // 스크립트·이벤트 속성·javascript: 주소·바깥을 불러오는 요소만 뺀다. AI가 넣는 글(web_insert_rich)은 여전히 sanitize로 세게 거른다.
+  const LIGHT_DROP = new Set(["script", "style", "iframe", "frame", "frameset", "object", "embed", "applet", "link", "meta", "base", "noscript",
+    "template", "portal", "animate", "set", "animatetransform", "animatemotion", "handler", "listener"]);
+  const LIGHT_UNWRAP = new Set(["form", "button", "select", "textarea", "input", "option", "optgroup", "datalist"]);
+  const LIGHT_URL = /^(href|src|srcset|action|formaction|xlink:href|poster|background|ping|cite|data|codebase|lowsrc|dynsrc)$/i;
+  function sanitizeLight(html) {
+    const src = new DOMParser().parseFromString("<body>" + html + "</body>", "text/html");
+    (function walk(node) {
+      for (const ch of Array.from(node.childNodes)) {
+        if (ch.nodeType === 8) { ch.remove(); continue; }
+        if (ch.nodeType !== 1) continue;
+        const tag = (ch.localName || "").toLowerCase();
+        if (LIGHT_DROP.has(tag) || tag === "foreignobject") { ch.remove(); continue; }
+        if (LIGHT_UNWRAP.has(tag)) { walk(ch); ch.replaceWith(...Array.from(ch.childNodes)); continue; }
+        for (const a of Array.from(ch.attributes)) {
+          const n = a.name.toLowerCase(), v = String(a.value || "");
+          const bad = n.startsWith("on") || n === "srcdoc" || n === "formaction" || n === "is"
+            || (LIGHT_URL.test(n) && (/^\s*(javascript|vbscript|data:(?!image\/(png|jpeg|gif|webp);))/i.test(v.replace(/[\x00-\x20]+/g, ""))
+              || (n === "src" && tag !== "img" && /^\s*data:/i.test(v))))
+            || (n === "style" && /(expression\s*\(|javascript:|@import|behavior\s*:|-moz-binding)/i.test(v));
+          if (bad) ch.removeAttribute(a.name);
+        }
+        walk(ch);
+      }
+    })(src.body);
+    const out = src.createElement("div");
+    out.append(...Array.from(src.body.childNodes));
+    return out;
+  }
   async function richInsert(el, html, args) { // 넣는 길 하나: AI의 web_insert_rich와 사용자의 [자동 되돌리기](edit_restore)가 같이 쓴다
-    const frag = sanitize(html);
+    const frag = args.light ? sanitizeLight(html) : sanitize(html);
     const pics = frag.querySelectorAll("img,svg").length;
     const want = norm(frag.querySelectorAll("svg").length ? Array.from(frag.childNodes).filter((c) => !(c.tagName && c.tagName.toLowerCase() === "svg")).map((c) => c.textContent).join("") : frag.textContent);
     if (!want && !pics) return err("empty", "넣을 내용이 없습니다(허용되지 않는 태그만 있거나 비어 있음).");
@@ -1742,13 +1772,31 @@
     return out;
   }
   function pickEditRoot(args) {
-    if (args.ref != null) return editRoot(lookup(args.ref));
+    if (args.ref != null) { const r = editRoot(lookup(args.ref)); if (r || !args.any) return r; }
     const a = deepActive();
     const r = a && a.nodeType === 1 && isRich(a) ? editRoot(a) : null;
     if (r || !args.any) return r;
-    let best = null, size = 0; // 코드 실행(web_run): 글자 커서가 편집기에 없으면 가장 큰 글쓰기 영역
+    let best = null, size = 0; // 첫 조작(누르기·코드 실행 등): 글자 커서가 편집기에 없으면 가장 큰 글쓰기 영역
     for (const c of editRoots()) { const b = c.getBoundingClientRect(), s = b.width * b.height; if (s > size) { best = c; size = s; } }
     return best;
+  }
+  const MARK_KEYS = ["id", "aria-label", "name", "data-testid"];
+  function markOf(root) { // 다시 불러와도 남는 영역의 표식(태그·id·aria-label·name·data-testid·몇 번째 iframe). 되돌릴 대상을 알아보는 데 쓴다
+    const m = { tag: root.tagName.toLowerCase(), frame: frameOf(root) };
+    for (const k of MARK_KEYS) { const v = root.getAttribute(k); if (v) m[k] = trim(v, 200); }
+    return m;
+  }
+  function sameMark(a, b) { // 둘 다 알아볼 표식이 하나라도 있고, 모두 같을 때만
+    if (!a || !b || !MARK_KEYS.some((k) => b[k])) return false;
+    return a.tag === b.tag && String(a.frame || "") === String(b.frame || "") && MARK_KEYS.every((k) => String(a[k] || "") === String(b[k] || ""));
+  }
+  function fmtOf(root) { // 서식 표식 수: style이 달린 요소, data-*가 달린 요소(글·구조가 같아도 색·정렬·매크로가 다를 수 있다)
+    let styled = 0, data = 0;
+    for (const el of root.querySelectorAll("*")) {
+      if (el.hasAttribute("style")) styled++;
+      if (Array.from(el.attributes).some((a) => a.name.startsWith("data-"))) data++;
+    }
+    return { styled, data };
   }
   function edit_backup(args = {}) {
     const root = pickEditRoot(args);
@@ -1756,47 +1804,61 @@
     const ref = ensureRef(root), key = PAGE_ID + ":" + ref;
     if ((args.known || []).map(String).includes(key)) return { ok: true, key, known: true };
     if (isSecret(root)) return { ok: false, key, error: { code: "secret", message: "비밀번호 칸은 백업하지 않습니다." } };
-    const copy = root.cloneNode(true);
+    // 살아 있는 문서가 아니라 화면 없는 빈 문서로 옮겨 복제한다: 그림을 내려받거나 사용자 정의 요소의 코드를 돌리지 않는다(부수 효과 없음)
+    const inert = document.implementation.createHTMLDocument("");
+    const copy = inert.importNode(root, true);
+    const live = root.querySelectorAll("*"), dup = copy.querySelectorAll("*");
+    if (live.length === dup.length) { // 영역 안의 가린 칸(글자를 점으로 가림·카드번호 칸 등)은 글을 비운다
+      for (let i = 0; i < live.length; i++) {
+        if (live[i].tagName !== "INPUT" && isSecret(live[i])) { dup[i].textContent = ""; for (const a of Array.from(dup[i].attributes)) if (a.name !== "class" && a.name !== "style") dup[i].removeAttribute(a.name); }
+      }
+    }
     for (const f of copy.querySelectorAll("input,textarea,select,option")) { // 입력칸의 값은 빼고 구조만(비밀번호 칸 포함)
       f.removeAttribute("value"); f.removeAttribute("checked"); f.removeAttribute("selected");
       if (f.tagName === "TEXTAREA") f.textContent = "";
     }
     const base = root.ownerDocument.baseURI;
-    for (const [sel, at] of [["a[href]", "href"], ["img[src]", "src"]]) { // 상대 주소는 절대 주소로(되돌릴 때 걸러 내기가 http·https만 남긴다)
+    for (const [sel, at] of [["a[href]", "href"], ["img[src]", "src"]]) { // 상대 주소는 절대 주소로(빈 문서 안이라 그림을 불러오지 않는다)
       for (const x of copy.querySelectorAll(sel)) {
         try { const u = new URL(x.getAttribute(at), base); if (/^https?:$/.test(u.protocol)) x.setAttribute(at, u.href); } catch (e) { /* 그대로 */ }
       }
     }
     const html = copy.innerHTML;
     if (html.length > BACKUP_MAX) return { ok: false, key, error: { code: "too_big", message: "편집 영역이 너무 커서(" + html.length + "자) 백업하지 않았습니다." } };
-    return { ok: true, key, ref, page_id: PAGE_ID, html, text: plainLines(root), structure: structureOf(root), url: location.href,
-      title: trim(document.title, 120), frame: frameOf(root), label: labelOf(root) };
+    return { ok: true, key, ref, page_id: PAGE_ID, html, text: toPlain(copy), structure: structureOf(copy), fmt: fmtOf(copy), mark: markOf(root),
+      url: location.href, title: trim(document.title, 120), frame: frameOf(root), label: labelOf(root) };
   }
   async function edit_restore(args = {}) {
     let root = args.page_id === PAGE_ID && args.ref != null ? editRoot(lookup(args.ref)) : null;
-    if (!root) { // 다시 불러왔거나 편집기가 다시 그려졌다: 글쓰기 영역이 하나뿐일 때만 그것으로
+    if (!root) { // 다시 불러왔거나 편집기가 다시 그려졌다: 글쓰기 영역이 하나뿐이고 그 표식이 백업 때와 같을 때만 그것으로
       const all = editRoots();
-      if (all.length !== 1) return err("no_editor", all.length ? "편집 영역이 여럿이라 어느 것인지 확실하지 않습니다." : "편집 영역을 찾지 못했습니다(편집을 닫았을 수 있습니다).");
+      if (all.length !== 1) return err("no_editor", all.length ? "편집 영역이 여럿이라 어느 것인지 확실하지 않아 되돌리지 않았습니다. [복사]로 직접 붙여 넣으세요." : "편집 영역을 찾지 못했습니다(편집을 닫았을 수 있습니다).");
+      if (!sameMark(markOf(all[0]), args.mark)) return err("other_editor", "지금 편집 영역이 백업한 영역과 같은지 알아볼 수 없어 되돌리지 않았습니다. [복사]로 직접 붙여 넣으세요.");
       root = all[0];
     }
     if (!visible(root)) return err("not_visible", "편집 영역이 화면에 보이지 않습니다.");
     const html = String(args.html == null ? "" : args.html);
-    const frag = sanitize(html);
-    if (!norm(frag.textContent) && !frag.querySelector("img,svg")) { // 편집 전이 빈 영역이었다: 비운다
+    const frag = sanitizeLight(html);
+    const after = () => ({ text: toPlain(root), structure: structureOf(root), fmt: fmtOf(root), url: location.href });
+    if (!norm(frag.textContent) && !frag.querySelector("img,svg,table,hr")) {
+      const raw = new DOMParser().parseFromString("<body>" + html + "</body>", "text/html").body;
+      if (norm(raw.textContent) || raw.querySelector("img,svg,table,hr,video,audio,canvas,iframe,object,embed,input"))
+        return err("filtered_empty", "백업 내용이 되돌릴 수 없는 요소(매크로·첨부 등)뿐이라 편집 영역을 바꾸지 않았습니다. [복사]로 직접 붙여 넣으세요.");
+      // 편집 전이 빈 영역이었다: 비운다
       const doc = root.ownerDocument, sel = (doc.defaultView || window).getSelection(), r = doc.createRange();
       root.focus(); r.selectNodeContents(root); sel.removeAllRanges(); sel.addRange(r);
       try { doc.execCommand("delete"); } catch (e) { /* 아래에서 비움 */ }
       if (norm(root.textContent) || root.querySelector("h1,h2,h3,h4,h5,h6,li,table,img,svg,pre,blockquote")) root.replaceChildren(); // 빈 제목·목록 상자도 남기지 않는다
       await sleep(150);
-      return { ok: true, method: "clear", text: plainLines(root), structure: structureOf(root), url: location.href };
+      return { ok: true, method: "clear", ...after() };
     }
-    const res = await richInsert(root, html, { mode: "replace", check_structure: false });
+    const res = await richInsert(root, html, { mode: "replace", check_structure: false, light: true });
     if (!res.ok) return res;
     await sleep(200);
-    return { ok: true, method: res.method, text: plainLines(root), structure: structureOf(root), url: location.href };
+    return { ok: true, method: res.method, ...after() };
   }
 
   globalThis.__eww = { snapshot, text, fill, select, check, click, press, insert_rich, focus_info, type_sim, mouse_sim, view_info,
     blocks, delete_block, paste_image, replace_text, outline, read_blocks, file_info, node, fetch_file, pic_original, pic_prepare, pic_restore,
-    edit_backup, edit_restore, version: 12 };
+    edit_backup, edit_restore, version: 13 };
 })();

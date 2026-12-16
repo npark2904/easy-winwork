@@ -232,6 +232,7 @@ class ChatController(QObject):
         self._last_wins: dict[int, Any] = {}  # 마지막으로 조회한 열린 창(창 번호 → 정보): 대화별 창 기록을 만들 때 쓴다
         self._conv_wins: list[dict] = []  # 지금 대화가 쓰던 창의 기록(agent/winmemo.py, G8). 닫혀서 빠진 창도 남아 있다
         self._wins_unsaved = False  # 기록을 끈 동안 사용자가 창을 빼서 저장된 것과 달라졌다(다시 켜면 저장한다)
+        self._undoing_edit = False  # 편집 전 백업으로 되돌리는 중(F9): 그동안 새 요청을 보내지 않는다
         self._restoring = False  # 대화를 불러오며 그 대화의 창을 다시 붙이는 중(그동안 보내기·대화 바꾸기를 막는다)
         self._restore_gen = 0  # 다시 붙이기 차례 번호(기다리다 풀어 준 뒤 늦게 끝나는 연결을 가려낸다)
         self._restore_out: list[tuple[Any, dict]] = []  # 다시 붙이는 중인 일(AttachJob)과 그 결과 줄
@@ -1123,6 +1124,9 @@ class ChatController(QObject):
             return False
         if self._restoring:  # 창이 다 붙기 전에 보내면 AI가 그 창 없이 시작한다(G8)
             self.toast.emit("이 대화의 창을 다시 연결하는 중입니다. 잠시 후 다시 보내세요.")
+            return False
+        if self._undoing_edit:  # 편집 전 백업으로 되돌리는 중(F9): 끝나야 AI가 바뀐 편집기를 알고 시작한다
+            self.toast.emit("편집기를 되돌리는 중입니다. 끝난 뒤에 보내세요.")
             return False
         if text.lower() in ("/clear", "/지우기") and not self.attach.items:  # CLI의 /clear처럼: 화면 대화와 AI 기억을 비운다(= 새 대화)
             self.newChat()
@@ -2772,6 +2776,10 @@ class ChatController(QObject):
         if ex is None or self._busy:
             self.editBackupRestored.emit(bid, {"ok": False, "message": "AI가 작업 중입니다. 끝난 뒤에 누르세요."})
             return
+        if self._undoing_edit:
+            self.editBackupRestored.emit(bid, {"ok": False, "message": "이미 되돌리는 중입니다."})
+            return
+        self._undoing_edit = True
 
         def work():
             try:
@@ -2783,6 +2791,8 @@ class ChatController(QObject):
                     out = ex.restore_edit_backup(bid)
             except Exception as e:  # noqa: BLE001
                 out = {"ok": False, "message": "되돌리지 못했습니다: %s" % e}
+            finally:
+                self._undoing_edit = False
             self.editBackupRestored.emit(bid, out)
         threading.Thread(target=work, daemon=True, name="eww-backup-restore").start()
 

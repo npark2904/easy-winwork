@@ -1186,47 +1186,64 @@ class WebToolbox:
                            res, time.time() - t0)
         return res
 
-    def _edit_backup(self, ref=None, any=False, known=()):  # noqa: A002
-        """지금 쓰려는 글쓰기 영역의 편집 전 HTML·글. 영역이 아니면 none, 이번 요청에 이미 백업한 영역이면 known."""
+    def _edit_backup(self, ref=None, any=False, seen=None, known=()):  # noqa: A002
+        """이번 요청에서 이 탭·주소의 글쓰기 영역을 처음 바꾸기 직전의 HTML·글. seen은 실행층이 이번 요청 동안 기억한 것
+        ({"탭|주소": {"keys": [...], "refs": [...], "failed": bool}})이라 같은 페이지에는 새 편집 영역을 가리킬 때만 페이지에 묻는다.
+        돌려주는 것에는 늘 page(탭|주소)가 있다: skip(묻지 않음) / none(영역 없음) / known(이미 백업) / 백업 / ok False(이유)."""
         if ref is not None and (self.elems.get(int(ref)) or {}).get("secret"):
-            return {"ok": True, "none": True}
+            ref = None  # 비밀번호 칸을 가리켜도 그 칸은 백업하지 않는다(보이는 글쓰기 영역은 백업)
         tab = self._tab_args()["tab"]
-        a: dict = {"tab": tab, "any": bool(any), "known": [str(k) for k in known or ()]}
+        cur = next((x for x in self._tabs() if x.get("id") == tab), None) or {}
+        page = "%s|%s" % (tab, cur.get("url", ""))
+        st = (seen or {}).get(page) if isinstance(seen, dict) else None
+        a: dict = {"tab": tab, "any": True, "known": [str(k) for k in known or ()]}
+        if st is not None:  # 이 요청에 이 페이지는 이미 봤다: 아직 안 본 글쓰기 영역을 가리킬 때만 다시 묻는다
+            refs = {int(x) for x in st.get("refs") or [] if str(x).lstrip("-").isdigit()}
+            e = self.elems.get(int(ref)) if ref is not None else None
+            if st.get("failed") or ref is None or int(ref) in refs or (e is not None and not e.get("rich")):
+                return {"ok": True, "skip": True, "page": page, "ref": ref}
+            a.update({"any": False, "known": [str(k) for k in st.get("keys") or []]})
         if ref is not None:
             a["ref"] = int(ref)
-        res = _whole(self.bridge.request("edit_backup", a, timeout=20.0))
+        try:  # 응답 없는 페이지에서 오래 기다리지 않는다(실패해도 편집은 그대로 한다)
+            res = _whole(self.bridge.request("edit_backup", a, timeout=BACKUP_WAIT))
+        except BridgeError as e:
+            return {"ok": False, "page": page, "ref": ref, "error": {"code": e.code, "message": "편집 전 내용을 읽지 못해 백업하지 못했습니다(%s)." % e.code}}
         if res.get("ok") is False:
             e = res.get("error") or {}
-            return {"ok": False, "key": res.get("key"), "error": {"code": str(e.get("code", "page_error")), "message": str(e.get("message", ""))}}
-        return {**res, "ok": True, "tab": tab}
+            return {"ok": False, "page": page, "ref": ref, "key": res.get("key"),
+                    "error": {"code": str(e.get("code", "page_error")), "message": str(e.get("message", ""))}}
+        return {**res, "ok": True, "tab": tab, "page": page, "ref_asked": ref}
 
     def _edit_check(self, tab, url):
-        """[자동 되돌리기]를 할 수 있나: 그 탭이 열려 있고 같은 페이지(주소의 # 뒤는 보지 않음)인가. 페이지에는 아무것도 보내지 않는다."""
+        """[자동 되돌리기]를 할 수 있나: 그 탭이 열려 있고 주소가 백업 때와 똑같은가(# 뒤까지). 페이지에는 아무것도 보내지 않는다."""
         t = next((x for x in self._tabs() if x.get("id") == int(tab)), None)
         if t is None:
             return {"ok": True, "ready": False, "why": "그 탭이 닫혔습니다."}
-        if _page_of(t.get("url")) != _page_of(url):
-            return {"ok": True, "ready": False, "why": "그 탭이 다른 페이지로 옮겨 갔습니다."}
+        if str(t.get("url") or "") != str(url or ""):  # 해시로 문서를 바꾸는 사이트가 있어 # 뒤까지 본다
+            return {"ok": True, "ready": False, "why": "주소가 달라졌습니다. [복사]로 직접 붙여 넣으세요."}
         return {"ok": True, "ready": True, "why": ""}
 
-    def _edit_restore(self, tab, url, html, text="", ref=None, page_id="", structure=None):
-        """편집 영역 전체를 백업 HTML로 바꾸고(web_insert_rich의 replace 길), 다시 읽어 글을 백업과 비교한다."""
+    def _edit_restore(self, tab, url, html, text="", ref=None, page_id="", structure=None, mark=None, fmt=None):
+        """편집 영역 전체를 백업 HTML로 바꾸고(가볍게 거른 서식째, web_insert_rich의 replace 길), 다시 읽어 글·구조·서식 표식을 비교한다.
+        한 번의 페이지 호출이라 도중의 중지는 듣지 않는다(끊으면 반쯤 바뀐 채 남는다)."""
         if self.stop.stopped:
             return _err("stopped", "중지(비상정지) 상태라 되돌리지 않았습니다.")
         chk = self._edit_check(tab, url)
         if not chk["ready"]:
             return _err("not_ready", chk["why"])
-        res = _whole(self.bridge.request("edit_restore", {"tab": int(tab), "ref": ref, "page_id": str(page_id or ""), "html": str(html)},
-                                         timeout=60.0))
+        res = _whole(self.bridge.request("edit_restore", {"tab": int(tab), "ref": ref, "page_id": str(page_id or ""), "html": str(html),
+                                                          "mark": mark if isinstance(mark, dict) else None}, timeout=60.0))
         if res.get("ok") is False:
             e = res.get("error") or {}
             return _err(str(e.get("code", "page_error")), str(e.get("message", "")))
         diffs = text_diffs(str(text or ""), str(res.get("text", ""))) + structure_diffs(structure, res.get("structure"))
-        return {"same": not diffs, "diffs": diffs[:4], "method": res.get("method")}
+        fmt_diff = not diffs and isinstance(fmt, dict) and isinstance(res.get("fmt"), dict) and any(
+            fmt.get(k) != res["fmt"].get(k) for k in ("styled", "data"))
+        return {"ok": True, "same": not diffs and not fmt_diff, "format_differs": bool(fmt_diff), "diffs": diffs[:4], "method": res.get("method")}
 
 
-def _page_of(url) -> str:
-    return str(url or "").split("#", 1)[0]
+BACKUP_WAIT = 4.5  # 편집 전 백업을 읽을 때 페이지 응답을 기다리는 상한(초)
 
 
 def _flat(s: str) -> str:
@@ -1234,7 +1251,7 @@ def _flat(s: str) -> str:
 
 
 STRUCT_NAMES = {"headings": "제목", "list_items": "목록 항목", "tables": "표", "rows": "표의 줄", "images": "그림", "links": "링크",
-                "code_blocks": "코드 상자", "quotes": "인용"}
+                "code_blocks": "코드 상자", "quotes": "인용", "drawings": "도형(svg)"}
 
 
 def structure_diffs(before, after) -> list[dict]:
