@@ -211,6 +211,51 @@ def _danger_label(label: str, *actual: str) -> str:
     return "%s(실제 단추: %s)" % (label, show) if label else show
 
 
+FKEY = re.compile(r"^f(?:[1-9]|1[0-2])$")
+EDIT_COMBOS = {"ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y"}  # 편집 조합: 표준 메뉴·단추 글만 보고 접근성 훑기는 하지 않는다
+
+
+def _mnemonic(text: str, paren: bool = False) -> str:
+    """단축 글자(소문자): '삭제(&D)'·'&Save' → 'd'·'s'. paren이면 접근성 이름처럼 &가 빠진 '삭제(D)'도 본다. 없으면 ""."""
+    t = (text or "").replace("&&", "")
+    m = re.search(r"&([0-9A-Za-z])", t)
+    if m:
+        return m.group(1).lower()
+    if paren:
+        m = re.search(r"\(([0-9A-Za-z])\)\s*$", t.strip())
+        if m:
+            return m.group(1).lower()
+    return ""
+
+
+_KEY_ALIAS = {"del": "delete", "esc": "escape", "ins": "insert", "pgup": "pageup", "pgdn": "pagedown", "return": "enter", "ctl": "ctrl",
+              "control": "ctrl"}
+
+
+def _accel(text: str) -> str:
+    """메뉴 단축키 글('Ctrl+Shift+S', 'F9', 'Del')을 비교용으로: 앞 키들은 정렬, 소문자, 줄인 이름은 한 이름으로."""
+    parts = [_KEY_ALIAS.get(x, x) for x in re.sub(r"\s+", "", text or "").lower().split("+") if x]
+    if not parts:
+        return ""
+    return "+".join(sorted(parts[:-1]) + [parts[-1]])
+
+
+def _names_key(text: str, key: str) -> bool:
+    """단추 글에 그 키가 적혀 있나('전송(F7)', '저장 [Ctrl+S]'). key는 _accel 꼴."""
+    t = re.sub(r"\s+", "", (text or "").replace("&", "")).lower().replace("control", "ctrl")
+    named = r"delete|del|insert|ins|enter|escape|esc|space|home|end|tab|pageup|pagedown|pgup|pgdn|backspace"
+    for m in re.finditer(r"(?:(?:ctrl|shift|alt)\+)*(?:f(?:1[0-2]|[1-9])(?![0-9])|(?:%s)(?![a-z])|[a-z0-9](?![a-z0-9]))" % named, t):
+        frag = m.group(0)
+        if "+" not in frag and not FKEY.match(frag):
+            continue  # 수식 키 없는 글자·이름은 키 표시로 보지 않는다(기능 키만)
+        start = m.start()
+        if start and t[start - 1].isalnum() and not frag.startswith(("ctrl", "shift", "alt")):
+            continue
+        if _accel(frag) == key:
+            return True
+    return False
+
+
 def _is_password(h: int) -> bool:
     """비밀번호 칸인가. 클래스 이름으로 모르는 입력칸(이름만 바꾼 표준 컨트롤)은 종류를 물어서 안 뒤 다시 본다."""
     if not h:
@@ -706,12 +751,12 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         props = next(sc for n, _, sc in TOOL_SPECS if n == tool)["properties"]
         return set(props) - {"approval", "real"}
 
-    def _step_preview(self, p) -> dict | None:
+    def _step_preview(self, p, before=()) -> dict | None:
         """한 단계를 부작용 없이 미리 본다: 대상(지금 있으면), 승인 카드의 한 줄, 기존 도구가 승인 검사에 쓸 동작 글.
         동작 글은 그 도구(t_click·_click_uia·_select_need·_menu_gate·t_key·_key_combo)와 같은 식으로 만든다. 다르게 나오면
         실행 때 통과시키지 않고 멈추므로(step_needs_approval) 안전한 쪽으로 어긋난다."""
         from .generic_actions import COMMAND_KINDS, MENU_SPLIT
-        from .steps import clip
+        from .steps import clip, show
 
         a, do = p.args, p.do
         ctl, tgt = a.get("control"), a.get("target")
@@ -725,6 +770,8 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                 it = None  # 아직 없다(앞 동작 뒤에 생길 수 있음): 실행 때 이름이 정확히 같아야 통과
         if it is not None:
             p.key = (it.key, it.extra.get("win"))
+        if not p.need_item:
+            p.scene = self._step_scene(p)  # 대상 없는 단계: 실행 때 같은 창(·같은 컨트롤)이어야 내부 토큰을 준다
         name = (it.title() if it is not None else "") or asked or ("번호 %s" % ctl if ctl is not None else "")
         shown = ""
         if do == "click":
@@ -737,15 +784,31 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                 shown = _danger_label(label or it.title() or asked or it.kind, _caption_of(it.h), asked, *self._live_names(it))
             if shown:
                 p.actions, p.short = ["win_click:'%s' 클릭" % shown.replace(":", " ")], "'%s' 누르기" % shown
-            p.line = "누르기: '%s'" % clip(shown or label or name)
+            how = "".join([" (두 번 누르기)" if a.get("double") else "", " (오른쪽 단추)" if str(a.get("button") or "") == "right" else ""])
+            p.line = "누르기: '%s'%s" % (clip(shown or label or name), how)
+            p.secret = bool(it is not None and it.secret)
         elif do == "type":
-            p.line = "넣기: %s ← \"%s\"" % ("'%s'" % clip(name) if name else "(누른 자리)", clip(a.get("text", "")))
+            secret = bool(it is not None and it.secret)
+            if not p.need_item and not secret:  # 대상 없는 넣기: 바로 앞 단계가 누른 칸, 첫 단계면 지금 글을 받는 칸
+                if before and before[-1].do == "click":
+                    secret = before[-1].secret
+                elif not before:
+                    try:
+                        self._focused_target()
+                    except _Bad as e:
+                        secret = (e.res.get("error") or {}).get("code") == "secret"
+            if secret:  # 카드에 그 글이 보이지 않게, 아무것도 하기 전에 거절한다
+                return _err("secret", "%d번째: 비밀번호 칸에는 넣지 않습니다(사용자가 직접 입력해야 합니다). 아무것도 하지 않았습니다." % (p.i + 1),
+                            step=p.i + 1)
+            how = "".join([" (뒤에 이어 넣기)" if a.get("replace") is False else "", " (줄바꿈은 Enter 키)" if str(a.get("newline") or "") == "enter"
+                           and "\n" in str(a.get("text", "")) else ""])
+            p.line = "넣기: %s ← \"%s\"%s" % ("'%s'" % clip(name) if name else "(누른 자리)", show(a.get("text", "")), how)
         elif do == "select":
             item, checked, date = a.get("item"), a.get("checked"), a.get("date")
             kind = it.kind if it is not None else ""
             if item is not None and str(item).strip() != "":
                 parts = [x for x in MENU_SPLIT.split(str(item).strip()) if x.strip()]
-                what = "← \"%s\"" % clip(item)
+                what = "← \"%s\"" % show(item)
                 if it is None or kind in COMMAND_KINDS:
                     shown = _danger_label(parts[-1] if parts else str(item))
             else:
@@ -760,6 +823,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         elif do == "key":
             key = str(a.get("key") or "")
             parsed = self._parse_key(key)
+            what = ""  # 키가 누를 것(카드 줄에 보임)
             if parsed and parsed[1] and parsed[0] in COMBO_NEEDS_APPROVAL:
                 p.actions, p.short = ["win_key:%s 키 입력" % parsed[0].upper()], "%s 키" % parsed[0].upper()
             elif parsed and not parsed[1] and parsed[2] == "space":
@@ -770,7 +834,17 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                     pressed = ""
                 if pressed:
                     p.actions, p.short = ["win_key:SPACE '%s' 누르기" % pressed.replace(":", " ")], "Space로 '%s' 누르기" % pressed
-            p.line = "키: %s%s" % (key, " → '%s'" % clip(name) if p.need_item else "")
+                    what = "'%s' 누르기" % clip(pressed)
+            elif parsed and (parsed[1] or FKEY.match(parsed[2]) or (len(parsed[2]) == 1 and parsed[2].isalnum())):  # t_key·_key_combo와 같은 함수
+                try:
+                    h, _ = self._key_target(ctl)
+                except Exception:  # noqa: BLE001
+                    h = 0
+                bound = self._key_bound(h, parsed[2], parsed[0].split("+")[:-1] if parsed[1] else [])
+                if bound:
+                    p.actions, p.short = ["win_key:%s %s" % (parsed[0].upper(), bound)], "%s 키(%s)" % (parsed[0].upper(), bound)
+                    what = bound
+            p.line = "키: %s%s%s" % (key, " → '%s'" % clip(name) if p.need_item else "", " (%s)" % what if what else "")
         elif do == "menu":
             path = str(a.get("path") or "")
             parts = [x.strip() for x in MENU_SPLIT.split(path.strip()) if x.strip()]
@@ -845,7 +919,21 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                 return False
             want = norm(p.asked)
             return bool(want) and any(norm(x) == want for x in (it.label, it.name, *self._live_names(it)) if x)
-        return True
+        return p.scene is not None and self._step_scene(p) == p.scene  # 대상 없는 단계(조합키·메뉴·Space): 미리 볼 때와 같은 창·컨트롤
+
+    def _step_scene(self, p):
+        """대상 없는 단계의 '지금 창': (맨 위 창, 바뀜 표시를 뗀 제목, Space면 키를 받을 컨트롤). 읽지 못하면 무엇과도 같지 않은 값."""
+        try:
+            root = w.root_of(self.cur) if self.cur else 0
+            title = re.sub(r"^[\s*●•]+|[\s*●•]+$", "", " ".join((w.caption(root) if root else "").split()))
+            ctl = 0
+            if p.do == "key":
+                parsed = self._parse_key(str(p.args.get("key") or ""))
+                if parsed and not parsed[1] and parsed[2] == "space":
+                    ctl, _ = self._key_target(p.args.get("control"))
+            return (root, title, ctl)
+        except Exception:  # noqa: BLE001
+            return ("?", time.time())
 
     def _step_text(self, text: str, gone: bool, wait: float) -> tuple[bool, dict]:
         r = self.call("win_wait", {"gone" if gone else "text": text, "timeout": wait})
@@ -1448,6 +1536,77 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         except (w.CaptureError, OSError):
             return None
 
+    def _key_bound(self, h: int, k: str, mods: list[str]) -> str:
+        """키가 화면의 위험 동작에 묶여 있는 것이 **보일 때만** 그 이름(승인 글의 뒷부분), 아니면 "" (5차 G9 검토, 2026-12-16).
+        - 단축 글자: Alt+글자는 그 글자가 단축 글자(&D, '삭제(D)')인 단추와 메뉴 줄에서 바로 실행되는 항목 → "'삭제(D)' 누르기".
+          글 칸이 아닌 곳(단추 등)에 보낸 글자·Ctrl+글자도 단추의 단축 글자를 본다: 대화 상자는 Alt 없이 그 글자로 단추를 누르고,
+          창 메시지로 보낸 Ctrl+글자는 Ctrl 없는 글자로 바뀌어 들어간다(실측: Ctrl+D가 '삭제(&D)'를 눌렀다).
+        - 단축키 글: 표준 메뉴(Win32)의 단축키 글(\tF9, \tCtrl+E)이 같은 항목 → "'저장' 메뉴", 단추 글에 그 키가 적힌 것('전송(F7)') → "'전송(F7)' 누르기"
+        이름이 위험(저장·삭제·전송…)할 때만 돌려준다. 무엇에 묶였는지 보이지 않는 키는 묻지 않는다(낱개 Enter·Delete는 사용자 결정으로 묻지 않음)."""
+        key = _accel("+".join(list(mods) + [k]))
+        letter = len(k) == 1 and k.isalnum()
+        alt = mods == ["alt"]
+        mnem = letter and (alt or (mods in ([], ["ctrl"]) and not self._takes_text(h)))
+        roots = list(dict.fromkeys(r for r in (w.root_of(h) if h else 0, w.root_of(self.cur) if self.cur else 0) if r))
+        try:  # 그 창 위에 뜬 대화 상자(그 창이 주인인 창)도 본다
+            roots += [x for x in self._raw_windows() if x not in roots and w.owner(x) in roots]
+        except Exception:  # noqa: BLE001
+            pass
+        names: list[tuple[str, str]] = []  # (보일 이름, 종류: 누르기|메뉴)
+        std = 0  # 표준 컨트롤 단추 수
+        for root in roots:
+            for c in w.children(root):  # 표준 컨트롤 단추의 글(단축 글자 &D, 적힌 키)
+                try:
+                    if not (w.IsWindowVisible(c) and w.IsWindowEnabled(c)) or _kind(w.class_name(c), c, True) not in ("button", "check", "radio"):
+                        continue
+                    cap = w.caption(c) or ""
+                except Exception:  # noqa: BLE001
+                    continue
+                std += 1
+                if (mnem and _mnemonic(cap) == k) or _names_key(cap, key):
+                    names.append((cap.replace("&&", "\0").replace("&", "").replace("\0", "&"), "누르기"))
+            try:
+                hmenu = w.GetMenu(root)
+                if hmenu:
+                    names += self._menu_bound(hmenu, k, key, letter and alt, 0)
+            except Exception:  # noqa: BLE001 - 메뉴를 읽지 못하면 그 근거는 없는 것
+                pass
+        plain = key in EDIT_COMBOS or not (mnem or FKEY.match(k) or (letter and mods))  # 편집·이동 키는 접근성까지 보지 않는다
+        if not names and not std and roots and not plain:  # 표준 단추가 없는 창(WPF·Qt 등): 접근성 이름의 '(D)'·적힌 키로 본다
+            try:
+                for it in self._scan():
+                    if it.kind in ("button", "menuitem") and it.enabled and it.name:
+                        if (mnem and _mnemonic(it.name, paren=True) == k) or _names_key(it.name, key):
+                            names.append((it.name, "누르기"))
+            except Exception:  # noqa: BLE001
+                pass
+        for name, how in names:
+            if is_danger_name(name):
+                return "'%s' %s" % (name.replace(":", " ").strip()[:60], how)
+        return ""
+
+    def _takes_text(self, h: int) -> bool:
+        """글자를 받는 칸인가(입력칸·콤보·문서 영역·크롬 엔진 화면): 여기 보낸 글자는 단추의 단축 글자로 쓰이지 않는다."""
+        try:
+            cls = w.class_name(h) if h else ""
+            return bool(h) and h != self.cur and (cls.startswith("Chrome_") or "Scintilla" in cls
+                                                   or _kind(cls, h, True) in ("edit", "combo", "document"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _menu_bound(self, hmenu, k: str, key: str, alt_letter: bool, depth: int) -> list[tuple[str, str]]:
+        """표준 메뉴에서 그 키에 묶인 항목(읽기만): 단축키 글이 같은 항목, Alt+글자면 메뉴 줄의 바로 실행되는 항목도."""
+        out: list[tuple[str, str]] = []
+        for m in self._hmenu_level(hmenu)[:60]:
+            text, name = m["text"], m["name"].replace("&", "")
+            if m["sub"]:
+                if depth < 3:
+                    out += self._menu_bound(m["sub"], k, key, alt_letter, depth + 1)
+            elif m["enabled"] and ("\t" in text and _accel(text.split("\t", 1)[1]) == key
+                                   or alt_letter and depth == 0 and _mnemonic(text.split("\t")[0]) == k):
+                out.append((name, "메뉴"))
+        return out
+
     @staticmethod
     def _parse_key(key: str):
         """'ctrl+shift+left' → (조합 이름, [조합 가상 키], 기본 키 이름, 가상 키, 글자 코드). 모르는 키면 None."""
@@ -1496,6 +1655,12 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             need = self._need(approval, action, "Space 키가 '%s' 단추를 누릅니다. 되돌릴 수 없는 동작일 수 있어 승인이 필요합니다." % pressed)
             if need:
                 return need
+        bound = self._key_bound(h, k, []) if FKEY.match(k) or (len(k) == 1 and k.isalnum()) else ""  # 기능 키·글자: 화면에서 묶인 것이 보이는 위험 동작만
+        if bound:
+            need = self._need(approval, "win_key:%s %s" % (k.upper(), bound),
+                              "%s 키가 화면의 %s에 묶여 있습니다. 되돌릴 수 없는 동작일 수 있어 승인이 필요합니다." % (k.upper(), bound))
+            if need:
+                return need
         vk, ch = KEYS_EXTRA or KEYS[k]
         if k == "enter" and not real and h != self.cur and h == self._main_edit() and self._edit_kind(h) == "other":
             # 표준 입력칸도 문서 영역도 아닌 편집 영역(원노트류): 창 메시지 Enter는 무시되고 성공처럼 보인다(재측정에서 확인) → 실제 입력으로
@@ -1537,18 +1702,25 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                               "%s 키는 닫기·저장·전송·삭제가 될 수 있어 그때마다 승인이 필요합니다." % combo.upper())
             if need:
                 return need
+        else:
+            bound = self._key_bound(h, k, combo.split("+")[:-1])  # 화면에서 그 키에 묶인 것이 보이는 위험 동작만(5차 G9 검토)
+            if bound:
+                need = self._need(approval, "win_key:%s %s" % (combo.upper(), bound),
+                                  "%s 키가 화면의 %s에 묶여 있습니다. 되돌릴 수 없는 동작일 수 있어 승인이 필요합니다." % (combo.upper(), bound))
+                if need:
+                    return need
         before = set(self._raw_windows())
         res: dict = {"key": combo, "target_class": w.class_name(h)}
         ctrl_letter = mods == [MOD_VK["ctrl"]] and len(k) == 1 and k.isalpha()
-        if not real and combo == "ctrl+a" and h != self.cur and _kind(w.class_name(h), h) == "edit":
-            w.send(h, 0x00B1, 0, -1)  # 표준 입력칸: EM_SETSEL로 전체 선택(확실함)
-            res["method"] = "select_all"
-        elif not real and ctrl_letter and w.class_name(h).startswith("Chrome_"):
+        if not real and ctrl_letter and w.class_name(h).startswith("Chrome_"):
             # 크롬 엔진 창은 Ctrl 상태 없이 온 키를 글자로 받는다(실측 2026-12-16: Ctrl+H를 보냈더니 문서에 'h'가 들어갔다)
             if not self.allow_real:
                 return _err("needs_foreground", "이 프로그램(크롬 엔진)은 창 메시지로 보낸 %s를 글자로 받아들여 내용이 바뀝니다. 실제 키보드 입력이 "
                                                 "필요합니다." % combo.upper(), setting="allow_real_input", retry_real=True)
-            return self._key_combo(combo, mods, k, vk, control, True, approval)
+            real = True  # 다시 부르지 않는다: 승인 검사는 위에서 끝났다(다시 부르면 이미 쓴 토큰으로 또 물어 끝내 실행되지 않았다)
+        if not real and combo == "ctrl+a" and h != self.cur and _kind(w.class_name(h), h) == "edit":
+            w.send(h, 0x00B1, 0, -1)  # 표준 입력칸: EM_SETSEL로 전체 선택(확실함)
+            res["method"] = "select_all"
         elif not real and ctrl_letter:
             # 창 메시지로는 Ctrl 상태를 전할 수 없다 → 키 + 제어 글자(Ctrl+A=1, Ctrl+Z=26 …)를 보낸다. 받는 프로그램도 있고 아닌 것도 있다
             self._post_key(h, vk, ord(k) - 96)

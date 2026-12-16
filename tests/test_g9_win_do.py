@@ -3,7 +3,8 @@
 앞부분은 모의 폼(tests/mock_forms)을 띄워 실제 창에서 본다: 넣기·고르기·읽기, 멈춤, expect, 모양 오류, 목록 승인과 지문,
 앞 단계가 바꾼 단추(카드에 없던 위험 동작), 물음 창, 비밀번호 칸. 판정은 프로그램이 남긴 상태 파일로 한다.
 뒷부분은 창 없이 실행기(steps.run)와 실행층(ToolExecutor)을 가짜로 본다: 실제 입력으로 이어 하기, 진행 장부로 막기, 자동 모드.
-창은 이 시험이 띄운 것만 pid로 정리한다. 실제 키보드·마우스는 쓰지 않는다.
+독립 검토 반영(04b)은 단축키 모의 폼(단축 글자·표준 메뉴 단축키, tests/mock_forms/EwwMockKeyForm.cs)과 실제 장부 파일로 본다.
+창은 이 시험이 띄운 것만 pid로 정리한다. 실제 키보드·마우스는 쓰지 않는다(실제 입력이 필요한 키는 needs_foreground에서 멈춘다).
 """
 from __future__ import annotations
 
@@ -54,6 +55,37 @@ def form(tmp_path):
     for p in procs:
         if p.poll() is None:
             subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+
+
+KEY_TITLE = "단축키 폼 (가상)"
+
+
+@pytest.fixture
+def keys(tmp_path):
+    """단축키 모의 폼: '삭제(&D)'·'조회(&R)'·'전송(F7)'·'저장' 둘·'제목 바꾸기' 단추, 메뉴 파일 > 조회(F5)·저장(F9)·행 삭제(Ctrl+E), 끝내기(&X)."""
+    path = tmp_path / "keys.json"
+    p = subprocess.Popen(M.keys_command(path))
+    try:
+        hwnd = 0
+        for _ in range(200):
+            hwnd = u32.FindWindowW(None, KEY_TITLE)
+            if hwnd and path.exists():
+                break
+            time.sleep(0.1)
+        assert hwnd and path.exists(), "단축키 모의 폼이 뜨지 않았다"
+        time.sleep(0.4)
+        g = GenericToolbox()
+        g.defer_when_user_active = False
+        g.attach(hwnd)
+        g.grant_until = time.time() + 600
+        yield g, path
+    finally:
+        if p.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+
+
+def clicks(path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))["clicks"]
 
 
 def state(path, cond=lambda st: True, seconds=6.0):
@@ -218,14 +250,109 @@ def test_popup_raised_by_a_step_stops_the_next_one(form):
     assert st["values"]["메모"] == before and st["clicks"] == {"물음 띄우기": 1}
 
 
-def test_password_step_is_refused_and_nothing_goes_in(form):
+def test_password_step_is_refused_before_anything_and_its_text_never_reaches_the_card(form):
+    """검토 7: 비밀번호 칸에 넣는 단계는 미리 볼 때 거절한다. 목록에 ⚠가 있어도 카드(승인 글)를 만들지 않으니 그 글이 보이지 않는다."""
     g, path = form("winforms", trap=True)
-    r = refused(g.call("win_do", {"steps": [{"do": "type", "target": "거래처코드", "text": "B200"},
-                                            {"do": "type", "target": "암호", "text": "비밀1234"},
-                                            {"do": "type", "target": "메모", "text": "끝"}]}), "secret")
-    assert r["done"] == 1 and r["error"]["step"] == 2
-    st = state(path, lambda s: s["values"]["거래처코드"] == "B200")
-    assert st["values"]["거래처코드"] == "B200" and st["values"]["암호 길이"] == "0" and "끝" not in st["values"]["메모"]
+    before = M.read_state(path)["values"]
+    for tail in ([], [{"do": "click", "target": "저 장"}]):
+        r = refused(g.call("win_do", {"steps": [{"do": "type", "target": "거래처코드", "text": "B200"},
+                                                {"do": "type", "target": "암호", "text": "비밀1234"},
+                                                {"do": "type", "target": "메모", "text": "끝"}] + tail}), "secret")
+        assert r["error"]["step"] == 2 and not r.get("done") and "비밀1234" not in json.dumps(r, ensure_ascii=False), r
+    time.sleep(0.5)
+    st = M.read_state(path)
+    assert st["values"] == before and st["values"]["암호 길이"] == "0" and st["clicks"] == {}  # 아무것도 하지 않았다
+
+
+# ------------------------------------------------------------------ 독립 검토 반영(04b): 실제 창
+def test_card_lines_show_double_right_append_newline_and_hidden_characters(form):
+    """검토 8: 결과를 바꾸는 인자와 보이지 않는 글자가 카드 줄에 보인다(값은 잘라도 전체 글자 수를 붙임)."""
+    g, path = form()
+    long = "가" * 70
+    r = refused(g.call("win_do", {"steps": [
+        {"do": "type", "target": "거래처", "text": "10\u202e0", "replace": False},
+        {"do": "type", "target": "품명", "text": long},
+        {"do": "click", "target": "조회", "button": "right"},
+        {"do": "click", "target": "저장", "double": True}]}), "needs_approval")
+    d = r["error"]["detail"]
+    assert d[0] == "1. 넣기: '거래처' ← \"10⟨U+202E⟩0\" (뒤에 이어 넣기)", d
+    assert d[1].endswith("… (모두 70자)\"") and d[2] == "3. 누르기: '조회' (오른쪽 단추)" and d[3] == "4. 누르기: '저장' (두 번 누르기) ⚠", d
+
+
+def test_alt_letter_asks_only_when_its_button_is_dangerous(keys):
+    """검토 13: Alt+글자는 그 단축 글자의 단추가 위험한 이름일 때만 묻는다. 승인하면 실제 입력 단계로 넘어간다(이 시험은 실제 입력을 끔)."""
+    g, path = keys
+    r = refused(g.call("win_key", {"key": "alt+d"}), "needs_approval")
+    assert r["error"]["action"] == "win_key:ALT+D '삭제(D)' 누르기", r
+    r = refused(g.call("win_key", {"key": "alt+d", "approval": g.approvals.issue(r["error"]["action"])}), "needs_foreground")
+    refused(g.call("win_key", {"key": "alt+r"}), "needs_foreground")  # '조회(&R)': 묻지 않음
+    # 글 칸이 아닌 곳에 보낸 글자·Ctrl+글자도 단추를 누를 수 있다(창 메시지의 Ctrl+D는 'd'가 된다)
+    assert refused(g.call("win_key", {"key": "ctrl+d"}), "needs_approval")["error"]["action"] == "win_key:CTRL+D '삭제(D)' 누르기"
+    assert refused(g.call("win_key", {"key": "d"}), "needs_approval")["error"]["action"] == "win_key:D '삭제(D)' 누르기"
+    ok(g.call("win_key", {"key": "q"}))
+    time.sleep(0.4)
+    assert "삭제" not in clicks(path)
+
+
+def test_alt_letter_list_step_is_marked_by_the_same_rule(keys):
+    g, path = keys
+    r = refused(g.call("win_do", {"steps": [{"do": "key", "key": "alt+r"}, {"do": "key", "key": "alt+d"}]}), "needs_approval")
+    assert r["error"]["detail"] == ["1. 키: alt+r", "2. 키: alt+d ('삭제(D)' 누르기) ⚠"], r
+    assert r["error"]["actions"] == ["win_key:ALT+D '삭제(D)' 누르기"]
+
+
+def test_function_key_and_combo_named_in_the_menu_ask_with_the_menu_name(keys):
+    """표준 메뉴의 단축키 글(저장\tF9, 행 삭제\tCtrl+E)이나 단추 글('전송(F7)')에 묶인 키는 그 이름으로 묻는다. 승인하면 누른다."""
+    g, path = keys
+    for key, action in (("f9", "win_key:F9 '저장(S)' 메뉴"), ("ctrl+e", "win_key:CTRL+E '행 삭제' 메뉴"), ("f7", "win_key:F7 '전송(F7)' 누르기")):
+        assert refused(g.call("win_key", {"key": key}), "needs_approval")["error"]["action"] == action, key
+    time.sleep(0.4)
+    assert clicks(path) == {}
+    ok(g.call("win_key", {"key": "f9", "approval": g.approvals.issue("win_key:F9 '저장(S)' 메뉴")}))
+    assert state(path, lambda s: s["clicks"].get("메뉴 저장") == 1)["clicks"]["메뉴 저장"] == 1
+    r = refused(g.call("win_do", {"steps": [{"do": "key", "key": "f9"}]}), "needs_approval")
+    assert r["error"]["detail"] == ["1. 키: f9 ('저장(S)' 메뉴) ⚠"]
+
+
+def test_keys_with_nothing_dangerous_on_screen_are_not_asked(keys):
+    g, path = keys
+    for key in ("f5", "f2", "ctrl+b", "f12"):  # F5는 '조회' 메뉴(위험 아님), 나머지는 화면에 묶인 것이 없다
+        ok(g.call("win_key", {"key": key}))
+    assert state(path, lambda s: s["clicks"].get("메뉴 조회") == 1)["clicks"] == {"메뉴 조회": 1}
+    ok(g.call("win_do", {"steps": [{"do": "key", "key": "f5"}, {"do": "key", "key": "f2"}]}))
+
+
+def test_targetless_key_step_needs_the_same_window_as_the_preview(keys):
+    """검토 1: 대상 없는 ⚠ 단계(F9)는 미리 볼 때와 같은 창(제목)일 때만 목록 승인으로 누른다. 앞 단계가 창을 바꾸면 그 단계에서 멈춘다."""
+    g, path = keys
+    steps = [{"do": "click", "target": "제목 바꾸기"}, {"do": "key", "key": "f9"}]
+    r = refused(g.call("win_do", {"steps": steps}), "needs_approval")
+    r = refused(g.call("win_do", {"steps": steps, "approval": g.approvals.issue(r["error"]["action"])}), "step_needs_approval")
+    assert r["done"] == 1 and r["error"]["step"] == 2 and r["error"]["step_action"] == "win_key:F9 '저장(S)' 메뉴", r
+    time.sleep(0.4)
+    assert clicks(path) == {"제목 바꾸기": 1}
+    # 창이 그대로면 그 단계를 내부 토큰으로 누른다
+    steps = [{"do": "click", "target": "조회(R)"}, {"do": "key", "key": "f9"}]
+    r = refused(g.call("win_do", {"steps": steps}), "needs_approval")
+    ok(g.call("win_do", {"steps": steps, "approval": g.approvals.issue(r["error"]["action"])}))
+    assert state(path, lambda s: s["clicks"].get("메뉴 저장") == 1)["clicks"]["메뉴 저장"] == 1
+
+
+def test_space_presses_only_the_button_seen_in_the_preview(keys):
+    """검토 11: 글이 같은 '저장' 단추 둘. 미리 볼 때 Space가 누를 단추(직전에 누른 저장1)와 실행 때의 단추(앞 단계가 누른 저장2)가 다르면
+    승인 글이 같아도 누르지 않는다."""
+    g, path = keys
+    found = [x for x in ok(g.call("win_find", {"query": "저장"}))["items"] if x.get("name") == "저장" and x.get("kind") == "button"]
+    assert len(found) == 2, found
+    n1, n2 = (x["n"] for x in sorted(found, key=lambda x: x["pos"][0]))
+    ok(g.call("win_click", {"control": n1, "approval": g.approvals.issue("win_click:'저장' 클릭")}))
+    steps = [{"do": "click", "control": n2}, {"do": "key", "key": "space"}]
+    r = refused(g.call("win_do", {"steps": steps}), "needs_approval")
+    assert r["error"]["detail"][1] == "2. 키: space ('저장' 누르기) ⚠", r
+    r = refused(g.call("win_do", {"steps": steps, "approval": g.approvals.issue(r["error"]["action"])}), "step_needs_approval")
+    assert r["error"]["step"] == 2 and r["done"] == 1
+    time.sleep(0.4)
+    assert clicks(path) == {"저장1": 1, "저장2": 1}  # Space로 저장2를 또 누르지 않았다
 
 
 # ------------------------------------------------------------------ 실행기만: 가짜 도구 상자
@@ -244,16 +371,17 @@ class FakeTB:
         self.approvals, self.stop = Approvals(), StopSwitch()
         self._steps = self._steps_resume = None
         self.calls, self.window, self.renamed = [], 1, {}
+        self.suffix, self.extra = "", {}  # 미리 보기 줄 끝(화면이 바뀐 것처럼), 결과에 붙일 것(단계 이름 → dict)
 
     def _step_allowed(self, tool):
         return {"text", "target", "key"}
 
-    def _step_preview(self, p):
+    def _step_preview(self, p, before=()):
         t = str(p.args.get("target") or "")
         p.asked, p.need_item, p.key = t, bool(t), t or None
         if p.do == "click" and t in ("저장", "삭제"):
             p.actions, p.short = ["win_click:'%s' 클릭" % t], "'%s' 누르기" % t
-        p.line = "%s %s" % (p.do, t or p.args.get("text") or p.args.get("key"))
+        p.line = "%s %s%s" % (p.do, t or p.args.get("text") or p.args.get("key"), self.suffix)
 
     def _step_session(self, approval):
         return None
@@ -274,7 +402,7 @@ class FakeTB:
                 act = "win_click:'%s' 클릭" % real
                 if not (self._steps is not None and self._steps.grant(self, act)):
                     return {"ok": False, "error": {"code": "needs_approval", "message": "승인 필요", "action": act}}
-        return {"ok": True, "verified": True}
+        return {"ok": True, "verified": True, **self.extra.get(args.get("target") or args.get("text") or "", {})}
 
     def _step_done(self, p, res):
         pass
@@ -359,6 +487,32 @@ def test_list_time_limit_and_stop_switch(monkeypatch):
     tb.stop.event.set()
     r = ST.run(tb, [{"do": "type", "text": "가"}])
     assert r["error"]["code"] == "stopped" and not tb.calls
+
+
+def test_step_that_may_not_have_happened_stops_the_list():
+    """검토 3: 눌렸는지·끝났는지 모르는 단계(uncertain·busy) 뒤에는 가지 않는다. 그 단계는 '했을 수 있음'(ran), 남은 것은 다음부터."""
+    for flag in ("uncertain", "busy"):
+        tb = FakeTB()
+        tb.extra = {"조회": {flag: True}}
+        r = ST.run(tb, [{"do": "type", "text": "가"}, {"do": "click", "target": "조회"}, {"do": "click", "target": "다음"}])
+        assert r["error"]["code"] == "uncertain" and r["error"]["step"] == 2 and r["done"] == 2 and r["remaining_from"] == 3, r
+        assert r["steps"][1]["ran"] is True and "다시 보내지 말고" in r["error"]["message"]
+        assert [c[1].get("target") for c in tb.calls] == [None, "조회"]
+
+
+def test_list_approval_is_bound_to_the_preview_too():
+    """검토 6: 승인 글의 지문에 미리 보기 결과(단계 줄·위험 동작 글 전부)가 들어간다. 카드가 떠 있는 동안 미리 보기가 달라지면 다시 묻는다.
+    위험 동작이 다섯을 넘어도 카드 줄에는 모두 보인다."""
+    tb = FakeTB()
+    steps = [{"do": "type", "text": "가"}, {"do": "click", "target": "저장"}]
+    r = ST.run(tb, steps)
+    tok = tb.approvals.issue(r["error"]["action"])
+    tb.suffix = " (바뀜)"
+    r2 = ST.run(tb, steps, approval=tok)
+    assert r2["error"]["code"] == "needs_approval" and r2["error"]["action"] != r["error"]["action"] and not tb.calls
+    many = [{"do": "click", "target": "저장" if i % 2 else "삭제"} for i in range(7)]
+    r = ST.run(tb, many)
+    assert "외 2개" in r["error"]["action"] and sum(ln.endswith("⚠") for ln in r["error"]["detail"]) == 7
 
 
 def test_fingerprint_is_for_the_whole_normalized_list():
@@ -453,22 +607,89 @@ def test_auto_mode_asks_when_any_danger_step_must_always_be_asked(tmp_path):
     assert "win_click:'저장' 클릭" in asked[0] and "win_click:'확정' 클릭" in asked[0] and "위험 동작 2개" in asked[0]
 
 
-def test_ledger_entered_step_is_held_and_written_back(monkeypatch):
-    from easywinwork.agent import ledger as L
+LEDGER = "거래 입력 — mock · 저장"  # 일괄 승인과 같은 장부 이름: "창 이름 · 버튼"
 
-    c = _ListClient(["저장", "삭제"], after={"ok": False, "error": {"code": "step_needs_approval", "message": "멈춤", "step": 2},
-                                           "done": 1, "total": 3, "steps": [{"i": 1, "ok": True}, {"i": 2, "ok": False,
-                                                                                                    "code": "step_needs_approval"}]})
-    ex, io = _exec(c)
-    hits = {"저장": ("거래 입력 — mock · 저장", "sig1", L.ENTERED, "가상상사"), "삭제": ("거래 입력 — mock · 삭제", "sig2", L.WAITING, "가상상사")}
-    monkeypatch.setattr(ex, "_ledger_hit", lambda target, label: hits.get(label))
-    begun, ended = [], []
-    monkeypatch.setattr(ex, "_ledger_begin", lambda name, sig: begun.append(name) or (name, sig, 0, L.WAITING))
-    monkeypatch.setattr(ex, "_ledger_end", lambda put, st, note, res, stamp="": ended.append((put[0], st)))
+
+def _ledger_exec(tmp_path, client, rows, keys=("거래처",), mark=()):
+    """실제 작업 폴더·행 목록 파일·장부(work_ledger open)를 갖춘 실행층. mark: [(장부 순번, 상태)]."""
+    from easywinwork.agent import attach_store as S
+
+    ex, io = _exec(client)
+    ex.store = S.AttachmentStore(tmp_path / "work")
+    (ex.store.root / "out").mkdir(parents=True, exist_ok=True)
+    (ex.store.root / "out" / "rows.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    opened = json.loads(ex.run("work_ledger", {"action": "open", "file": "out/rows.json", "name": LEDGER, "keys": list(keys)}).text)
+    assert opened["ok"], opened
+    for row, st in mark:
+        assert json.loads(ex.run("work_ledger", {"action": "mark", "name": LEDGER, "row": row, "state": st}).text)["ok"]
+    return ex, io
+
+
+def _states(ex) -> list[str]:
+    return [e.state for e in ex._ledgers().get(LEDGER).entries]
+
+
+ROWS = [{"거래처": "가", "수량": 3}, {"거래처": "나", "수량": 5}]
+
+
+def test_ledger_entered_entry_stops_the_list_at_that_step(tmp_path):
+    """검토 2: 목록에서 '저장' 앞에 넣은 값(거래처 '가')으로 장부 건을 알아본다. 이미 넣은 건이면 그 단계는 목록 승인으로 누르지 않는다."""
+    c = _ListClient(["저장"], after={"ok": False, "error": {"code": "step_needs_approval", "message": "멈춤", "step": 2},
+                                    "done": 1, "total": 2, "steps": [{"i": 1, "ok": True}, {"i": 2, "ok": False, "code": "step_needs_approval"}]})
+    ex, io = _ledger_exec(tmp_path, c, ROWS, mark=[(0, "entered")])
     out = ex.run("win_do", dict(STEPS))
     assert out.is_error and "step_needs_approval" in out.text
-    assert c.calls[-1][1]["hold"] == [2] and any("2번째: 장부에 이미 넣은" in ln for ln in io.cards[0]["lines"])
-    assert begun == ["거래 입력 — mock · 삭제"] and ended == [("거래 입력 — mock · 삭제", L.WAITING)]  # 가지 않은 단계는 이전 상태로
+    assert c.calls[-1][1]["hold"] == [2] and any("2번째: 장부에 이미 넣은" in ln and "«가»" in ln for ln in io.cards[0]["lines"])
+    assert _states(ex) == ["entered", "waiting"]  # 막은 건은 그대로
+
+
+def test_ledger_entry_is_found_by_its_key_even_without_the_row_file(tmp_path):
+    """행 목록 파일이 지워졌거나 바뀌어도, 열쇠 칸 지문을 넣은 값의 짝으로 맞춰 건을 알아본다."""
+    c = _ListClient(["저장"])
+    ex, io = _ledger_exec(tmp_path, c, ROWS, mark=[(0, "entered")])
+    (ex.store.root / "out" / "rows.json").unlink()
+    ex.run("win_do", dict(STEPS))
+    assert c.calls[-1][1]["hold"] == [2]
+
+
+def test_ledger_new_entry_is_marked_doing_then_entered(tmp_path):
+    seen = []
+
+    class C(_ListClient):
+        def call_tool(self, name, **a):
+            if a.get("approval"):
+                seen.append(_states(ex))  # 워커를 부르는 순간: '넣는 중'
+            return super().call_tool(name, **a)
+
+    c = C(["저장"])
+    ex, io = _ledger_exec(tmp_path, c, ROWS)
+    out = ex.run("win_do", dict(STEPS, steps=[{"do": "type", "target": "거래처", "text": " 가 "}, {"do": "click", "target": "저장"}]))  # 공백은 지문 규칙으로
+    assert not out.is_error, out.text
+    assert "hold" not in c.calls[-1][1] and seen == [["doing", "waiting"]]
+    assert _states(ex) == ["entered", "waiting"]
+
+
+def test_ledger_values_matching_two_entries_hold_nothing(tmp_path):
+    """열쇠 칸(거래처)이 같은 건이 둘이면 어느 건인지 모르므로 장부로 막지도 적지도 않는다(정확히 한 건일 때만)."""
+    rows = [{"거래처": "가", "수량": 3}, {"거래처": "가", "수량": 5}]
+    c = _ListClient(["저장"])
+    ex, io = _ledger_exec(tmp_path, c, rows, mark=[(0, "entered")])
+    out = ex.run("win_do", dict(STEPS))
+    assert not out.is_error, out.text
+    assert "hold" not in c.calls[-1][1] and not any("장부" in ln for ln in io.cards[0]["lines"])
+    assert _states(ex) == ["entered", "waiting"]
+
+
+def test_ledger_is_written_with_the_result_of_the_real_input_resume(tmp_path):
+    """검토 5: 승인받은 목록이 실제 입력 때문에 멈추면, 실행층이 이어 한 결과로 장부를 적는다(멈춘 결과로 '모름'이 되지 않게)."""
+    after = {"ok": False, "error": {"code": "needs_foreground", "message": "실제 입력", "retry_real": True, "step": 2}, "done": 1, "total": 3,
+             "steps": [{"i": 1, "ok": True}, {"i": 2, "ok": False, "code": "needs_foreground"}]}
+    c = _ListClient(["저장"], after=after)
+    ex, io = _ledger_exec(tmp_path, c, ROWS)
+    out = ex.run("win_do", dict(STEPS))
+    assert not out.is_error, out.text
+    assert [("real" in a) for _, a in c.calls] == [False, False, True]
+    assert _states(ex) == ["entered", "waiting"]
 
 
 def test_approved_list_that_needs_real_input_is_resumed_by_the_executor():

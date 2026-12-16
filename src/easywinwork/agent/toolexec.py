@@ -251,8 +251,13 @@ WEB_EDIT_TOOLS = {"web_type", "web_fill", "web_press", "web_insert_rich", "web_r
                   "web_click", "web_check", "web_select", "web_mouse", "web_upload", "web_navigate", "web_do"}
 # 동작 목록(5차 G9): 여러 동작을 한 번에. 위험 동작이 들면 목록 전체를 한 번 승인하고, 워커가 단계마다 승인 검사를 그대로 한다
 STEP_TOOLS = {"win_do", "web_do"}
+EDIT_STEP_AREAS = 5  # 동작 목록 하나에서 편집 전 백업을 볼 번호(서로 다른 단계 번호) 수
 # 동작 목록이 그 단계에서 멈췄는데 누르기 전이었던 것(장부를 이전 상태로 돌린다)
-STEP_NOT_RUN = {"step_needs_approval", "popup_open", "stale_ref", "list_timeout", "unknown_ref", "secret", "wrong_kind"}
+STEP_NOT_RUN = {"step_needs_approval", "popup_open", "stale_ref", "list_timeout", "unknown_ref", "secret", "wrong_kind", "stopped",
+                "needs_foreground"}
+# 동작 목록에서 장부와 견줄 값: 위험 단계 앞에서 넣거나 고른 값(일반 창 type.text·select.item, 웹 fill.text·select.option)
+STEP_VALUES = {"type": ("text",), "select": ("item", "option"), "fill": ("text",)}
+LEDGER_KEY_COMBOS = 3  # 행 목록 파일에서 찾지 못한 건을 열쇠 칸 지문으로 맞춰 볼 때 열쇠 칸 수 상한(값 조합 수가 커지지 않게)
 # 값을 첨부 결과 파일에서 직접 가져와 입력하는 도구(value 대신 ref). 값이 AI를 거치지 않아 옮겨 적다 틀리지 않는다.
 REF_TOOLS = {"set_field", "set_fields", "set_dialog_field", "propose_plan"}
 # set_field 말고 칸 값을 바꾸는 도구 → 값이 든 인자. 일괄 승인 대조에 넣는다(값이 승인된 행과 같아야 통과)
@@ -309,6 +314,7 @@ class ToolExecutor:
         self._web_hosts: dict[str, str] = {}  # 웹 모드 창 → 지금 탭의 사이트(작업 요령 묶음 이름). 요청마다 비움
         self._web_pages: dict[str, tuple[str, str]] = {}  # 웹 모드 창 → 지금 탭의 (주소, 제목): 알려진 서비스 알아보기(F7)
         self._real_granted: set[str] = set()  # 이번 요청 동안만 실제 입력을 허용한 창(요청이 끝나면 되돌림)
+        self._step_puts: dict | None = None  # 실제 입력으로 이어 할 동작 목록의 장부 건(이어 한 결과로 적는다)
         self.real_input_setting = False  # 설정 allow_real_input(세션이 넣음). 요청 동안만 켠 것을 되돌릴 때 쓴다  # 이번 요청에서 요령 저장을 이미 제안한 프로그램(요청당 한 번)
         self._calls: dict[str, int] = {}  # 이번 요청에서 창별 도구 호출 수(요령 저장 제안 기준)
         self._repeat: tuple[str, int] = ("", 0)  # 같은 도구·같은 인자 연속 호출(서명, 횟수): 반복 가드(R3)
@@ -887,6 +893,7 @@ class ToolExecutor:
             time.sleep(0.3)
             self._scan_opened(target, (before, tick0), res)
         realed = False
+        self._step_puts = None
         if res.get("ok") is False and res.get("error", {}).get("code") == "needs_foreground" and res["error"].get("retry_real"):
             res, realed = self._grant_real_once(target, name, args, res), True
         for _ in range(3):  # 일반 모드는 '조작 시작' 승인 뒤에 '전송' 승인이 이어질 수 있다
@@ -898,7 +905,12 @@ class ToolExecutor:
                 break
         if (name in STEP_TOOLS and not realed and res.get("ok") is False and res.get("error", {}).get("code") == "needs_foreground"
                 and res["error"].get("retry_real")):  # 승인받은 목록이 실행 중 실제 입력이 필요해 멈췄다: 워커가 멈춘 자리부터 이어 한다
-            res = self._grant_real_once(target, name, args, res)
+            stop_res, puts, self._step_puts = res, self._step_puts, None
+            try:
+                res = self._grant_real_once(target, name, args, res)
+            finally:  # 이어 한 결과로 장부를 적는다(이어 하지 못했으면 멈춘 결과로: 한 단계는 넣음, 가지 않은 단계는 이전 상태)
+                if puts:
+                    self._step_ledger_end(puts, res if isinstance(res, dict) and res.get("steps") else stop_res)
         if name in ("set_field", "set_fields"):
             self._record_sources(target, name, args, res, labels, keys)
         elif name in OTHER_WRITES and args.get("field"):
@@ -929,23 +941,49 @@ class ToolExecutor:
         if mem.get("*"):  # 이번 요청에 이 창의 브라우저에 묻지도 못했다: 다시 시도해 결과를 어지럽히지 않는다
             return None
         a: dict = {"seen": {k: v for k, v in mem.items() if k != "*"}}
+        refs: list[int] = []
         if args.get("ref") is not None:
             a["ref"] = args["ref"]
-        elif isinstance(args.get("steps"), list):  # 동작 목록(G9): 칸에 글을 넣는 첫 단계의 칸(새 글쓰기 영역이면 페이지에 다시 묻게)
-            a.update({"ref": s["ref"] for s in args["steps"][::-1]
-                      if isinstance(s, dict) and str(s.get("do", "")).replace("web_", "") in ("fill", "press")
-                      and str(s.get("ref", "")).lstrip("-").isdigit()})
+        elif isinstance(args.get("steps"), list):  # 동작 목록(G9): 낱개 도구와 같게 단계마다 그 번호의 영역(앞 단계부터)
+            for s in args["steps"]:
+                if (isinstance(s, dict) and str(s.get("do", "")).replace("web_", "") in ("fill", "press", "click", "select", "check")
+                        and str(s.get("ref", "")).lstrip("-").isdigit() and int(s["ref"]) not in refs):
+                    refs.append(int(s["ref"]))
+            if refs:
+                a["ref"] = refs[0]
         try:
             res = target.client.request("web_edit", op="backup", args=a)
         except Exception as e:  # noqa: BLE001 - 백업을 못 해도 편집은 한다
             return {"ok": False, "page": None, "error": {"message": "편집 전 내용을 읽지 못해 백업하지 못했습니다(%s)." % type(e).__name__}}
-        return res if isinstance(res, dict) else None
+        if not isinstance(res, dict) or len(refs) < 2 or not res.get("page"):
+            return res if isinstance(res, dict) else None
+        # 뒤 단계가 다른 글쓰기 영역을 가리키면 그 영역도(이번 요청에 이 페이지를 본 것으로 넘겨, 워커가 새 글쓰기 영역일 때만 페이지에 묻는다)
+        many, keys = [res], {res.get("key")} - {None}
+        seen = {k: dict(v) for k, v in a["seen"].items()}
+        for r in refs[1:EDIT_STEP_AREAS]:
+            st = seen.setdefault(str(res["page"]), {"keys": [], "refs": [], "failed": False})
+            st["keys"] = list(dict.fromkeys(list(st.get("keys") or []) + [str(k) for k in keys]))
+            st["refs"] = list(dict.fromkeys(list(st.get("refs") or []) + [x.get("ref") for x in many if x.get("ref") is not None] + refs[:refs.index(r)]))
+            try:
+                more = target.client.request("web_edit", op="backup", args={"seen": seen, "ref": r})
+            except Exception:  # noqa: BLE001
+                break
+            if isinstance(more, dict) and more.get("ok") is not False and not (more.get("skip") or more.get("none") or more.get("known")) \
+                    and more.get("key") not in keys:
+                many.append(more)
+                keys.add(more.get("key"))
+        return res if len(many) == 1 else {**res, "many": many}
 
     def _edit_commit(self, target: Target, snap: dict | None, res: dict) -> dict | None:
         """도구가 실제로 실행됐으면 읽어 둔 편집 전 내용을 백업으로 저장하고, 이번 요청의 기억을 고친다. 결과에 붙일 것을 돌려준다:
         {"backup": 이름} 또는 {"backup": False, "backup_error": 이유}. 거절·승인 대기·중지면 아무것도 남기지 않는다."""
         if not snap:
             return None
+        if snap.get("many"):  # 동작 목록이 여러 글쓰기 영역을 바꾼다: 영역마다 백업
+            got = [self._edit_commit(target, {k: v for k, v in x.items() if k != "many"}, res) for x in snap["many"]]
+            ids = [g["backup"] for g in got if g and g.get("backup")]
+            first = next((g for g in got if g), None)
+            return None if first is None else ({**first, "backups": ids} if len(ids) > 1 else first)
         code = str(((res or {}).get("error") or {}).get("code") or "") if isinstance(res, dict) and res.get("ok") is False else ""
         if (code in NOT_DONE or code in NOT_PRESSED or code in STEP_NOT_RUN) and not (isinstance(res, dict) and res.get("done")):
             return None  # 거절·승인 대기·중지, 또는 페이지를 바꾸기 전에 실패했다(동작 목록은 앞 단계를 했으면 백업을 남긴다)
@@ -1861,7 +1899,7 @@ class ToolExecutor:
         if hit is not None and hit[2] in (L.ENTERED, L.VERIFIED, L.DOING):
             warn = (("장부에 넣다가 멈춰 넣어졌는지 모르는 것으로 적힌 건입니다(«%s»). 조회로 먼저 확인하세요." if hit[2] == L.DOING else
                      "장부에 이미 넣은 것으로 적힌 건입니다(«%s»). 다시 넣으면 같은 건이 두 번 등록될 수 있습니다.") % hit[3])
-        hold, step_hits, step_warn = self._step_ledger(target, res) if steps else ([], {}, [])
+        hold, step_hits, step_warn = self._step_ledger(target, args, res) if steps else ([], {}, [])
         auto = (not warn and not steps and not action.startswith("win_file_confirm:")  # 파일 대화상자 확정은 계획 승인으로 넘기지 않는다(G19)
                 and pre is not None and pre["target"] == target.name and _same(pre["action"], label) and time.time() < pre["until"])
         row_i, why = self._batch_match(target, label) if name == "click" and not warn else (None, "")  # 팝업 버튼(answer_dialog)은 일괄 승인 대상이 아님
@@ -1927,7 +1965,11 @@ class ToolExecutor:
             raise
         res["user_approved"] = True
         if steps:
-            self._step_ledger_end(puts, res)
+            e = (res.get("error") or {}) if res.get("ok") is False else {}
+            if e.get("code") == "needs_foreground" and e.get("retry_real"):
+                self._step_puts = puts  # 실행층이 실제 입력으로 이어 한 뒤(_run) 그 결과로 적는다
+            else:
+                self._step_ledger_end(puts, res)
             return res
         if res.get("ok", True):
             self._src.pop(target.name, None)  # 등록·저장이 끝나면 화면이 바뀌므로 대조 기록을 비운다
@@ -2048,24 +2090,77 @@ class ToolExecutor:
         except Exception:  # noqa: BLE001
             return None
 
-    def _step_ledger(self, target: Target, res: dict) -> tuple[list[int], dict, list[str]]:
-        """동작 목록의 위험 단계마다 진행 장부를 본다(낱개 누르기와 같은 규칙). → (막을 단계, 단계 → 장부 건, 카드에 붙일 말).
+    def _step_ledger(self, target: Target, args: dict, res: dict) -> tuple[list[int], dict, list[str]]:
+        """동작 목록의 위험 단계마다 진행 장부를 본다. → (막을 단계, 단계 → 장부 건, 카드에 붙일 말).
+        그 단계 앞(앞 위험 단계 뒤, 없으면 목록 처음부터)에서 넣거나 고른 값으로 그 대상·버튼의 장부("창 · 버튼") 건을 찾는다(_ledger_by_values).
         이미 넣음·넣었는지 모름인 건의 단계는 목록 승인으로 누르지 않는다(워커가 그 단계에서 멈춘다)."""
         from . import ledger as L
 
         e = res.get("error") or {}
+        steps = args.get("steps") if isinstance(args.get("steps"), list) else []
         hold, hits, warn = [], {}, []
+        start, looked = 0, set()
         for i, act in zip(e.get("danger_steps") or [], e.get("actions") or []):
+            i = int(i)
+            if i in looked:  # 한 단계에 위험 동작 글이 여럿(메뉴의 위·아래 단계): 장부는 그 단계에 한 번
+                continue
+            looked.add(i)
+            vals = [s.get(k) for s in steps[start:i - 1] if isinstance(s, dict)
+                    for k in STEP_VALUES.get(str(s.get("do") or "").split("_", 1)[-1], ())]
+            start = i
             m = re.search(r"'(.+)'", str(act))
-            hit = self._ledger_hit(target, m.group(1) if m else str(act).split(":")[-1])
+            label = m.group(1) if m else str(act).split(":")[-1]
+            hit = self._ledger_by_values(target, label, vals) or self._ledger_hit(target, label)
             if hit is None:
                 continue
-            hits[int(i)] = hit
+            hits[i] = hit
             if hit[2] in (L.ENTERED, L.VERIFIED, L.DOING):
-                hold.append(int(i))
+                hold.append(i)
                 warn.append("%d번째: 장부에 %s 건입니다(«%s»). 목록 승인으로 누르지 않고 그 단계에서 멈춥니다."
-                            % (int(i), "넣다가 멈춰 넣어졌는지 모르는" if hit[2] == L.DOING else "이미 넣은 것으로 적힌", hit[3]))
+                            % (i, "넣다가 멈춰 넣어졌는지 모르는" if hit[2] == L.DOING else "이미 넣은 것으로 적힌", hit[3]))
         return sorted(set(hold)), hits, warn
+
+    def _ledger_by_values(self, target: Target, label: str, vals: list) -> tuple | None:
+        """넣거나 고른 값들로 이 대상·버튼의 장부 건을 찾는다(동작 목록용). (장부 이름, 지문, 상태, 건 이름) 또는 None.
+        건의 열쇠 칸(열쇠가 없으면 모든 칸)의 비어 있지 않은 값이 **모두** 그 값들 안에 있는 건(숫자 표기·공백은 지문 규칙으로 맞춤)이
+        장부들을 통틀어 **정확히 하나**일 때만 그 건이다. 건의 값은 장부를 만든 행 목록 파일에서 읽고(지문이 같은 행만),
+        파일에서 찾지 못한 건은 열쇠 칸 지문을 모은 값의 짝으로 맞춰 본다(열쇠 칸 LEDGER_KEY_COMBOS개까지). 장부를 읽지 못하면 None."""
+        import itertools
+
+        from . import ledger as L
+
+        have = {L._value(v) for v in vals if v is not None and L._text(v)}
+        if not have:
+            return None
+        try:
+            book = self._ledgers()
+            if book is None or book.error:
+                return None
+            pre = target.name + " · "
+            found = []
+            for n in [n for n in book.books if n.startswith(pre) and _same(n[len(pre):], label)]:
+                led = book.books[n]
+                got = self._rows_file(led.source, L.MAX_ROWS) if led.source and self.store is not None else None
+                rows = got[1] if isinstance(got, tuple) else []
+                keysigs = None
+                for ent in led.entries:
+                    row = rows[ent.src] if 0 <= ent.src < len(rows) and L.signature(rows[ent.src]) == ent.sig else None
+                    if row is not None:
+                        want = {L._value(row[k]) for k in (led.keys or list(row)) if L._text(row.get(k))}
+                        if want and want <= have:
+                            found.append((n, ent))
+                    elif ent.key and led.keys and len(led.keys) <= LEDGER_KEY_COMBOS:
+                        if keysigs is None:
+                            pool = sorted(have) + [""]
+                            keysigs = {L.signature(dict(zip(led.keys, c))) for c in itertools.product(pool, repeat=len(led.keys))}
+                        if ent.key in keysigs:
+                            found.append((n, ent))
+            if len(found) != 1:
+                return None
+            n, ent = found[0]
+            return n, ent.sig, ent.state, ent.label
+        except Exception:  # noqa: BLE001 - 장부 문제로 목록이 막히면 안 된다
+            return None
 
     def _step_ledger_end(self, puts: dict, res: dict) -> None:
         """동작 목록의 결과를 단계별로 장부에 적는다: 한 단계는 넣음(창이 떴으면 모름), 누르기 전에 멈췄거나 가지 않은 단계는 이전 상태로,
@@ -2079,6 +2174,8 @@ class ToolExecutor:
             r = rows.get(i)
             if r is None:
                 self._ledger_end(put, put[3], "목록에서 가지 않음", res)
+            elif r.get("ran"):  # 했지만 확인이 어긋났거나 됐는지 모른다
+                self._ledger_end(put, L.DOING, str(r.get("code") or "모름"), res)
             elif r.get("ok"):
                 self._ledger_end(put, L.DOING if r.get("new_windows") else L.ENTERED, "동작 목록", res)
             elif r.get("code") in NOT_PRESSED or r.get("code") in STEP_NOT_RUN:

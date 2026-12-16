@@ -8,13 +8,17 @@
   JSON으로 만든 해시라, 토큰은 정확히 그 목록에만 듣는다(값 하나만 바꿔도 다시 묻는다).
 - 실행 중 위험 동작이 기존 도구의 승인 검사(_need)에 걸리면, 카드에 ⚠로 보인 바로 그 단계이고 대상도 미리 보기 때와 같을 때만
   그 동작 글로 일회용 내부 토큰을 만들어 바로 쓴다(Approvals.issue → consume). 아니면 그 단계에서 멈춘다(step_needs_approval).
-  목록이 낱개 도구보다 느슨해지는 길은 만들지 않는다.
+  목록이 낱개 도구보다 느슨해지는 길은 만들지 않는다. 대상이 없는 ⚠ 단계(조합키·메뉴)는 미리 볼 때의 창(웹은 문서)과 같을 때만.
+- 승인 글의 지문에는 미리 보기 결과(단계 줄·위험 동작 글 전부)도 들어간다. 카드가 떠 있는 동안 화면이 바뀌어 미리 보기가 달라지면
+  토큰이 맞지 않아 다시 묻는다.
+- 눌렸는지·끝났는지 모르는 단계(uncertain·busy) 뒤에는 가지 않는다.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import time
+import unicodedata
 from dataclasses import dataclass, field
 
 MAX_STEPS = 20
@@ -35,9 +39,22 @@ def clip(v, n: int = VALUE_SHOW) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
-def fingerprint(items: list[dict]) -> str:
+def _hidden(c: str) -> bool:
+    cat = unicodedata.category(c)
+    return cat in ("Cf", "Co", "Cs") or (cat == "Cc" and c not in "\r\n\t")
+
+
+def show(v, n: int = VALUE_SHOW) -> str:
+    """승인 카드에 보일 값: 보이지 않는 글자(폭 없는 글자·방향 바꾸기 등)는 ⟨U+XXXX⟩로 드러내고, 자르면 전체 글자 수를 붙인다."""
+    raw = "" if v is None else str(v)
+    vis = "".join(("⟨U+%04X⟩" % ord(c)) if _hidden(c) else c for c in raw)
+    out = clip(vis, n)
+    return out if len(vis) <= n else "%s (모두 %d자)" % (out, len(raw))
+
+
+def fingerprint(items) -> str:
     """목록 전체(정렬 키 JSON)의 해시 앞 8자리. 승인은 이 지문까지 같은 목록에만 듣는다."""
-    return hashlib.sha256(json.dumps(items, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:8]
+    return hashlib.sha256(json.dumps(items, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()[:8]
 
 
 def _flat(s) -> str:
@@ -59,6 +76,8 @@ class Plan:
     asked: str = ""  # AI가 적은 대상 이름(미리 보기 때 대상이 없었으면 실행 때 이 이름과 정확히 같아야 한다)
     need_item: bool = False  # 대상(이름·번호·ref)을 정한 단계인가
     used: set = field(default_factory=set)  # 이번 단계에서 내부 토큰으로 통과시킨 동작 글
+    secret: bool = False  # 미리 보기에서 찾은 대상이 비밀번호 칸이다(다음 넣기가 그 칸에 들어간다)
+    scene: object = None  # 대상이 없는 단계: 미리 볼 때의 창(맨 위 창·제목, Space면 키를 받을 컨트롤) 또는 문서. 실행 때 같아야 통과
 
 
 class Running:
@@ -252,13 +271,15 @@ def run(tb, steps, approval=None, real=False, hold=None) -> dict:
         for i, it in enumerate(items):
             args = {k: v for k, v in it.items() if k not in ("do", "expect")}
             p = Plan(i, it["do"], tb.STEP_TABLE[it["do"]], args, it.get("expect"), "")
-            stop = tb._step_preview(p)
+            stop = tb._step_preview(p, plans)
             if stop:
                 return stop
             plans.append(p)
         listed = False
         if any(p.actions for p in plans):
-            action = _list_action(tb.STEP_PREFIX, plans, fp)
+            # 지문은 항목과 미리 보기 결과(단계 줄·위험 동작 글 전부)로 만든다: 카드에 보인 그대로일 때만 토큰이 맞는다
+            afp = fingerprint({"items": items, "lines": _lines(plans), "actions": [p.actions for p in plans]})
+            action = _list_action(tb.STEP_PREFIX, plans, afp)
             if not tb.approvals.consume(approval, action, ""):
                 head = tb._step_card_head()
                 return _err("needs_approval", "위험할 수 있는 동작(⚠)이 든 목록이라 실행 전에 목록 전체를 한 번 승인받습니다. 아직 아무것도 하지 "
@@ -313,6 +334,9 @@ def run(tb, steps, approval=None, real=False, hold=None) -> dict:
                              True)
             if res.get("met") is False:  # 일반 창의 기다리기: 조건이 안 됐는데 다음 동작을 하지 않는다
                 return _stop(tb, plans, rows, p, res, "timeout", "기다린 조건이 채워지지 않았습니다. 같은 단추를 다시 누르지 마세요.", False)
+            if res.get("uncertain") or res.get("busy"):  # 눌렸는지·끝났는지 모른다: 그 뒤(다음 ⚠ 단계 포함)를 하지 않는다
+                return _stop(tb, plans, rows, p, res, "uncertain", "이 동작은 했을 수 있지만 프로그램이 답하지 않아 됐는지 모릅니다. 같은 동작을 다시 "
+                                                                    "보내지 말고 화면(win_find·win_read)으로 확인한 뒤 남은 동작을 보내세요.", True)
             row = _row(p, res)
             if p.do == "read":
                 row.update(tb._step_read_row(res))

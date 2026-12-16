@@ -7,7 +7,7 @@
  * 모든 함수는 JSON으로 보낼 수 있는 값만 돌려준다: { ok: true, ... } 또는 { ok: false, error: { code, message } }.
  */
 (() => {
-  if (globalThis.__eww && globalThis.__eww.version >= 13) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
+  if (globalThis.__eww && globalThis.__eww.version >= 14) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
   const PAGE_ID = Math.random().toString(36).slice(2, 10); // 이 부품을 올린 페이지 하나의 표(다시 불러오면 번호가 처음부터라 같은 번호가 다른 요소일 수 있다)
   const refOf = new WeakMap(); // 요소 → 번호(같은 요소는 다시 훑어도 같은 번호)
   const byRef = new Map(); // 번호 → WeakRef(요소)
@@ -238,7 +238,8 @@
         if (out.length < limit) out.push(d);
       }
     }
-    const res = { ok: true, url: location.href, title: trim(document.title, 120), elements: out, total,
+    // doc: 이 문서의 시작 시각(문서마다 다름). 번호는 문서마다 1부터 다시 매겨지므로 워커가 '다른 문서가 됐는지'를 이것으로 본다
+    const res = { ok: true, url: location.href, doc: performance.timeOrigin, title: trim(document.title, 120), elements: out, total,
       truncated: total > out.length, scroll: { y: Math.round(scrollY), height: document.documentElement.scrollHeight },
       note: "같은 출처 iframe 안의 요소는 frame 값(예: 1, 1.2)과 함께 나옵니다. 닫힌 shadow DOM 안은 보이지 않습니다." };
     if (found.blocked) {
@@ -1860,5 +1861,5 @@
 
   globalThis.__eww = { snapshot, text, fill, select, check, click, press, insert_rich, focus_info, type_sim, mouse_sim, view_info,
     blocks, delete_block, paste_image, replace_text, outline, read_blocks, file_info, node, fetch_file, pic_original, pic_prepare, pic_restore,
-    edit_backup, edit_restore, version: 13 };
+    edit_backup, edit_restore, version: 14 };
 })();

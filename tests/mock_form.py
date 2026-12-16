@@ -28,7 +28,7 @@ CLICKS = ("조회", "저장", "삭제", "닫기", "내보내기", "끝내기")
 
 def build(kind: str) -> Path:
     """윈폼·WPF 모의 폼을 만든다(원본이 바뀌었을 때만 다시). 컴파일러가 없으면 RuntimeError."""
-    name = {"winforms": "EwwMockWinForm", "wpf": "EwwMockWpfForm", "trap": "EwwMockTrapForm", "file": "EwwMockFileForm"}[kind]
+    name = {"winforms": "EwwMockWinForm", "wpf": "EwwMockWpfForm", "trap": "EwwMockTrapForm", "file": "EwwMockFileForm", "keys": "EwwMockKeyForm"}[kind]
     src, exe = SRC / (name + ".cs"), OUT / (name + ".exe")
     if exe.is_file() and exe.stat().st_mtime >= src.stat().st_mtime:
         return exe
@@ -38,7 +38,7 @@ def build(kind: str) -> Path:
     OUT.mkdir(parents=True, exist_ok=True)
     forms = ["System.Drawing.dll", "System.Windows.Forms.dll"]
     wpf = ["System.Xaml.dll", "WPF\\WindowsBase.dll", "WPF\\PresentationCore.dll", "WPF\\PresentationFramework.dll"]
-    refs = ["System.dll", "System.Core.dll"] + {"winforms": forms, "wpf": wpf, "trap": forms + wpf, "file": forms}[kind]
+    refs = ["System.dll", "System.Core.dll"] + {"winforms": forms, "wpf": wpf, "trap": forms + wpf, "file": forms, "keys": forms}[kind]
     cmd = [str(csc), "/nologo", "/target:winexe", "/optimize+", "/out:" + str(exe)] + ["/r:" + str(NET / r) for r in refs] + [str(src)]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0 or not exe.is_file():
@@ -49,6 +49,11 @@ def build(kind: str) -> Path:
 def file_command(state: Path, style: str = "new") -> list[str]:
     """파일 주고받기 모의 폼(5차 G19: 표준 열기·저장 대화상자)을 띄우는 명령줄. style: new(새 방식 대화상자) | old(옛 방식)"""
     return [str(build("file")), str(state)] + (["old"] if style == "old" else [])
+
+
+def keys_command(state: Path) -> list[str]:
+    """단축키 모의 폼(단추의 단축 글자, 표준 메뉴의 단축키 글, 5차 G9 검토 D)을 띄우는 명령줄."""
+    return [str(build("keys")), str(state)]
 
 
 def trap_command(kind: str, state: Path) -> list[str]:

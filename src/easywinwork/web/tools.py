@@ -253,6 +253,17 @@ class _Bad(Exception):
         self.res = res
 
 
+LOG_HIDE = ("text", "html", "code", "png_base64")  # 동작 기록에 내용 대신 글자 수만 남기는 인자
+
+
+def _masked(args: dict) -> dict:
+    """동작 기록에 남길 인자: 넣은 글·코드·그림은 글자 수만. 동작 목록(web_do)의 단계 안에도 같은 규칙(5차 G9 검토)."""
+    out = {k: v for k, v in args.items() if k not in LOG_HIDE} | {k: "(%d자)" % len(str(args[k])) for k in LOG_HIDE if k in args}
+    if isinstance(out.get("steps"), list):
+        out["steps"] = [_masked(x) if isinstance(x, dict) else x for x in out["steps"]]
+    return out
+
+
 class WebToolbox:
     def __init__(self, bridge: WebBridge, log: ActionLog | None = None, approvals: Approvals | None = None,
                  stop: StopSwitch | None = None, allow_screenshots=True):
@@ -275,7 +286,9 @@ class WebToolbox:
         self._steps = None  # 실행 중인 동작 목록(5차 G9, automation/steps.Running): _need가 내부 토큰을 물어본다
         self._steps_resume: dict | None = None
         self._steps_moved = False  # 이번 목록에서 페이지가 바뀌었다(그 뒤 번호를 쓰는 단계는 하지 않는다)
-        self._steps_url = ""  # 목록을 시작할 때의 페이지 주소(# 앞까지). 단계 사이에 달라지면 번호가 낡은 것으로 본다
+        self._steps_url = ""  # 목록을 시작할 때의 페이지 주소. 단계 사이에 # 앞이 달라지면 번호가 낡은 것으로 본다
+        self._doc = None  # 마지막으로 훑은 문서의 표식(page_agent의 doc: 문서 시작 시각). 다른 문서면 번호가 1부터 다시 매겨진다
+        self._steps_doc = None  # 목록을 시작할 때의 문서 표식
 
     @property
     def real_input(self) -> bool:
@@ -292,9 +305,7 @@ class WebToolbox:
             res["adopted_windows"] = {"titles": list(new), "note": "고른 창의 탭이 새 창을 열어 그 창의 탭도 다룰 수 있게 했습니다. "
                                       "web_state로 탭 번호를 보고 web_use_tab으로 옮기세요."}
             new.clear()
-        self.log.write(name, {k: v for k, v in args.items() if k not in ("text", "html", "code", "png_base64")}
-                       | {k: "(%d자)" % len(str(args[k])) for k in ("text", "html", "code", "png_base64") if k in args},
-                       res, time.time() - t0)
+        self.log.write(name, _masked(args), res, time.time() - t0)
         return res
 
     def _call_once(self, name: str, args: dict) -> dict:
@@ -363,7 +374,15 @@ class WebToolbox:
             raise _Bad(_err(str(e.get("code", "page_error")), str(e.get("message", ""))))
         if res.get("url"):
             self.last_url = res["url"]
+        if res.get("doc") is not None:
+            self._doc = res["doc"]
         return res
+
+    def _left_doc(self, url0: str, doc0) -> bool:
+        """지금(마지막 훑기) 페이지가 url0·doc0와 다른 문서인가: 문서 표식이 다르거나, 표식을 모르면 주소(# 앞)가 다르다."""
+        if doc0 is not None and self._doc is not None:
+            return self._doc != doc0 or _no_hash(self.last_url) != _no_hash(url0)
+        return bool(url0) and _no_hash(self.last_url) != _no_hash(url0)
 
     def _elem(self, ref, kinds=None, write=False) -> dict:
         e = self.elems.get(int(ref))
@@ -379,13 +398,17 @@ class WebToolbox:
 
     def _changed(self, res: dict) -> dict:
         """조작 뒤 새로 생기거나 사라진 요소를 결과에 붙인다(번호는 같은 요소면 그대로 유지된다). 번호 목록도 새것으로 바꾼다."""
-        old = self.elems
+        old, url0, doc0 = self.elems, str(res.get("url_before") or self.last_url or ""), self._doc  # 훑기 응답이 last_url을 바꾸기 전에 잡는다
         try:
             snap = self._ext("snapshot", query="", limit=300)
         except _Bad:
             self.elems = {}
             return res
         new = {int(e["ref"]): e for e in snap.get("elements", [])}
+        if self._left_doc(url0, doc0):  # 다른 문서: 번호가 1부터 다시 매겨져 옛 번호가 새 페이지의 다른 요소를 가리킨다
+            self.elems = {} if doc0 is None or self._doc != doc0 else new  # 새 문서면 옛 번호를 받지 않게 비운다(web_snapshot부터)
+            res["changed"] = {"page_changed": True, "url": snap.get("url"), "hint": "페이지가 바뀌어 번호가 새로 매겨졌습니다. web_snapshot으로 다시 보세요."}
+            return res
         self.elems = new
         if not old:
             res["hint"] = "요소 번호는 web_snapshot으로 보세요."
@@ -394,9 +417,6 @@ class WebToolbox:
         added = [{k: e[k] for k in keys if e.get(k) not in (None, False, "")} for r, e in new.items() if r not in old]
         gone = [{"ref": r, "label": (old[r].get("label") or "")[:40]} for r in old if r not in new]
         if not added and not gone:
-            return res
-        if snap.get("url") and self.last_url and snap.get("url") != self.last_url:
-            res["changed"] = {"page_changed": True, "url": snap.get("url"), "hint": "페이지가 바뀌었습니다. web_snapshot으로 다시 보세요."}
             return res
         ch: dict = {"added": added[:15], "removed": gone[:10]}
         if len(added) > 15 or len(gone) > 10:
@@ -1194,13 +1214,13 @@ class WebToolbox:
         from ..automation.steps import run
 
         self._steps_moved = False
-        before, had = _no_hash(self.last_url), bool(self.elems)
+        before, doc, had = self.last_url, self._doc, bool(self.elems)
         fresh = self._step_fresh()  # 미리 보기·승인 카드는 AI가 본 옛 번호 목록이 아니라 지금 페이지로 만든다
         if fresh is not None:
             return fresh
-        if not had or _no_hash(self.last_url) != before:
+        if not had or self._left_doc(before, doc):
             self.elems = {}  # AI가 번호를 받은 페이지가 아니다: 번호를 쓰는 단계는 미리 보기에서 멈춘다(unknown_ref)
-        self._steps_url = _no_hash(self.last_url)
+        self._steps_url, self._steps_doc = self.last_url, self._doc
         return run(self, steps, approval, False, hold)
 
     def _step_fresh(self) -> dict | None:
@@ -1222,9 +1242,9 @@ class WebToolbox:
     def _ident(self, e: dict | None):
         return None if e is None else tuple(e.get(k) for k in self.IDENT)
 
-    def _step_preview(self, p) -> dict | None:
+    def _step_preview(self, p, before=()) -> dict | None:
         """한 단계를 부작용 없이 미리 본다(직전 web_snapshot의 요소 정보로). 위험 판단은 t_click·t_press와 같은 식."""
-        from ..automation.steps import clip
+        from ..automation.steps import clip, show
 
         a, do = p.args, p.do
         ref = a.get("ref")
@@ -1238,9 +1258,9 @@ class WebToolbox:
         name = str((e or {}).get("label") or "")
         nm = ("'%s'" % clip(name)) if name else ("번호 %s" % ref if ref is not None else "")
         if do == "fill":
-            p.line = "넣기: %s ← %s" % (nm, "(비밀번호 칸이라 넣지 않음)" if (e or {}).get("secret") else '"%s"' % clip(a.get("text", "")))
+            p.line = "넣기: %s ← %s" % (nm, "(비밀번호 칸이라 넣지 않음)" if (e or {}).get("secret") else '"%s"' % show(a.get("text", "")))
         elif do == "select":
-            p.line = "고르기: %s ← \"%s\"" % (nm, clip(a.get("option", "")))
+            p.line = "고르기: %s ← \"%s\"" % (nm, show(a.get("option", "")))
         elif do == "check":
             p.line = "체크 %s: %s" % ("끄기" if a.get("checked") is False else "켜기", nm)
         elif do == "click":
@@ -1271,20 +1291,24 @@ class WebToolbox:
         return ["페이지: %s" % title] if title else []
 
     def _step_check(self, p, later: bool, prev) -> dict | None:
-        """번호(ref)를 쓰는 단계 전에: 앞 동작으로 페이지가 바뀌었거나 그 번호의 요소가 미리 볼 때와 다르면 하지 않는다."""
+        """번호(ref)를 쓰는 단계와 위험(⚠) 단계 전에: 앞 동작으로 페이지가 바뀌었거나 그 번호의 요소가 미리 볼 때와 다르면 하지 않는다.
+        번호 없는 ⚠ 단계(Ctrl+Enter 등)도 목록을 시작할 때와 다른 문서에서는 하지 않는다(카드에 보인 페이지가 아니다)."""
         ref = p.args.get("ref")
-        if ref is None:
+        if ref is None and not p.actions:
             return None
-        moved = ("stale_ref", "앞 동작 뒤 페이지가 바뀌어 번호가 낡았습니다. 아무것도 하지 않았습니다. web_snapshot으로 다시 보고 남은 동작을 보내세요.")
+        moved = ("stale_ref", "앞 동작 뒤 페이지가 바뀌었습니다(번호도 새로 매겨짐). 이 동작은 하지 않았습니다. web_snapshot으로 다시 보고 "
+                              "남은 동작을 보내세요.")
         if self._steps_moved:
             return _err(*moved)
         if later:  # 앞 동작이 글·단추를 바꿨을 수 있다: 지금 페이지로 번호 목록을 새로 해 같은 요소인지 본다(위험 판단도 새 이름으로)
             bad = self._step_fresh()
             if bad is not None:
                 return bad
-            if _no_hash(self.last_url) != self._steps_url:  # 다른 문서면 번호가 처음부터 다시 매겨져 겹칠 수 있다
+            if self._left_doc(self._steps_url, self._steps_doc):  # 다른 문서면 번호가 처음부터 다시 매겨져 겹칠 수 있다
                 self._steps_moved = True
                 return _err(*moved)
+        if ref is None:
+            return None
         e = self.elems.get(int(ref))
         if self._ident(e) != p.key:
             was, now = (p.key or ("", ""))[1], (e or {}).get("label") or "(없음)"
@@ -1327,8 +1351,8 @@ class WebToolbox:
     def _step_same(self, p) -> bool:
         """승인 검사에 걸린 요소가 미리 볼 때와 같은 요소인가(번호와 종류·이름·주소 등)."""
         ref = p.args.get("ref")
-        if ref is None:
-            return not p.need_item
+        if ref is None:  # 번호 없는 단계(키): 목록을 시작한 그 문서일 때만
+            return not p.need_item and not self._steps_moved and not self._left_doc(self._steps_url, self._steps_doc)
         e = self.elems.get(int(ref))
         return e is not None and self._ident(e) == p.key
 
