@@ -5,7 +5,7 @@
 
 - 백업은 실행층(toolexec)이 시킨다. 한 요청에서 그 탭·주소를 처음 바꾸는 도구 직전에 한 번(승인이 필요하면 승인 뒤). AI에게는 이름만 알린다.
 - 파일 하나 = 백업 하나(JSON: 주소·탭 제목·시각·편집 영역 HTML과 글). 대화마다 최근 KEEP개까지. 대화를 바꾸거나 지우면 작업 폴더째 지워진다.
-- 화면의 [보기] 창은 걸러 낸 HTML만 미리 보이고(스크립트·이벤트 속성·그림 주소·링크 주소 없음), [복사]는 걸러 낸 서식 + 글을 준다.
+- 화면의 [보기] 창은 걸러 낸 HTML을 줄 글로 바꿔 글자 그대로 보이고(서식으로 그리지 않음, 그림·링크 주소 없음), [복사]는 걸러 낸 서식 + 글을 준다.
 - 되돌리기는 사용자가 누르는 [자동 되돌리기]뿐이다(AI용 되돌리기 도구는 없다). 명세: doc/WEB_BROWSER.md '편집 전 백업'.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ import re
 import time
 from pathlib import Path
 
-from ..automation.richclip import clean_html
+from ..automation.richclip import clean_html, to_text
 
 from .attach_store import EDIT_BACKUP_SUFFIX
 
@@ -43,6 +43,13 @@ def preview_html(html: str) -> tuple[str, bool]:
     clean = re.sub(r"<img\b[^>]*>", "[그림]", clean)
     clean = re.sub(r"</?a\b[^>]*>", "", clean)
     return clean, len(html or "") > PREVIEW_LIMIT
+
+
+def preview_text(html: str) -> tuple[str, bool]:
+    """보기 창에 싣는 글: 걸러 낸 HTML(preview_html)을 줄 글로 바꾼 것(문단·항목·표의 줄마다 한 줄, 목록 기호, 그림은 '[그림]').
+    화면은 이 글을 글자 그대로(PlainText) 그린다 — 화면의 서식 글(RichText)은 쓰지 않는다(5차 G1 규칙, tests/test_qml_plaintext.py). (글, 잘렸나)."""
+    clean, cut = preview_html(html)
+    return to_text(clean), cut
 
 
 def copy_formats(html: str, text: str) -> tuple[str, str]:

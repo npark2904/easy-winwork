@@ -117,13 +117,13 @@ def test_mock_note_ignores_posted_enter_and_check_judges():
     p = subprocess.Popen([sys.executable, str(ROOT / "tests" / "mock_note.py"), str(st), "회의 메모"])
     try:
         u = ctypes.windll.user32
-        h = 0
-        for _ in range(100):
+        h = c = 0
+        for _ in range(150):  # 본 창이 먼저 생기고 글 영역(자식 창)은 그 뒤에 생긴다: 둘 다 생길 때까지 기다린다(전체 시험에서 실측)
             h = u.FindWindowW("EwwMockNote", "가상 메모장 - 노트")
-            if h:
+            c = u.FindWindowExW(h, None, "EwwNoteCanvas", None) if h else 0
+            if c and st.exists():
                 break
             time.sleep(0.1)
-        c = u.FindWindowExW(h, None, "EwwNoteCanvas", None)
         assert c
         for ch in "가나":
             u.PostMessageW(c, 0x0102, ord(ch), 1)
@@ -132,8 +132,23 @@ def test_mock_note_ignores_posted_enter_and_check_judges():
         u.PostMessageW(c, 0x0101, 0x0D, 1)
         u.PostMessageW(c, 0x0102, ord("다"), 1)
         u.PostMessageW(c, 0x000C, 0, ctypes.c_wchar_p("바꿈"))  # WM_SETTEXT는 받지 않는다
-        time.sleep(0.4)
-        s = json.loads(st.read_text(encoding="utf-8"))
+
+        def state(cond, seconds=8.0):
+            """보낸 메시지를 다 처리할 때까지 기다린다(고정 대기는 전체 시험처럼 바쁠 때 모자랐다)."""
+            end, s = time.time() + seconds, {}
+            while time.time() < end:
+                try:
+                    s = json.loads(st.read_text(encoding="utf-8"))
+                except (OSError, ValueError):  # 아직 없거나 쓰는 중
+                    s = {}
+                if s and cond(s):
+                    break
+                time.sleep(0.1)
+            return s
+
+        s = state(lambda s: s.get("text") == "회의 메모가나다" and s.get("enter_ignored") == 1)
+        time.sleep(0.2)  # 더 처리할 것이 남지 않았는지(늦게 온 줄바꿈이 들어가지 않는지) 한 번 더 본다
+        s = state(lambda s: True)
         assert s["text"] == "회의 메모가나다" and s["enter_ignored"] == 1
         buf = ctypes.create_unicode_buffer(100)
         u.SendMessageW(c, 0x000D, 100, buf)
@@ -142,8 +157,7 @@ def test_mock_note_ignores_posted_enter_and_check_judges():
         assert sc.check(s, None)[0] is False
         assert sc.check({"text": "회의 메모\n장비 점검\n시약 주문\n보고서 제출"}, None)[0] is True
         u.PostMessageW(c, 0x0102, 26, 1)  # Ctrl+Z: 한 단어 되돌림
-        time.sleep(0.3)
-        assert json.loads(st.read_text(encoding="utf-8"))["undo_count"] == 1
+        assert state(lambda s: s.get("undo_count") == 1).get("undo_count") == 1
     finally:
         subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
         time.sleep(0.2)

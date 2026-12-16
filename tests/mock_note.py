@@ -43,7 +43,17 @@ u32.DefWindowProcW.restype = LRESULT
 u32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                 wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
 u32.CreateWindowExW.restype = wt.HWND
+# 핸들을 받는 함수는 인자 형을 정한다: 정하지 않으면 64비트 핸들(특히 높은 비트가 선 HDC)이 c_int로 바뀌다 OverflowError가 나
+# 그리기가 끊긴다(전체 시험의 평가 기록에서 DrawTextW로 실측)
+u32.BeginPaint.argtypes = [wt.HWND, ctypes.c_void_p]
 u32.BeginPaint.restype = wt.HDC
+u32.EndPaint.argtypes = [wt.HWND, ctypes.c_void_p]
+u32.DrawTextW.argtypes = [wt.HDC, wt.LPCWSTR, ctypes.c_int, ctypes.POINTER(wt.RECT), wt.UINT]
+u32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+u32.SetFocus.argtypes = [wt.HWND]
+u32.SetFocus.restype = wt.HWND
+u32.MoveWindow.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.BOOL]
+u32.InvalidateRect.argtypes = [wt.HWND, ctypes.c_void_p, wt.BOOL]
 u32.LoadCursorW.argtypes = [wt.HINSTANCE, wt.LPVOID]
 u32.LoadCursorW.restype = wt.HANDLE
 

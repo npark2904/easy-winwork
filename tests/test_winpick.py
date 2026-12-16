@@ -49,6 +49,8 @@ def test_picker_widget_selects_window(mock):
     from easywinwork.winpick.picker import WindowPicker
 
     app = QApplication.instance() or QApplication([])
+    # 앞 시험이 위젯 없는 QGuiApplication을 남겼으면 위젯을 만들 때 Qt가 프로세스째 끝낸다(전체 시험의 도중 종료). 실패로 알린다
+    assert isinstance(app, QApplication), "이 프로세스에 위젯 없는 QGuiApplication이 있다: 앞 시험이 QApplication이 아닌 것을 만들었다"
     w = WindowPicker(refresh_ms=100000)
     w.resize(900, 500)
     w.show()

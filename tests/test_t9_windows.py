@@ -21,6 +21,12 @@ class FakeDesk:
         mp.setattr(w, "caption", lambda h: self.wins.get(h, ("", 0))[0])
         mp.setattr(w, "IsWindow", lambda h: h in self.wins)
         mp.setattr(w, "last_input_tick", lambda: self.tick)
+        # 동작 전 "입력을 받는 창인가" 검사(5차 G23, 6020bcd의 _popup_stop)가 진짜 창 함수를 부르므로 가짜 창에 맞춘다:
+        # 목록에 있는 창은 보이고 입력을 받으며 스스로가 맨 위 창이고, 대화 상자 모양(제목 표시줄)은 아니다
+        mp.setattr(w, "IsWindowEnabled", lambda h: h in self.wins)
+        mp.setattr(w, "IsWindowVisible", lambda h: h in self.wins)
+        mp.setattr(w, "root_of", lambda h: h)
+        mp.setattr(w, "style", lambda h: 0)
 
 
 @pytest.fixture

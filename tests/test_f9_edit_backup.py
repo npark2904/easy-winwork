@@ -18,7 +18,7 @@ from test_g24_web_outline import open_page, site  # noqa: E402,F401  (site는 py
 from test_multi_window import CAT, IO  # noqa: E402
 
 from easywinwork.agent import attach_store as S  # noqa: E402
-from easywinwork.agent.editbackup import KEEP, EditBackups, copy_formats, folder_for, preview_html  # noqa: E402
+from easywinwork.agent.editbackup import KEEP, EditBackups, copy_formats, folder_for, preview_html, preview_text  # noqa: E402
 from easywinwork.agent.toolexec import WEB_EDIT_TOOLS, Target, ToolExecutor  # noqa: E402
 from easywinwork.web.tools import BACKUP_WAIT, TOOL_NAMES, WebToolbox, structure_diffs, text_diffs  # noqa: E402
 
@@ -230,6 +230,10 @@ def test_preview_and_copy_are_filtered():
     assert '<img src="https://x.test/p.png"' in copy and 'href="https://x.test/a"' in copy and "script" not in copy and "onclick" not in copy
     assert text == "제목\n글 링크"
     assert preview_html("<p>" + "가" * 300000 + "</p>")[1] is True
+    # 보기 창에는 줄 글로 싣는다(화면은 글자 그대로 그린다: 서식 글 해석 없음)
+    text, cut = preview_text('<h2>제목</h2><ul><li>하나</li><li>둘</li></ul><img src="https://x.test/p.png" alt="사진"><p>&lt;b&gt;굵게&lt;/b&gt;</p>')
+    assert not cut and text.split("\n") == ["제목", "• 하나", "• 둘", "[그림: 사진]", "<b>굵게</b>"], text
+    assert "https://" not in text
 
 
 def test_text_and_structure_differences():

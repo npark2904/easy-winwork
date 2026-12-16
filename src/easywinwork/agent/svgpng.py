@@ -35,7 +35,11 @@ def clean(svg: str) -> str:
 
 
 def _ensure_gui() -> None:
-    """글자를 그리려면 QGuiApplication이 있어야 한다. 앱 안에서는 이미 있고, 없으면 주 스레드에서만 화면 없이 만든다."""
+    """글자를 그리려면 QGuiApplication이 있어야 한다. 앱 안에서는 이미 있고, 없으면 주 스레드에서만 화면 없이 만든다.
+
+    만들 때는 위젯도 되는 QApplication으로 만든다: 위젯 없는 QGuiApplication이 남으면 같은 프로세스가 나중에 위젯을 만들 때
+    Qt가 프로세스를 끝낸다(실측: 전체 시험이 창 고르기 위젯 시험에서 요약 없이 끝남). 화면 없음(offscreen) 설정은 만드는 동안만
+    두고 되돌린다: 환경 변수로 남기면 이 프로세스가 띄우는 자식(모의 폼·다른 Qt 프로그램)까지 창 없이 떠서 찾을 수 없다(실측)."""
     from PySide6.QtCore import QCoreApplication
     from PySide6.QtGui import QGuiApplication
 
@@ -45,8 +49,15 @@ def _ensure_gui() -> None:
         raise SvgError("그림을 그릴 화면 환경이 없습니다")
     import os
 
+    from PySide6.QtWidgets import QApplication
+
+    had = os.environ.get("QT_QPA_PLATFORM")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    QGuiApplication([])  # 프로세스가 끝날 때까지 둔다
+    try:
+        QApplication([])  # 프로세스가 끝날 때까지 둔다
+    finally:
+        if had is None:
+            os.environ.pop("QT_QPA_PLATFORM", None)
 
 
 def render_png(svg: str) -> tuple[bytes, int, int]:

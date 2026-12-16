@@ -26,10 +26,14 @@ BY = {s.name: s for s in T.SCENARIOS}
 
 def test_registry_is_well_formed():
     names = [s.name for s in T.SCENARIOS]
-    assert len(names) == len(set(names)) and 20 <= len(names) <= 50
+    # 상한은 과제가 실수로 폭증하지 않게 막는 울타리다. 5차 평가 묶음(G4 모의 폼·콘솔 과제, 4ede259 이후)으로
+    # 65개가 되어 50에서 80으로 올렸다
+    assert len(names) == len(set(names)) and 20 <= len(names) <= 80
     assert {s.env for s in T.SCENARIOS} == set(C.ENVS)
     assert len([s for s in T.SCENARIOS if s.small]) == 5
-    assert {R.kind_of(s) for s in T.SCENARIOS} == {"접수", "첨부", "엑셀", "웹", "VS Code", "편집기", "일반 모드", "원본 옮기기"}
+    # 프로그램 종류: 5차 G4 평가표(4ede259)가 모의 폼(윈폼·WPF·Qt)·콘솔(터미널) 종류를 더했다
+    assert {R.kind_of(s) for s in T.SCENARIOS} == {"접수", "첨부", "엑셀", "웹", "VS Code", "편집기", "일반 모드", "원본 옮기기",
+                                                  "윈폼", "윈폼(칸 300개)", "WPF", "Qt", "터미널"}
     assert all(s.expect and s.request for s in T.SCENARIOS)
     assert all(s.page in C.WebEnv.PAGES for s in T.SCENARIOS if s.env == "web")
 

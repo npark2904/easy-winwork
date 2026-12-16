@@ -153,10 +153,19 @@ def _doc_images(md: str) -> int:
     """화면 부품(Qt)이 이 마크다운을 그릴 때 생기는 그림 수."""
     import os
 
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtGui import QGuiApplication, QTextDocument
+    from PySide6.QtWidgets import QApplication
 
-    _ = QGuiApplication.instance() or QGuiApplication([])
+    if QGuiApplication.instance() is None:
+        # 위젯도 되는 QApplication으로 만들고, 화면 없음 설정은 만드는 동안만 둔다: 위젯 없는 QGuiApplication이 남거나 설정이 남으면
+        # 뒤의 시험(창 고르기 위젯, 진짜 창이 필요한 모의 폼·화면 시험)이 프로세스째 끝나거나 창이 뜨지 않는다(전체 시험에서 실측)
+        had = os.environ.get("QT_QPA_PLATFORM")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            QApplication([])
+        finally:
+            if had is None:
+                os.environ.pop("QT_QPA_PLATFORM", None)
     doc = QTextDocument()
     doc.setMarkdown(md)
     n, block = 0, doc.begin()

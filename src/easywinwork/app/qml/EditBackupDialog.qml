@@ -53,8 +53,8 @@ Dialog {
                 TextArea {
                     objectName: "editBackupPreview"
                     readOnly: true; selectByMouse: true; wrapMode: TextArea.Wrap
-                    textFormat: TextEdit.RichText   // 걸러 낸 HTML만 온다(스크립트·이벤트 속성·그림 주소·링크 주소 없음)
-                    text: dlg.info.html || "(편집 영역이 비어 있었습니다)"
+                    textFormat: TextEdit.PlainText   // 걸러 낸 HTML을 줄 글로 바꾼 것. 페이지에서 온 글이라 서식 글로 해석하지 않는다
+                    text: dlg.info.text || "(편집 영역이 비어 있었습니다)"
                     color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: Theme.fs; background: null
                 }
             }

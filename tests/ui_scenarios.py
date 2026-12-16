@@ -16,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 SCEN = sys.argv[1] if len(sys.argv) > 1 else "render"
-if SCEN not in ("overlay", "focus_real", "input_warning"):
+if SCEN in ("overlay", "focus_real", "input_warning"):
+    # 진짜 창이 필요한 장면: 시험 프로세스가 물려준 화면 없음(offscreen) 설정을 지운다(전체 시험에서 실측)
+    os.environ.pop("QT_QPA_PLATFORM", None)
+else:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["QT_QUICK_BACKEND"] = "software"
     os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
@@ -1028,6 +1031,13 @@ def s_focus_real(tmp):
         return
     mock, client = _real_worker(tmp, drop=())
     try:
+        # '가려지지 않음' 판정은 화면 맨 위 창에 달려 있다: 시험이 띄운 모의 창이 다른 창(앞 시험이 남긴 창, 바탕 화면의 창) 아래에
+        # 깔려 있으면 실패한다(전체 시험에서 실측). 활성화하지 않고 Z 순서만 맨 위로 올린다(맨 위 고정 → 해제). 모의 창만 건드린다
+        u32 = ctypes.windll.user32
+        u32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+        for after in (-1, -2):  # HWND_TOPMOST, HWND_NOTOPMOST
+            u32.SetWindowPos(mock.frame, after, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # NOSIZE|NOMOVE|NOACTIVATE
+        time.sleep(0.2)
         res = client.control("focus_rects", hint={"fields": ["접수일자", "등록", "없는칸"]})
         assert res["exposed"] and {b["label"] for b in res["boxes"]} == {"접수일자", "등록"}, res
         from easywinwork.app.overlay import FocusMarker
@@ -2412,6 +2422,11 @@ def _g8_fake_windows(ctl, wins, programs, tmp):
 
     ctl.session.add_target = fake_add
     ctl.session.window_name = staticmethod(lambda h, app=None: programs.get(h, "notepad"))
+    # 가짜 창의 '적어 둔 바로 그 창' 판정(결정 1, b0dfff0): 실제 판정은 진짜 창의 프로세스 번호를 읽어 가짜 창에서는 늘 거짓이다.
+    # 창 번호가 같고 가짜 프로세스 번호(시험이 정한 w.pid)가 기록과 같으며 그 창이 아직 목록에 있을 때만 참(tests/test_g8_windows.py와 같은 규칙)
+    ctl.session._exact = lambda hwnd, s: (bool(hwnd) and int(s.get("hwnd") or 0) == int(hwnd)
+                                          and any(w.hwnd == int(hwnd) and int(getattr(w, "pid", 0) or 0) == int(s.get("pid") or -1)
+                                                  for w in wins))
     return added, gate, alive
 
 

@@ -317,6 +317,9 @@ class AgyExec:
     def note_user_stop(self):
         pass
 
+    def forget_views(self):  # 다시 연결 알림이 페이지 구조 목록 기억을 비운다(5차 G17, 17002aa). 이 가짜에는 그 기억이 없다
+        pass
+
     def reconnect_note(self):
         return ToolExecutor.reconnect_note(self)
 

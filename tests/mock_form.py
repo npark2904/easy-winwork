@@ -128,6 +128,8 @@ def main(argv: list[str]) -> int:
 
     path = Path(argv[1]) if len(argv) > 1 else Path("mock_form_state.json")
     busy = int(argv[2]) if len(argv) > 2 else 0
+    # 진짜 창이어야 한다: 부모(시험 프로세스)의 화면 없음(offscreen) 설정을 물려받으면 창이 생기지 않아 찾지 못한다(전체 시험에서 실측)
+    os.environ.pop("QT_QPA_PLATFORM", None)
     app = QApplication(argv[:1])
     win = QMainWindow()
     win.setWindowTitle(TITLES["qt"])

@@ -45,6 +45,13 @@ class MockApp:
             self.close()
             raise RuntimeError("MockApp 창을 찾지 못함: " + (tmp / "mock_err.txt").read_text(encoding="utf-8"))
         self.msg = w.RegisterWindowMessageW(DUMP_MSG)
+        # 본 창은 화면(--screen)을 다 만들기 전에 보인다(mockapp/app.py: 창 보이기 → 화면 열기 → 최소화 → 메시지 루프).
+        # 다른 프로세스가 보낸 메시지는 루프에 들어간 뒤에야 처리되므로, 빈 메시지 하나로 "다 만들었다"를 기다린다.
+        # 고정 대기(0.3초)만 두었을 때는 느린 때에 칸·표가 덜 만들어지거나 --show minimized가 아직 최소화 전이었다.
+        try:
+            w.send(self.frame, w.WM_NULL, 0, 0, 15000)
+        except Exception:  # noqa: BLE001 - 응답이 없으면 아래 고정 대기로
+            pass
         time.sleep(0.3)
 
     def dump(self) -> dict:

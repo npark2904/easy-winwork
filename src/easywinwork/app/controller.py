@@ -2809,16 +2809,17 @@ class ChatController(QObject):
 
     @Slot(str)
     def openEditBackup(self, bid: str) -> None:
-        """요청 끝 줄의 [보기]: 원래 글(걸러 낸 서식)을 보기 창에 싣고, 자동 되돌리기를 할 수 있는지 뒤에서 알아본다."""
-        from ..agent.editbackup import preview_html
+        """요청 끝 줄의 [보기]: 원래 글(걸러 낸 HTML을 줄 글로 바꾼 것)을 보기 창에 싣고, 자동 되돌리기를 할 수 있는지 뒤에서 알아본다.
+        보기 창은 글자 그대로 그린다(화면에서 서식 글로 해석하지 않는다: 5차 G1 규칙)."""
+        from ..agent.editbackup import preview_text
 
         rec = self._backup_record(bid)
         if rec is None:
             return
-        html, cut = preview_html(str(rec.get("html") or ""))
+        text, cut = preview_text(str(rec.get("html") or ""))
         self.editBackupReady.emit({"id": bid, "title": str(rec.get("title") or ""), "url": str(rec.get("url") or ""),
                                    "created": str(rec.get("created") or ""), "window": str(rec.get("window") or ""),
-                                   "html": html, "cut": cut, "chars": len(str(rec.get("text") or ""))})
+                                   "text": text, "cut": cut, "chars": len(str(rec.get("text") or ""))})
         self.checkEditBackup(bid)
 
     @Slot(str)
