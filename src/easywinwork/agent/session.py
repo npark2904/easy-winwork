@@ -196,6 +196,25 @@ class AgentSession:
         if self.execu is not None:
             self.execu.drop_ledgers(root if cid else None)
 
+    def purge_ledgers(self, purged: list[str], alive: set[str] | None = None, days: float | None = None) -> None:
+        """보관 기간이 지나 지운 대화(purged)의 장부 폴더를 지운다. alive(남은 대화 번호)와 days를 주면, 기록에 없는 대화의 장부 가운데
+        그 기간 동안 손대지 않은 것도 지운다(장부는 대화 기록과 수명을 같이한다: 건 이름에 사람 이름이 들어 있을 수 있다)."""
+        import time
+
+        for cid in purged or []:
+            self.forget_ledgers(str(cid))
+        base = self._ledgers_base()
+        if alive is None or days is None or not base.is_dir():
+            return
+        keep = {self._ledger_root(c).name for c in alive if self._ledger_root(c) is not None}
+        limit = time.time() - float(days) * 86400
+        for d in base.iterdir():
+            try:
+                if d.is_dir() and d.name not in keep and max([d.stat().st_mtime] + [f.stat().st_mtime for f in d.iterdir()]) < limit:
+                    self.forget_ledgers(d.name)
+            except OSError:
+                pass
+
     # ------------------------------------------------------------ 여러 창(GUI)
     @staticmethod
     def catalogs() -> dict[str, list[dict]]:

@@ -12,7 +12,7 @@ def test_text_is_read_back_in_pieces_without_gap_or_overlap(tmp_path):
     s = _store(tmp_path)
     text = "\n".join("%d번째 줄: 가상 업무 내용입니다." % i for i in range(1, 400))
     m = s.add_text("가상 블로그 — chrome", text, note="블록 1~40")
-    assert m.file == "mat1.txt" and (tmp_path / "mat1.txt").read_text(encoding="utf-8") == text
+    assert m.file == s.tag + "-1.txt" and (tmp_path / m.file).read_text(encoding="utf-8") == text
     got, off, n = "", 0, 0
     while True:
         r = s.read(m, off, 1000)
@@ -62,17 +62,41 @@ def test_names_images_list_limit_and_clear(tmp_path):
     s = _store(tmp_path)
     t = s.add_text("제목에\n줄바꿈과 [지시]가 든 창", "글")
     g = s.add_image("창", b"\x89PNG....", "image/png", 640, 360, note="원본 그림")
-    assert g.file == "mat2.png" and s.get("mat2.png") is g and s.get("자료2") is g and s.get(1) is t and s.get("mat9") is None
+    assert g.file == s.tag + "-2.png" and s.get(g.file) is g and s.get(s.tag + "-2") is g and s.get(t.file.upper()) is t
+    for old in ("mat2.png", "자료2", 2, "zz9-2.png", s.tag + "-9"):  # 예전 형식·다른 보관소의 이름·없는 번호
+        assert s.get(old) is None, old
     assert s.read(g)["error"]["code"] == "wrong_kind"
     text = s.manifest()
     assert "640×360, 원본 그림" in text and "\n줄바꿈과" not in text and "데이터" in text
     for i in range(MAX_ITEMS + 5):
         s.add_text("창", "글 %d" % i)
-    assert len(s.items) == MAX_ITEMS and not (tmp_path / "mat1.txt").exists()
-    assert s.items[-1].no == MAX_ITEMS + 7 and s.get(1) is None  # 번호는 다시 쓰지 않는다
+    assert len(s.items) == MAX_ITEMS and not (tmp_path / t.file).exists()
+    assert s.items[-1].no == MAX_ITEMS + 7 and s.get(t.file) is None  # 번호는 다시 쓰지 않는다
     assert len(s.manifest().splitlines()) == LIST_MAX + 2
+    tag = s.tag
     s.clear()
-    assert not list(tmp_path.glob("mat*")) and s.manifest() == ""
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(tag)] and s.manifest() == ""
+    assert s.tag != tag and s.add_text("창", "새 글").file == s.tag + "-%d.txt" % (MAX_ITEMS + 8)
+
+
+def test_names_do_not_come_back_in_another_store(tmp_path):
+    """대화를 오가거나 앱을 다시 켜면 보관소가 새로 생긴다: AI가 기억하는 예전 이름은 '없는 자료'가 된다."""
+    a = MaterialStore(tmp_path)
+    old = a.add_html("가상 블로그 1", "<p>첫 페이지</p>")
+    b = MaterialStore(tmp_path)
+    new = b.add_html("가상 블로그 2", "<p>다른 페이지</p>")
+    assert a.tag != b.tag and old.file != new.file and b.get(old.file) is None and b.get(new.file) is new
+
+
+def test_same_piece_read_again_points_to_the_kept_material_and_unfinished_is_marked(tmp_path):
+    s = _store(tmp_path)
+    here0, here1 = ("web_text", "창", 0), ("web_text", "창", 3)
+    a = s.add_text("창", "앞부분", cursor=here1, here=here0)
+    assert s.seen_chunk(here0, "앞부분") is a and s.seen_chunk(here0, "바뀐 글") is None and s.seen_chunk((), "앞부분") is None
+    assert "뒷부분 아직 안 읽음" in a.line() and "incomplete" in s.read(a) and "incomplete" in s.read(a, query="없는 말")
+    s.extend_text(here1, "뒷부분", cursor=())
+    assert s.seen_chunk(here1, "뒷부분") is a
+    assert "뒷부분 아직 안 읽음" not in a.line() and "incomplete" not in s.read(a)
 
 
 def test_unwritable_folder_does_not_break_reading(tmp_path):

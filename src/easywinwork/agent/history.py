@@ -187,10 +187,12 @@ class HistoryStore:
             self._db.execute("VACUUM")  # 지운 내용이 파일에 남지 않게
 
     def purge(self, days: float = DEFAULT_RETENTION_DAYS, now: float | None = None) -> int:
-        """마지막 활동이 `days`일 이전인 대화를 지운다. 지운 대화 수를 돌려준다."""
+        """마지막 활동이 `days`일 이전인 대화를 지운다. 지운 대화 수를 돌려준다. 지운 대화 번호는 `purged`에 남긴다
+        (대화별로 따로 둔 것 — 진행 장부 — 도 같이 지우게)."""
         limit = (now if now is not None else time.time()) - days * 86400
         with self._lock:
             ids = [r[0] for r in self._db.execute("SELECT id FROM conv WHERE updated < ?", (limit,))]
+            self.purged = list(ids)
             for i in ids:
                 self._db.execute("DELETE FROM item WHERE conv=?", (i,))
                 self._db.execute("DELETE FROM conv WHERE id=?", (i,))

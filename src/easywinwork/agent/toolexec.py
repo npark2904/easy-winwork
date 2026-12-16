@@ -198,10 +198,10 @@ ATTACH_TOOLS = {"run_python", "view_attachment", "export_file"}
 # 진행 장부(5차 G22)와 읽은 자료 보관(5차 G15): 창이 아니라 대화 작업 폴더·장부 폴더를 다루는 실행층 도구(program 인자 없음)
 WORK_SPECS = [
     ToolSpec("work_ledger",
-             "여러 건을 넣는 일의 진행 장부(앱을 다시 켜도 남음). open: file(out/ 행 목록 JSON)로 만들거나 잇는다(이미 넣은 건은 내용으로 "
-             "알아봄, keys=같은 건을 알아볼 칸). next: 다음 건. mark: row(0부터)의 state. status. propose_batch로 넣는 건은 앱이 적는다.",
+             "여러 건을 넣는 일의 진행 장부(앱을 다시 켜도 남음). open: file(out/ 행 목록 JSON)로 만들거나 합친다(같은 건은 내용으로 "
+             "알아봄, keys=알아볼 칸). next·status·mark(row의 state). clear: 지움(사용자에게 물음). propose_batch로 넣는 건은 앱이 적는다.",
              {"type": "object", "properties": {
-                 "action": {"type": "string", "enum": ["open", "next", "mark", "status"]},
+                 "action": {"type": "string", "enum": ["open", "next", "mark", "status", "clear"]},
                  "name": {"type": "string"}, "file": {"type": "string"}, "keys": {"type": "array", "items": {"type": "string"}},
                  "row": {"type": "integer"},
                  "state": {"type": "string", "enum": ["doing", "entered", "verified", "failed", "skipped", "waiting"]},
@@ -218,6 +218,11 @@ MATERIAL_TOOLS = {"web_text", "web_read_blocks", "win_uia_text"}  # 결과의 �
 MATERIAL_MIN = 2000  # 이만큼(글자) 넘는 결과만 새 자료로 둔다(이어 읽는 조각은 짧아도 덧붙인다)
 RICH_FILE_TOOLS = ("win_paste_rich", "web_insert_rich")  # html 대신 보관한 서식 글 이름(file)을 받는 붙이기 도구
 LEDGER_STATES = ("doing", "entered", "verified", "failed", "skipped", "waiting")
+# 위험 버튼을 **누르기 전에** 실패한 것이 분명한 워커 오류(automation/tools.py t_click: 승인·이름·화면·대화상자·비활성 검사는 누르기 전).
+# 이 밖의 실패(응답 없음·내부 오류·중지 등)와 예외는 눌렸는지 모르므로 진행 장부에 '넣는 중(됐는지 모름)'으로 남긴다(G22)
+NOT_PRESSED = {"needs_approval", "not_found", "not_attached", "no_screen", "screen_changed", "dialog_open", "dialog_blocked",
+               "disabled", "control_missing", "tab_failed", "bad_args", "invalid_value"}
+RECAP_MARK = "\n[이번 요청]\n"  # 새 AI 연결에서 앱이 앞에 붙이는 이전 대화 기록의 끝(app/controller.py _recap)
 REMIND_ASK = "(안내: 사용자에게 고르게 할 때는 답변 글에 번호 보기를 쓰지 말고 ask_user의 options로 물으세요.)"
 CODE_TOOLS = {"xl_run", "com_run", "web_run"}  # 코드 승인 카드를 띄우는 도구(F13: 바뀌는 것 요약). 새 코드 실행 도구도 여기에
 CODE_SUMMARY_MIN_LINES = 10  # 이 줄 수 이하의 코드는 요약 없이 그대로 보인다
@@ -333,6 +338,7 @@ class ToolExecutor:
         self._ledger_books: dict[str, Any] = {}  # 폴더 → LedgerBook
         self._material_stores: dict[str, Any] = {}  # 작업 폴더 → MaterialStore
         self._work_retell = True  # 다음 요청 앞에 장부·자료 목록을 다시 알린다(새 AI 연결·자동 정리·중지 뒤)
+        self._trim_note = False  # 요청 도중에 자동 정리가 일어났다: 그 뒤 첫 도구 결과에 장부·자료 목록을 붙인다
         self.conversation = ""  # 규칙 출처에 남길 대화 이름
         # 대상마다 워커가 주는 도구가 다르다(화면 지도 방식은 get_state 등, 일반 모드는 win_*). 합쳐서 AI에게 보여 준다.
         self.target_tools: dict[str, set[str]] = {}
@@ -447,7 +453,11 @@ class ToolExecutor:
     def augment_request(self, text: str) -> str:
         """요청 글에 관련된 규칙 사전 항목만 붙인다(토큰 절약). 규칙 사전이 없거나 관련 규칙이 없으면 그대로.
         동적 모드면 [사용 중인 창] 목록을 처음과 바뀔 때만 붙인다(대화 기록에 이미 있으면 다시 보내지 않음).
-        아직 알리지 않은 첨부가 있으면 그 **목록**(내용 아님)을 붙인다."""
+        아직 알리지 않은 첨부가 있으면 그 **목록**(내용 아님)을 붙인다.
+        자동 모드 판단·링크 차단이 쓰는 '사용자 요청 글'(_user_text)은 **사용자가 친 원문**만이다: 앱이 붙이는 안내(첨부 목록·장부·자료
+        다시 알리기·중지 알림·이전 대화 기록)와 화면·AI에서 온 글(장부 이름, 창 설명)은 넣지 않는다."""
+        self._user_text = _user_part(text)
+        self._confirmed.update(mentioned(self._user_text, list(self.targets)))  # 사용자가 @로 지정한 창은 다시 묻지 않는다
         if self.store is not None and len(self.store.items) > self._announced:
             new = self.store.items[self._announced:]
             self._announced = len(self.store.items)
@@ -468,8 +478,6 @@ class ToolExecutor:
             from .liveness import STOP_NOTE
 
             text = STOP_NOTE + "\n\n" + text
-        self._user_text = text
-        self._confirmed.update(mentioned(text, list(self.targets)))  # 사용자가 @로 지정한 창은 다시 묻지 않는다
         if self.dynamic:
             brief = self.window_brief()
             if brief != self._brief_sig:
@@ -651,6 +659,9 @@ class ToolExecutor:
                 self._last_change = done
             if name not in READ_ONLY:
                 self._remember("%s %s → %s" % (name, json.dumps(_short(args), ensure_ascii=False)[:100], "실패" if out.is_error else "성공"))
+            if self._trim_note:  # 이 요청 도중에 AI 기억이 정리됐다: 하던 일의 장부·자료 목록을 이 결과에 한 번 붙인다(화면 요약에는 넣지 않음)
+                self._trim_note = False
+                out = self._with_work_reminder(out)
             return out
 
     # ------------------------------------------------------------ 모델 계층화(N3)
@@ -1152,14 +1163,27 @@ class ToolExecutor:
 
     # ------------------------------------------------------------ 진행 장부(G22)·읽은 자료 보관(G15)
     def memory_trimmed(self) -> None:
-        """AI 연결이 대화 앞부분을 스스로 정리했다(CLI 자동 정리): 다음 요청 앞에 장부·자료 목록을 다시 알린다."""
+        """AI 연결이 대화 앞부분을 스스로 정리했다(CLI 자동 정리): 다음 요청 앞에 장부·자료 목록을 다시 알린다.
+        요청 도중이면 그 뒤 첫 도구 결과에도 한 번 붙인다(그 요청 안에서 기억을 잃은 AI가 같은 건을 다시 넣자고 하지 않게)."""
         self._work_retell = True
+        if self._in_request:
+            self._trim_note = True
+
+    def _with_work_reminder(self, out: ToolOutput) -> ToolOutput:
+        more = [b for b in self._work_brief() if b]
+        if not more or not out.text.startswith("{"):
+            return out
+        rest = out.text[1:]
+        sep = "" if rest.lstrip().startswith("}") else ", "
+        text = '{"work_reminder": %s%s%s' % (json.dumps("[AI 기억이 정리되어 다시 알림]\n" + "\n\n".join(more), ensure_ascii=False), sep, rest)
+        return ToolOutput(text, out.images, is_error=out.is_error)
 
     def forget_work(self) -> None:
         """대화가 바뀌었다(작업 폴더가 비워짐): 기억해 둔 자료·장부를 버린다. 장부 파일은 대화별 폴더에 남는다."""
         self._material_stores.clear()
         self._ledger_books.clear()
         self._work_retell = True
+        self._trim_note = False
         self._edit_note = []  # 편집 전 백업도 작업 폴더째 지워졌다(F9)
 
     def drop_ledgers(self, root=None) -> None:
@@ -1187,6 +1211,7 @@ class ToolExecutor:
         book = self._ledger_books.get(key)
         if book is None:
             book = self._ledger_books[key] = LedgerBook(Path(root))
+        book.reload_if_locked()  # 잠겨서 못 읽었으면 다시 읽어 본다(못 읽은 동안은 덮어쓰지 않는다)
         return book
 
     def _materials(self):
@@ -1250,6 +1275,9 @@ class ToolExecutor:
         from . import ledger as L
 
         book = self._ledgers()
+        if book.error:
+            return _err_out("ledger_unreadable", "%s 덮어쓰지 않으려고 장부를 쓰지 않습니다. 이미 넣은 건을 알 수 없으니 넣기 전에 조회로 "
+                            "확인하고, 사용자에게 알리세요." % book.error)
         action = str(args.get("action") or "")
         if action == "open":
             got = self._rows_file(args.get("file"), L.MAX_ROWS)
@@ -1265,14 +1293,24 @@ class ToolExecutor:
                     return _err_out("bad_args", "행 목록에 없는 칸입니다: %s (있는 칸: %s)" % (", ".join(bad), ", ".join(fields)))
             led = book.open(str(args.get("name") or file), rows, keys, source=file)
             out = book.status(led)
-            out["already"] = sum(1 for e in led.entries if e.state in L.DONE)
+            out["already"] = sum(1 for e in led.entries if e.active and e.state in L.PUT)
+            sk = sum(1 for e in led.entries if e.active and e.state == L.SKIPPED)
+            if sk:
+                out["skipped"] = sk
             out["next"] = self._ledger_rows(book, led, 5)["rows"]
+            out["how"] = "row는 장부 순번(mark에 씀), file_row는 지금 행 목록 파일의 순번(ref에 씀, row와 같으면 생략)."
             return _ok_out(out)
-        if action not in ("next", "mark", "status"):
-            return _err_out("bad_args", "action은 open, next, mark, status 중 하나입니다.")
-        led = book.get(str(args.get("name") or ""))
+        if action not in ("next", "mark", "status", "clear"):
+            return _err_out("bad_args", "action은 open, next, mark, status, clear 중 하나입니다.")
+        nm = str(args.get("name") or "")
+        if not nm and len(book.books) > 1:
+            return _err_out("bad_args", "장부가 여럿입니다. name에 장부 이름을 주세요(있는 장부: %s)."
+                            % ", ".join("«%s»" % n for n in list(book.books)[:8]))
+        led = book.get(nm)
         if led is None:
             return _err_out("no_ledger", "그 장부가 없습니다. 먼저 work_ledger(action='open', file=행 목록)으로 만드세요.")
+        if action == "clear":
+            return self._clear_ledger(book, led)
         if action == "status":
             return _ok_out(book.status(led))
         if action == "next":
@@ -1283,17 +1321,49 @@ class ToolExecutor:
             return _ok_out({"name": led.name, **self._ledger_rows(book, led, max(1, min(20, n)))})
         row, state = args.get("row"), str(args.get("state") or "")
         if isinstance(row, bool) or not isinstance(row, int) or not 0 <= row < len(led.entries):
-            return _err_out("bad_args", "row는 0부터 %d 사이의 행 순번입니다." % (len(led.entries) - 1))
+            return _err_out("bad_args", "row는 0부터 %d 사이의 장부 순번입니다." % (len(led.entries) - 1))
         if state not in LEDGER_STATES:
             return _err_out("bad_args", "state는 %s 중 하나입니다." % ", ".join(LEDGER_STATES))
-        e = book.mark(led, row, state, str(args.get("note") or ""))
-        return _ok_out({"name": led.name, "row": row, "state": e.state, "left": led.left,
-                        "counts": {k: v for k, v in led.counts().items() if v}})
+        why = book.can_mark(led.entries[row], state)
+        if why:
+            return _err_out("not_allowed", why)
+        e = book.mark(led, row, state, str(args.get("note") or ""), learn=True)  # 뜬 창 때문에 '모름'이던 건이면 그 창의 결과를 기억한다
+        out = {"name": led.name, "row": row, "state": e.state, "left": led.left, "counts": {k: v for k, v in led.counts().items() if v}}
+        if book.save_error:
+            out["ledger_warning"] = book.save_error
+        return _ok_out(out)
+
+    def _clear_ledger(self, book, led) -> ToolOutput:
+        """장부 지우기: 같은 값을 일부러 다시 넣는 반복 업무용. 이미 넣은 건을 알려 주지 못하게 되므로 **언제나 사용자에게 묻는다**
+        (자동 모드도 대신 답하지 않는다)."""
+        from . import ledger as L
+
+        c = led.counts()
+        lines = ["장부: «%s» (모두 %d건)" % (led.name, led.total),
+                 "넣음 %d건 · 넣었는지 모름 %d건" % (c[L.ENTERED] + c[L.VERIFIED], c[L.DOING]),
+                 "지우면 이미 넣은 건을 다시 넣을 때 알려 주지 못합니다."] + self._external_line()
+        ok, feedback = self._approve("진행 장부를 지울까요?", lines)
+        if not ok:
+            return _to_output(self._declined("장부 지우기", feedback))
+        book.remove(led.name)
+        if self._batch is not None and self._batch.get("ledger") == led.name:
+            self._batch["ledger"] = ""
+        out = {"cleared": led.name}
+        if book.save_error:
+            out["ledger_warning"] = book.save_error
+        return _ok_out(out)
 
     @staticmethod
     def _ledger_rows(book, led, n: int) -> dict:
-        rows = [{"row": i, "item": led.entries[i].label, "state": led.entries[i].state,
-                 **({"note": led.entries[i].note} if led.entries[i].note else {})} for i in book.next_rows(led, n)]
+        rows = []
+        for i in book.next_rows(led, n):
+            e = led.entries[i]
+            r = {"row": i, "item": e.label, "state": e.state}
+            if e.src != i:
+                r["file_row"] = e.src if e.src >= 0 else None
+            if e.note:
+                r["note"] = e.note
+            rows.append(r)
         out: dict = {"rows": rows, "left": led.left}
         if any(r["state"] == "doing" for r in rows):
             out["note"] = "넣다가 멈춰 넣어졌는지 모르는 건입니다. 다시 넣기 전에 조회로 먼저 확인하세요."
@@ -1304,7 +1374,7 @@ class ToolExecutor:
         m = ms.get(args.get("name")) if ms is not None else None
         if m is None:
             have = ", ".join(x.file for x in (ms.items if ms is not None else [])[-8:]) or "없음"
-            return _err_out("not_found", "그 이름의 자료가 없습니다(있는 자료: %s)." % have)
+            return _err_out("not_found", "그 이름의 자료가 없습니다. 대화가 바뀌었거나 앱을 다시 켜기 전의 이름이면 창을 다시 읽으세요(있는 자료: %s)." % have)
         try:
             offset = int(args.get("offset") or 0)
             # 한 번에 받을 크기가 정해진 연결(Antigravity)은 그 안에 들게(한글 1자 3바이트)
@@ -1323,7 +1393,7 @@ class ToolExecutor:
         ms = self._materials()
         m = ms.get(name) if ms is not None else None
         if m is None or m.kind != "html":
-            raise ValueError("file에는 web_read_blocks(as_file=true)가 준 서식 글 이름(saved_html, 예: mat4.html)만 줄 수 있습니다: %s" % name)
+            raise ValueError("file에는 이 대화에서 web_read_blocks(as_file=true)가 준 서식 글 이름(saved_html)만 줄 수 있습니다: %s" % name)
         html = ms.read_html(m)
         if html is None:
             raise ValueError("서식 글 자료를 읽지 못했습니다: %s" % m.file)
@@ -1356,11 +1426,13 @@ class ToolExecutor:
             return res
         try:
             here, nxt, joiner, note = _material_cursor(name, target.name, args, res, text)
-            m = ms.extend_text(here, text, "", nxt, joiner) if here else None
-            if m is not None and name == "web_read_blocks":
-                m.note = re.sub(r"~\d+$", "~%s" % res.get("end"), m.note)
+            m = ms.seen_chunk(here, text)  # 같은 조각을 다시 읽었다: 새 자료를 만들지 않고 있던 자료를 가리킨다
+            if m is None:
+                m = ms.extend_text(here, text, "", nxt, joiner) if here else None
+                if m is not None and name == "web_read_blocks":
+                    m.note = re.sub(r"~\d+$", "~%s" % res.get("end"), m.note)
             if m is None and (len(text) >= MATERIAL_MIN or res.get("has_more")):
-                m = ms.add_text(source, text, note, nxt, external=name in EXTERNAL_TOOLS)
+                m = ms.add_text(source, text, note, nxt, external=name in EXTERNAL_TOOLS, here=here)
             if m is not None:
                 res["saved"] = m.file
         except Exception:  # noqa: BLE001 - 보관은 편의 기능이라 읽기를 막지 않는다
@@ -1699,31 +1771,42 @@ class ToolExecutor:
         return self.targets[name]
 
     def _approve_and_retry(self, target: Target, name: str, args: dict, res: dict, pre: dict | None) -> dict:
+        from . import ledger as L
+
         action = res["error"].get("action", "")
         label = action.split(":")[-1]
-        auto = (pre is not None and pre["target"] == target.name and _same(pre["action"], label)
+        # 진행 장부(G22): 지금 화면 값과 같은 건이 장부에 이미 넣은(또는 넣다 멈춘) 것으로 적혀 있으면 미리 받은 승인(계획·일괄·자동 모드)을
+        # 쓰지 않고 따로 묻는다. 승인이 어느 길로 왔든 넣은 결과는 그 건에 적는다
+        hit = self._ledger_hit(target, label) if name == "click" else None
+        warn = ""
+        if hit is not None and hit[2] in (L.ENTERED, L.VERIFIED, L.DOING):
+            warn = (("장부에 넣다가 멈춰 넣어졌는지 모르는 것으로 적힌 건입니다(«%s»). 조회로 먼저 확인하세요." if hit[2] == L.DOING else
+                     "장부에 이미 넣은 것으로 적힌 건입니다(«%s»). 다시 넣으면 같은 건이 두 번 등록될 수 있습니다.") % hit[3])
+        auto = (not warn and pre is not None and pre["target"] == target.name and _same(pre["action"], label)
                 and time.time() < pre["until"])
-        row_i, why = self._batch_match(target, label) if name == "click" else (None, "")  # 팝업 버튼(answer_dialog)은 일괄 승인 대상이 아님
+        row_i, why = self._batch_match(target, label) if name == "click" and not warn else (None, "")  # 팝업 버튼(answer_dialog)은 일괄 승인 대상이 아님
         batch = self._batch if row_i is not None else None
         if row_i is not None:
             n = len(batch["rows"])
             batch["consumed"].add(row_i)
             batch["until"] = time.time() + BATCH_IDLE_TTL
-            done = len(batch["consumed"] - batch.get("unsure", set()))
+            done = len(batch["consumed"] - batch.get("unsure0", set()))
             self.io.event(Event("notice", {"text": "일괄 승인된 %d건 중 %d번째(행 %d)를 '%s' 합니다." % (n, done, row_i + 1, label)}))
             self.io.event(Event("progress", {"done": done, "total": n, "label": label}))
             ok, feedback = True, ""
         elif auto:
             self.io.event(Event("notice", {"text": "승인된 계획에 따라 '%s'을(를) 실행합니다." % label}))
             ok, feedback = True, ""
-        elif self._auto_decide(target, action, label, res):
+        elif not warn and self._auto_decide(target, action, label, res):
             ok, feedback = True, ""
         else:
             lines = (["대상: %s" % self.label_of(target)] + self._source_lines(target) + [str(x) for x in res["error"].get("detail", [])]
                      + self._external_line())
+            if warn:
+                lines.append("← " + warn)
             if why:
                 lines.append("일괄 승인 대상이 아니라 이 건은 따로 확인합니다: %s" % why)
-            if self._auto_note:
+            if self._auto_note and not warn:
                 lines.append(self._auto_note)
             if action.startswith(("win_session:", "web_session:")):
                 title = "이 창에서 AI가 클릭·입력을 시작해도 될까요?"
@@ -1736,34 +1819,138 @@ class ToolExecutor:
             ok, feedback = self._approve(title, lines, changes=changes)
         if not ok:
             return self._declined(label, feedback)
-        if batch is not None:  # 진행 장부: 워커를 부르기 직전에 '넣는 중'. 워커가 답하지 못하고 끝나면 이 상태가 남아 '됐는지 모름'이 된다
-            self._ledger_mark(batch, row_i, "doing")
+        # 워커를 부르기 직전에 그 건을 '넣는 중'으로. 워커가 답하지 못하고 끝나면 이 상태가 남아 '됐는지 모름'이 된다
+        put = None
+        if batch is not None and batch.get("ledger"):
+            put = self._ledger_begin(batch["ledger"], L.signature(batch["rows"][row_i]))
+        elif hit is not None:
+            put = self._ledger_begin(hit[0], hit[1])
         tok = target.client.request("issue_approval", action=action)["token"]
-        res = target.client.call_tool(name, **args, approval=tok)
+        try:
+            res = target.client.call_tool(name, **args, approval=tok)
+        except Exception:
+            if batch is not None:
+                batch["unsure"].add(row_i)  # 눌렸는지 모른다: 이 일괄에서 다시 묻지 않고 넣지 않는다
+            raise
         res["user_approved"] = True
         if res.get("ok", True):
             self._src.pop(target.name, None)  # 등록·저장이 끝나면 화면이 바뀌므로 대조 기록을 비운다
-            if batch is not None:
-                self._ledger_mark(batch, row_i, "entered")
-        elif row_i is not None:
-            batch["consumed"].discard(row_i)  # 등록이 안 됐으면 그 행은 다시 쓸 수 있다
-            self._ledger_mark(batch, row_i, "waiting", str((res.get("error") or {}).get("code") or "실패"))
+            opened = [d for d in res.get("dialogs") or [] if isinstance(d, dict)]
+            opened += [{"title": x} for x in ((res.get("adopted_windows") or {}).get("names") or [])]
+            opened += [{"title": x} for x in ((res.get("opened_elsewhere") or {}).get("titles") or [])]
+            if opened:  # 누른 뒤 창이 떴다: 등록됐는지(오류 창일 수도) 모른다. 이 장부에서 같은 창을 본 적이 있으면 그때의 결과로
+                stamp, title = L.window_stamp(opened)
+                seen = self._ledger_seen_window(put, stamp)
+                if seen == "ok":
+                    self._ledger_end(put, L.ENTERED, "완료 창: " + title, res)
+                elif seen == "fail":  # 넣지 못했다. 일괄의 그 행은 묻지 않고 다시 누르지 않게 빼 둔 채로, 사용자에게 알리게 한다
+                    if batch is not None:
+                        batch.setdefault("failed", set()).add(row_i)
+                    self._ledger_end(put, L.FAILED, "실패 창: " + title, res)
+                    res["ledger"] = ("누른 뒤 뜬 창이 이 장부에서 실패로 확인했던 창과 같아 실패로 적었습니다(뜬 창: %s). 다시 누르지 말고 "
+                                     "사용자에게 알리세요." % title)
+                else:
+                    if batch is not None:
+                        batch["unsure"].add(row_i)
+                    row = self._ledger_end(put, L.DOING, "뜬 창: " + title, res, stamp)
+                    if row is not None:
+                        res["ledger"] = ("누른 뒤 창이 떠 넣어졌는지 모르는 것으로 적었습니다. 뜬 창을 확인해 work_ledger(action='mark', name='%s', "
+                                         "row=%d, state='entered' 또는 'failed')로 적으세요(같은 창이 다시 뜨면 그 결과로 적습니다)."
+                                         % (put[0], row))
+            else:
+                self._ledger_end(put, L.ENTERED, "", res)
+        else:
+            code = str((res.get("error") or {}).get("code") or "실패")
+            if code in NOT_PRESSED:  # 누르기 전에 실패했다: 그 행은 다시 쓸 수 있고 장부는 이전 상태로
+                if batch is not None:
+                    batch["consumed"].discard(row_i)
+                self._ledger_end(put, put[3] if put else L.WAITING, code, res)
+            else:  # 눌렸는지 모른다
+                if batch is not None:
+                    batch["unsure"].add(row_i)
+                self._ledger_end(put, L.DOING, code, res)
         return res
 
-    def _ledger_mark(self, batch: dict, row: int, state: str, note: str = "") -> None:
-        """일괄 승인으로 넣는 건의 상태를 장부에 적는다. 장부가 그 행 목록과 다르거나 쓰지 못해도 등록 흐름은 막지 않는다."""
-        if not batch.get("ledger"):
-            return
+    def _screen_matches(self, target: Target, field: str, val: Any) -> bool:
+        """화면에서 그 칸을 다시 읽어 값이 같은가(일괄 승인 대조와 장부 대조가 같이 쓴다)."""
         try:
-            from .ledger import signature
-
-            book = self._ledgers()
-            led = book.get(batch["ledger"]) if book is not None else None
-            if led is None or not 0 <= row < len(led.entries) or led.entries[row].sig != signature(batch["rows"][row]):
-                return
-            book.mark(led, row, state, note)
+            r = target.client.call_tool("read_field", field=field)
         except Exception:  # noqa: BLE001
-            pass
+            return False
+        return bool(r.get("ok", True) and "value" in r and _same(str(r["value"]), str(val)))
+
+    def _ledger_hit(self, target: Target, label: str) -> tuple | None:
+        """이 대상·버튼의 장부("창 · 버튼")에서 지금 화면 값과 같은 건. (장부 이름, 지문, 상태, 건 이름) 또는 None.
+        화면 값은 이번에 넣은 칸 기록(_src)을 화면에서 다시 읽어 확인한 것만 쓴다. 장부를 읽지 못하면 None."""
+        from . import ledger as L
+
+        book_src = self._src.get(target.name) or {}
+        if not book_src:
+            return None
+        try:
+            book = self._ledgers()
+            if book is None or book.error:
+                return None
+            pre = target.name + " · "
+            names = [n for n in book.books if n.startswith(pre) and _same(n[len(pre):], label)]
+            if not names:
+                return None
+            vals = {}
+            for f, (val, _lab, _key) in book_src.items():
+                if not self._screen_matches(target, f, val):
+                    return None
+                vals[f] = val
+            sig = L.signature(vals)
+            for n in names:
+                led = book.books[n]
+                i = book.find(led, sig)
+                if i is not None:
+                    return n, sig, led.entries[i].state, led.entries[i].label
+        except Exception:  # noqa: BLE001 - 장부 문제로 등록 흐름이 막히면 안 된다
+            return None
+        return None
+
+    def _ledger_begin(self, led_name: str, sig: str) -> tuple | None:
+        """그 건을 '넣는 중'으로 적는다. (장부 이름, 지문, 자리, 이전 상태) 또는 None(장부에 그 건이 없거나 쓰지 못함)."""
+        try:
+            book = self._ledgers()
+            led = book.get(led_name) if book is not None and led_name else None
+            i = book.find(led, sig) if led is not None else None
+            if i is None:
+                return None
+            prev = led.entries[i].state
+            book.mark(led, i, "doing")
+            return led_name, sig, i, prev
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _ledger_seen_window(self, put: tuple | None, stamp: str) -> str:
+        """그 장부가 이 창 표식을 정상 완료 창('ok')·실패 창('fail')으로 기억하는가. 표식은 같음만 본다(창의 글을 해석하지 않음)."""
+        if put is None or not stamp:
+            return ""
+        try:
+            book = self._ledgers()
+            led = book.get(put[0]) if book is not None else None
+            return book.known_window(led, stamp) if led is not None else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _ledger_end(self, put: tuple | None, state: str, note: str, res: dict, stamp: str = "") -> int | None:
+        """넣은 결과를 그 건에 적는다(지문으로 다시 찾음). 적은 자리 또는 None. 파일에 쓰지 못했으면 결과에 알린다."""
+        if put is None:
+            return None
+        try:
+            book = self._ledgers()
+            led = book.get(put[0]) if book is not None else None
+            i = book.find(led, put[1], put[2]) if led is not None else None
+            if i is None:
+                return None
+            book.mark(led, i, state, note, stamp=stamp)
+            if book.save_error and isinstance(res, dict):
+                res["ledger_warning"] = book.save_error
+            return i
+        except Exception:  # noqa: BLE001
+            return None
 
     # ------------------------------------------------------------ 자동 모드(F15)
     def _auto_decide(self, target: Target, action: str, label: str, res: dict) -> bool:
@@ -1966,6 +2153,10 @@ class ToolExecutor:
         if i in b["consumed"]:
             if i in b.get("unsure", ()):
                 return None, "행 %d은(는) 넣어졌는지 모르는 건입니다(장부). 조회로 확인한 뒤 진행하세요." % (i + 1)
+            if i in b.get("failed", ()):
+                return None, "행 %d은(는) 누른 뒤 실패 창이 떠 실패로 적힌 건입니다. 사용자에게 알리세요." % (i + 1)
+            if i in b.get("skipped", ()):
+                return None, "행 %d은(는) 장부에 건너뜀으로 적힌 건입니다." % (i + 1)
             return None, "행 %d은(는) 이미 등록했습니다." % (i + 1)
         row = b["rows"][i]
         want = {f for f, v in row.items() if v not in (None, "")}
@@ -1974,12 +2165,8 @@ class ToolExecutor:
         for f, (val, lab, key) in book.items():
             if (val != row[f]) if key != MANUAL else (val is None or not _same(str(val), str(row[f]))):
                 return None, "'%s' 값이 승인된 값과 다릅니다." % f
-            try:
-                r = target.client.call_tool("read_field", field=f)
-            except Exception:  # noqa: BLE001
-                return None, "'%s' 칸을 화면에서 읽지 못했습니다." % f
-            if not (r.get("ok", True) and "value" in r and _same(str(r["value"]), str(val))):
-                return None, "'%s' 칸의 화면 값이 승인된 값과 다릅니다." % f
+            if not self._screen_matches(target, f, val):
+                return None, "'%s' 칸의 화면 값이 승인된 값과 다릅니다(또는 읽지 못함)." % f
         return i, ""
 
     def _propose_batch(self, target: Target, args: dict) -> ToolOutput:
@@ -1997,15 +2184,18 @@ class ToolExecutor:
         rows = snap
         # 진행 장부(G22): 이미 넣은 건과 넣다가 멈춘 건은 승인 대상에서 빼 둔다(그 건을 넣게 되면 그때 따로 묻는다)
         led_name = "%s · %s" % (target.name, fa)  # 행 파일 이름이 바뀌어도 같은 일로 알아본다
-        book, done_rows, unsure = None, [], []
+        book, done_rows, skipped, unsure, led_err = None, [], [], [], ""
         try:
             book = self._ledgers()
-            if book is not None:
+            if book is not None and book.error:
+                book, led_err = None, book.error
+            elif book is not None:
                 seen = book.peek(led_name, snap)
-                done_rows = [i for i, e in enumerate(seen) if e.state in L.DONE]
+                done_rows = [i for i, e in enumerate(seen) if e.state in L.PUT]
+                skipped = [i for i, e in enumerate(seen) if e.state == L.SKIPPED]
                 unsure = [i for i, e in enumerate(seen) if e.state == L.DOING]
-        except Exception:  # noqa: BLE001 - 장부를 읽지 못해도 승인 흐름은 지금처럼(빼 둔 건 없음)
-            book, done_rows, unsure = None, [], []
+        except Exception as e:  # noqa: BLE001 - 장부를 읽지 못해도 승인 흐름은 지금처럼(빼 둔 건 없음). 카드에 알린다
+            book, done_rows, skipped, unsure, led_err = None, [], [], [], "장부를 읽지 못했습니다(%s)." % type(e).__name__
         empty = {k: sum(1 for r in snap if r[k] in (None, "")) for k in fields}
         seen, dup = set(), 0
         for r in snap:
@@ -2035,27 +2225,41 @@ class ToolExecutor:
             lines.append("#%d  %s" % (i + 1, " | ".join("%s=%s" % (k, show(snap[i][k])) for k in fields)))
         if done_rows:
             lines.append("← 장부에 이미 넣은 것으로 적힌 건이 %d건 있습니다. 이 건들은 건너뜁니다(다시 넣게 되면 그때 따로 묻습니다)" % len(done_rows))
+        if skipped:
+            lines.append("← 장부에 건너뜀으로 적힌 건이 %d건 있습니다. 이 건들도 승인에서 빼 둡니다(넣게 되면 따로 묻습니다)" % len(skipped))
         if unsure:
             lines.append("← 넣다가 멈춰 넣어졌는지 모르는 건이 %d건 있습니다. 조회로 확인한 뒤에 넣고, 넣을 때는 따로 묻습니다" % len(unsure))
+        if done_rows or skipped:
+            lines.append("같은 값을 일부러 다시 넣는 일이면 AI에게 장부를 지우라고 하세요(지울 때 따로 묻습니다).")
+        if led_err:
+            lines.append("← %s 이미 넣은 건을 알 수 없습니다(장부 없이 진행)." % led_err)
         lines.append("승인하면 위 %d건만 한 번에 승인한 것으로 처리합니다. 입력값이 이 행과 정확히 같은 건만 묻지 않고 등록하고, 다르거나 이미 등록한 행이면 "
                      "그 건은 다시 묻습니다. 중지하거나 %d분 동안 쓰지 않으면 승인이 취소됩니다." % (len(rows), int(BATCH_IDLE_TTL // 60)))
         ok, feedback = self.io.approve(str(args.get("summary", "이 건들을 한 번에 승인할까요?")), lines, reject="plan")
+        pre_out = set(done_rows) | set(skipped) | set(unsure)
         self._batch = ({"target": target.name, "action": fa, "file": file, "rows": snap, "fields": fields,
-                        "consumed": set(done_rows) | set(unsure), "unsure": set(unsure), "ledger": led_name if book is not None else "",
+                        "consumed": set(pre_out), "unsure": set(unsure), "unsure0": set(unsure), "skipped": set(skipped), "ledger": led_name if book is not None else "",
                         "until": time.time() + BATCH_IDLE_TTL} if ok else None)
         if not ok:
             return _ok_out(self._plan_declined(feedback))
+        out = {"approved": True, "feedback": feedback, "count": len(rows), "fields": fields}
         if book is not None:
             try:
                 book.open(led_name, snap, source=file)
+                if book.save_error:
+                    out["ledger_warning"] = book.save_error
             except Exception:  # noqa: BLE001 - 장부를 쓰지 못해도 승인 흐름은 막지 않는다
                 self._batch["ledger"] = ""
-        self.io.event(Event("progress", {"done": len(done_rows), "total": len(snap), "label": fa}))
+        elif led_err:
+            out["ledger_warning"] = led_err + " 이미 넣은 건을 알 수 없으니 넣기 전에 조회로 확인하세요."
+        self.io.event(Event("progress", {"done": len(done_rows) + len(skipped), "total": len(snap), "label": fa}))
         how = "한 건씩 set_fields로 ref {file, path:[행 순번(0부터), 칸 이름]}를 써서 입력하고 '%s'을(를) 누르세요." % fa
-        out = {"approved": True, "feedback": feedback, "count": len(rows), "fields": fields}
-        if done_rows or unsure:
-            how += " already_done은 건너뛰고, unsure는 조회로 확인한 뒤 work_ledger(mark)로 상태를 적으세요."
+        if done_rows or skipped or unsure:
+            how += (" already_done·skipped는 건너뛰고, unsure는 조회로 확인한 뒤 work_ledger(action='mark', name=ledger)로 적으세요. "
+                    "같은 값을 일부러 다시 넣는 일이면 work_ledger(action='clear', name=ledger).")
             out.update(already_done=done_rows[:50], unsure=unsure[:50], ledger=led_name)
+            if skipped:
+                out["skipped"] = skipped[:50]
         return _ok_out({**out, "how": how})
 
     def _propose_plan(self, target: Target, args: dict, labels: dict[str, str] | None = None) -> ToolOutput:
@@ -2169,19 +2373,27 @@ def _material_cursor(name: str, window: str, args: dict, res: dict, text: str) -
     def num(v):
         return None if v is None or isinstance(v, bool) else int(v)
 
+    page = str(res.get("url") or "")  # 웹은 같은 번호라도 페이지가 바뀌었으면 잇지 않는다
     if name == "web_read_blocks":
         off = int(args.get("offset") or 0)
-        here = (name, window, (num(args.get("start")), num(args.get("end")), off, num(args.get("ref"))))
+        here = (name, window, (num(args.get("start")), num(args.get("end")), off, num(args.get("ref"))), page)
         n = res.get("next") if res.get("has_more") else None
-        nxt = (name, window, (num(n.get("start")), num(n.get("end")), int(n.get("offset") or 0), num(n.get("ref")))) if isinstance(n, dict) else ()
+        nxt = (name, window, (num(n.get("start")), num(n.get("end")), int(n.get("offset") or 0), num(n.get("ref"))), page) if isinstance(n, dict) else ()
         return here, nxt, ("" if off else "\n\n"), "블록 %s~%s" % (res.get("start"), res.get("end"))
     key = num(args.get("ref" if name == "web_text" else "element"))
-    page = str(res.get("url") or "")  # 웹은 같은 번호라도 페이지가 바뀌었으면 잇지 않는다
     off = int(res.get("offset") if res.get("offset") is not None else (args.get("offset") or 0))
     end = int(res.get("next_offset") or off + len(text))
     here = (name, window, key, off, page)
     nxt = (name, window, key, end, page) if res.get("has_more") else ()
     return here, nxt, "", ""
+
+
+def _user_part(text: str) -> str:
+    """요청 글에서 사용자가 친 원문만. 새 AI 연결에서 앱이 앞에 붙인 이전 대화 기록(AI 답이 섞여 있음)은 뺀다."""
+    text = str(text or "")
+    if text.startswith("[이전 대화 기록") and RECAP_MARK in text:
+        return text.rsplit(RECAP_MARK, 1)[1]
+    return text
 
 
 def _same(a: str, b: str) -> bool:

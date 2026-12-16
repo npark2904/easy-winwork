@@ -592,7 +592,7 @@ class WebToolbox:
             nxt = {"start": int(res["next"]), "end": e}
         # blocks는 이 조각에서 새로 시작한 블록 수(블록 안에서 이어 읽은 첫 블록은 앞 조각에서 이미 셌다): 나눠 읽어도 합이 전체와 같다
         out: dict = {"start": used[0] if used else s, "end": used[-1] if used else e, "text": text,
-                     "blocks": len(used) - (1 if off and used else 0), "images": images}
+                     "blocks": len(used) - (1 if off and used else 0), "images": images, "url": res.get("url")}
         skipped = ["%d~%d(%s)" % (x["n"], x["to"], x["why"]) if x["to"] > x["n"] else "%d(%s)" % (x["n"], x["why"])
                    for x in res.get("skipped") or [] if not nxt or x["n"] < nxt["start"]]  # 다음 조각의 몫은 다음에 알린다
         if skipped:
@@ -630,7 +630,7 @@ class WebToolbox:
         if nxt is None and res.get("next"):
             nxt = {"start": int(res["next"]), "end": e}
         out: dict = {"start": used[0] if used else s, "end": used[-1] if used else e, "blocks": len(used), "images": images,
-                     "html": html, "chars": len(R.to_text(html)) if html else 0}
+                     "html": html, "chars": len(R.to_text(html)) if html else 0, "url": res.get("url")}
         skipped = ["%d~%d(%s)" % (x["n"], x["to"], x["why"]) if x["to"] > x["n"] else "%d(%s)" % (x["n"], x["why"])
                    for x in res.get("skipped") or [] if not nxt or x["n"] < nxt["start"]]
         if skipped:
@@ -643,6 +643,7 @@ class WebToolbox:
                 nxt["ref"] = kref
             if outside:
                 nxt["outside"] = True
+            nxt["as_file"] = True  # 이어 읽는 조각도 서식으로(글로 받으면 내용이 AI를 거친다)
             out.update(has_more=True, next=nxt)
         return out
 

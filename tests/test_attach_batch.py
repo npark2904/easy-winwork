@@ -83,7 +83,14 @@ def test_row_cannot_be_registered_twice(tmp_path):
     register(ex)
     enter(ex, 0)
     register(ex)
-    assert n_cards(io) == 2 and "이미 등록" in "\n".join(io.approvals[-1][1])
+    # 진행 장부(작업 폴더)가 이미 넣은 건으로 알아본다. 장부가 없어도 일괄 승인이 '이미 등록'으로 막는다(아래)
+    assert n_cards(io) == 2 and "이미 넣은 것으로" in "\n".join(io.approvals[-1][1])
+    ex._batch["ledger"] = ""
+    for n in list(ex._ledgers().books):
+        ex._ledgers().remove(n)
+    enter(ex, 0)
+    register(ex)
+    assert n_cards(io) == 3 and "이미 등록" in "\n".join(io.approvals[-1][1])
 
 
 def test_hand_typed_field_falls_back_to_a_card(tmp_path):
@@ -190,24 +197,40 @@ def test_batch_expires_after_idle(tmp_path):
     assert n_cards(io) == 2 and "만료" in "\n".join(io.approvals[-1][1])
 
 
-def test_failed_registration_frees_the_row(tmp_path):
-    ex, io, w, store = setup(tmp_path)
-    approve_batch(ex)
-    enter(ex, 0)
+def _fail_register(ex, w, code):
     real = w.call_tool
 
     def failing(name, **a):
         if name == "click" and a.get("approval"):
             w.calls.append((name, a))
-            return {"ok": False, "error": {"code": "internal", "message": "실패"}}
+            return {"ok": False, "error": {"code": code, "message": "실패"}}
         return real(name, **a)
 
     w.call_tool = failing
     register(ex)
     w.call_tool = real
+
+
+def test_failure_before_pressing_frees_the_row(tmp_path):
+    ex, io, w, store = setup(tmp_path)
+    approve_batch(ex)
+    enter(ex, 0)
+    _fail_register(ex, w, "dialog_open")  # 누르기 전 검사에서 막힘(대화상자가 떠 있음)
     assert 0 not in ex._batch["consumed"]
     enter(ex, 0)
     assert register(ex)["ok"] and n_cards(io) == 1
+
+
+def test_unclear_failure_keeps_the_row_and_asks_again(tmp_path):
+    """누른 뒤에 났을 수 있는 실패(내부 오류·응답 없음)는 등록됐을 수 있다: 그 행을 묻지 않고 다시 넣지 않는다."""
+    ex, io, w, store = setup(tmp_path)
+    approve_batch(ex)
+    enter(ex, 0)
+    _fail_register(ex, w, "internal")
+    assert 0 in ex._batch["consumed"] and 0 in ex._batch["unsure"]
+    enter(ex, 0)
+    register(ex)
+    assert n_cards(io) == 2 and "넣어졌는지 모르는" in "\n".join(io.approvals[-1][1])
 
 
 def test_bad_batch_files_are_refused(tmp_path):

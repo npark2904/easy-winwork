@@ -733,6 +733,11 @@ class ChatController(QObject):
                 if self._store is None:
                     self._store = HistoryStore()
                 self._store.purge(self.settings.retention_days)
+                try:  # 진행 장부는 대화 기록과 수명을 같이한다(건 이름에 사람 이름이 들어 있을 수 있다)
+                    self.session.purge_ledgers(getattr(self._store, "purged", []), {c["id"] for c in self._store.conversations()},
+                                               self.settings.retention_days)
+                except Exception:  # noqa: BLE001 - 정리 실패가 앱 시작을 막지 않는다
+                    pass
             except Exception as e:  # noqa: BLE001 - 기록 저장소가 안 열려도 채팅은 되게 한다
                 self._store = None
                 self.toast.emit("대화 기록 저장소를 열지 못했습니다: %s" % type(e).__name__)
