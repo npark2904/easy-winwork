@@ -8,8 +8,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-# 받지도 열지도 않는 파일 종류: 실행 파일·바로 가기·스크립트
-BLOCKED_EXT = {".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".hta", ".lnk", ".url", ".reg"}
+# 받지도 열지도 않는 파일 종류: 실행 파일·바로 가기(셸이 링크로 따라가는 것 포함)·스크립트·실행되는 도움말·관리 도구.
+# 매크로가 든 업무 문서(.xlsm·.docm)는 업무 자료라 막지 않는다(doc/specs/tools.md)
+BLOCKED_EXT = {".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta",
+               ".lnk", ".url", ".pif", ".appref-ms", ".website", ".settingcontent-ms", ".reg", ".cpl", ".scf", ".msc", ".jar", ".chm"}
+SHORT_NAME = re.compile(r"~\d")  # 8.3 짧은 이름 꼴(LONGFI~1.CSV): 있는 긴 이름의 파일로 풀릴 수 있다
 
 
 def clean_name(name: str, fallback: str = "download") -> str:
@@ -29,6 +32,11 @@ def clean_name(name: str, fallback: str = "download") -> str:
 def blocked(name: str) -> bool:
     """실행 파일·바로 가기·스크립트 이름인가(정리한 이름의 확장자로 본다)."""
     return bool(str(name).strip()) and Path(clean_name(str(name), "")).suffix.lower() in BLOCKED_EXT
+
+
+def short_form(name: str) -> bool:
+    """8.3 짧은 이름 꼴(~숫자)이 든 이름인가. 겹침 검사는 긴 이름만 보므로 이런 이름은 받지 않는다."""
+    return bool(SHORT_NAME.search(str(name)))
 
 
 def taken(folder: Path, name: str) -> bool:

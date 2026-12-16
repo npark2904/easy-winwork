@@ -359,6 +359,8 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         self.allowed: set[int] = set()
         self._known: set[int] = set()  # 이미 본 창(이 안에 있는데 allowed가 아니면 '원래 있던 남의 창')
         self._told: set[int] = set()  # 내용을 AI에게 알린 새 창(대화 상자)
+        self._fd_paths: list[tuple[str, str]] = []  # 파일 대화상자에 넣은 전체 경로 → 작업 폴더 기준 이름(알림 창 내용에서 지운다, G19)
+        self._fd_how = False  # 이번 호출에서 파일 대화상자 확정 승인을 썼다(결과에 win_file_dialog 안내)
         self._changes: list[dict] = []  # 넣고 고른 값의 기록(되돌리기를 제안할 수 있게)
         self._act_end = (0.0, 0)  # 마지막 조작 동작이 끝난 시각, 그때의 마지막 입력 시각(사용자 입력이 없었는지 보려고)
         self.adopted: list[str] = []  # 이번 호출에서 자동으로 넣은 창 제목(결과에 알림)
@@ -465,6 +467,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         if outer:
             self._real_used = False
             self._tin = tin
+            self._fd_how = False
         if outer:
             self.adopted = []
             self._sweep_new()  # 앞 동작 뒤 늦게 뜬 창
@@ -488,6 +491,9 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                                       "win_windows로 번호를 보고 win_use_window로 옮기세요."}
         if outer and restored:
             res["foreground_restored"] = True
+        if outer and self._fd_how and isinstance(res, dict):
+            from .filedialog import HOW
+            res.setdefault("how", HOW)
         if outer and isinstance(res, dict):
             res.pop("_before", None)  # 기록용 값은 결과에 싣지 않는다
         self.log.write(name, args, res, time.time() - t0)
@@ -533,7 +539,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         n = next((n for n, h2 in self.wins.items() if h2 == h), None)
         if n is not None:
             d["n"] = n
-        return d
+        return self._scrub(d)  # 파일 대화상자에 넣었던 전체 경로는 작업 폴더 기준 이름으로(완료·오류 창이 늦게 떠도)
 
     def _popup_stop(self) -> dict | None:
         """내용을 바꾸는 동작 전에: 이 창이 다른 창 때문에 입력을 받지 않는 상태이거나, 아직 알리지 않은 새 창이 떠 있으면 하지 않고 알린다."""
@@ -1229,6 +1235,13 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         elif hit and hit.get("via") == "uia" and hit["kind"] in DANGER_HIT_KINDS:
             actual.append(hit.get("name", ""))  # 창 하나짜리 프로그램(WPF·Qt 등)은 접근성이 알려 준 이름으로 위험을 본다
         shown = _danger_label(label, *actual)  # AI가 적은 이름이 아니라 실제 컨트롤 글자도 본다
+        fd = self._fd_of(h)
+        if fd and h != fd[1] and (h == fd[2] or w.is_inside(h, fd[2]) or bool(double) or button == "right"):
+            # 표준 파일 대화상자의 확정(확인 단추·목록 두 번 누르기·오른쪽 메뉴): 매번 승인, 이름 칸의 글에 묶임(G19 검토 1). 목록 승인으로 넘어가지 않는다
+            need = self._confirm_need(fd, approval, "두 번 누르기" if double else "오른쪽 누르기" if button == "right" else "누르기")
+            if need:
+                return need
+            shown = ""
         if shown:
             action = "win_click:'%s' 클릭" % shown.replace(":", " ")
             need = self._need(approval, action, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % shown)
@@ -1316,6 +1329,9 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         if newline not in ("enter", "shift_enter"):
             return _err("bad_args", "newline은 shift_enter나 enter입니다.")
         h, explicit, uia_item, into = self._typing_target(control, target)
+        if multi and self._fd_of(self.uia.window_of(uia_item.elem) if uia_item is not None else h):
+            return _err("bad_args", "파일 대화상자에는 줄바꿈(Enter)을 넣지 않습니다. 이름만 넣고, 확정은 확인 단추로 합니다(그때마다 승인). "
+                                    "작업 폴더의 파일은 win_file_dialog로 주고받으세요.")
         if uia_item is not None:
             return self._type_uia(uia_item, text, replace, bool(real), bool(paste), newline, approval, explicit)
         if self._secret_target(h):
@@ -1469,6 +1485,12 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         if gate:
             return gate
         pressed = _danger_label("", _caption_of(h)) if k == "space" else ""  # 포커스된 단추를 Space로 누르는 경우
+        fd = self._fd_of(h)
+        if fd and (k == "enter" or (k == "space" and h == fd[2])):  # 파일 대화상자의 확정(G19 검토 1)
+            need = self._confirm_need(fd, approval, "%s 키" % k.upper())
+            if need:
+                return need
+            pressed = ""
         if pressed:
             action = "win_key:SPACE '%s' 누르기" % pressed.replace(":", " ")
             need = self._need(approval, action, "Space 키가 '%s' 단추를 누릅니다. 되돌릴 수 없는 동작일 수 있어 승인이 필요합니다." % pressed)
@@ -1505,7 +1527,12 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         gate = self._session_gate(approval)
         if gate:
             return gate
-        if combo in COMBO_NEEDS_APPROVAL:
+        fd = self._fd_of(h)
+        if fd and (k == "enter" or ("alt" in combo.split("+") and k != "f4")):  # 파일 대화상자의 확정(Enter·단추 단축키 Alt+O 등, G19 검토 1)
+            need = self._confirm_need(fd, approval, "%s 키" % combo.upper())
+            if need:
+                return need
+        elif combo in COMBO_NEEDS_APPROVAL:
             need = self._need(approval, "win_key:%s 키 입력" % combo.upper(),
                               "%s 키는 닫기·저장·전송·삭제가 될 수 있어 그때마다 승인이 필요합니다." % combo.upper())
             if need:
@@ -1798,6 +1825,18 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         except Exception:  # noqa: BLE001
             real_name = ""
         shown = _danger_label(label, real_name)
+        fd = self._fd_of(self.uia.window_of(elem)) if action == "click" else None
+        if fd:
+            from .uia import CONTROL_TYPES
+            try:
+                own, kind = int(elem.CurrentNativeWindowHandle or 0), CONTROL_TYPES.get(int(elem.CurrentControlType), "")
+            except Exception:  # noqa: BLE001
+                own, kind = 0, ""
+            if own == fd[2] or kind in ("listitem", "dataitem"):  # 확인 단추, 파일 목록의 항목(누르기 = 열기)
+                need = self._confirm_need(fd, approval, "접근성 누르기")
+                if need:
+                    return need
+                shown = ""
         if shown:
             act = "win_uia_do:'%s' %s" % (shown.replace(":", " "), action)
             need = self._need(approval, act, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % shown)

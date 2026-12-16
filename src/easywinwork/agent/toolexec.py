@@ -1862,8 +1862,8 @@ class ToolExecutor:
             warn = (("장부에 넣다가 멈춰 넣어졌는지 모르는 것으로 적힌 건입니다(«%s»). 조회로 먼저 확인하세요." if hit[2] == L.DOING else
                      "장부에 이미 넣은 것으로 적힌 건입니다(«%s»). 다시 넣으면 같은 건이 두 번 등록될 수 있습니다.") % hit[3])
         hold, step_hits, step_warn = self._step_ledger(target, res) if steps else ([], {}, [])
-        auto = (not warn and not steps and pre is not None and pre["target"] == target.name and _same(pre["action"], label)
-                and time.time() < pre["until"])
+        auto = (not warn and not steps and not action.startswith("win_file_confirm:")  # 파일 대화상자 확정은 계획 승인으로 넘기지 않는다(G19)
+                and pre is not None and pre["target"] == target.name and _same(pre["action"], label) and time.time() < pre["until"])
         row_i, why = self._batch_match(target, label) if name == "click" and not warn else (None, "")  # 팝업 버튼(answer_dialog)은 일괄 승인 대상이 아님
         batch = self._batch if row_i is not None else None
         if row_i is not None:
@@ -1894,8 +1894,10 @@ class ToolExecutor:
                 lines.append("승인하면 10분 동안은 다시 묻지 않고 진행합니다(저장·전송·삭제 같은 동작은 그때마다 확인).")
             elif action.startswith("mail_send:"):
                 title = "이 메일을 보낼까요?"
-            elif action.startswith("win_file_dialog:"):  # 이름에 이미 따옴표가 든 동작 글('창 이름' 창에서 파일 저장(exports/…))
+            elif action.startswith("win_file_dialog:"):  # 이름에 이미 따옴표가 든 동작 글('대화상자 제목' 대화상자(#핸들)에서 파일 저장(exports/…))
                 title = "%s — 지금 진행할까요?" % label
+            elif action.startswith("win_file_confirm:"):  # 일반 도구로 파일 대화상자를 확정: 경로는 아래 줄(파일 이름 칸)에
+                title = "프로그램이 이 파일을 열거나 저장하게 할까요?"
             elif steps:
                 title = "동작 %s개를 한 번에 실행할까요?" % (res["error"].get("total") or "여러")
                 lines.append("⚠ 단계는 저장·전송처럼 되돌리기 어려울 수 있습니다. 실행 중 대상이 바뀌거나 카드에 없던 위험 동작이 나오면 그 단계에서 멈춥니다.")

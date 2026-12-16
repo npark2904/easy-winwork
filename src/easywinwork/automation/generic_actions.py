@@ -763,6 +763,13 @@ class ActionsMixin:
         except Exception:  # noqa: BLE001
             return G._err("not_found", "요소가 사라졌습니다. win_find로 다시 찾으세요.", target=self._b(it))
         shown = G._danger_label(label, asked, *self._live_names(it))
+        own = self.uia.window_of(it.elem)
+        fd = self._fd_of(own)
+        if fd and own != fd[1] and (own == fd[2] or double or button == "right"):  # 파일 대화상자의 확정(G19 검토 1)
+            need = self._confirm_need(fd, approval, "두 번 누르기" if double else "오른쪽 누르기" if button == "right" else "누르기")
+            if need:
+                return need
+            shown = ""
         if shown:
             action = "win_click:'%s' 클릭" % shown.replace(":", " ")
             need = self._need(approval, action, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % shown)
