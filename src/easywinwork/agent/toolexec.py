@@ -217,6 +217,8 @@ WORK_TOOLS = {"work_ledger", "read_material"}
 MATERIAL_TOOLS = {"web_text", "web_read_blocks", "win_uia_text"}  # 결과의 긴 글을 읽는 순간 작업 폴더에 보관하는 도구
 MATERIAL_MIN = 2000  # 이만큼(글자) 넘는 결과만 새 자료로 둔다(이어 읽는 조각은 짧아도 덧붙인다)
 RICH_FILE_TOOLS = ("win_paste_rich", "web_insert_rich")  # html 대신 보관한 서식 글 이름(file)을 받는 붙이기 도구
+DATA_PIC = re.compile(r"""<img\b[^>]*?\bdata-pic\s*=\s*["']?(\d+)["']?[^>]*>""", re.I)  # web_insert_rich html 속 그림 자리(pictures의 몇 번째)
+DATA_PIC_P = re.compile(r"""<p\b[^>]*>\s*(<img\b[^>]*?\bdata-pic\s*=\s*["']?\d+["']?[^>]*>)\s*</p>""", re.I)  # 그림 자리만 든 문단
 LEDGER_STATES = ("doing", "entered", "verified", "failed", "skipped", "waiting")
 # 위험 버튼을 **누르기 전에** 실패한 것이 분명한 워커 오류(automation/tools.py t_click: 승인·이름·화면·대화상자·비활성 검사는 누르기 전).
 # 이 밖의 실패(응답 없음·내부 오류·중지 등)와 예외는 눌렸는지 모르므로 진행 장부에 '넣는 중(됐는지 모름)'으로 남긴다(G22)
@@ -862,8 +864,15 @@ class ToolExecutor:
                     args["html"] = self._rich_from_material(f)
                 except ValueError as e:
                     return _err_out("bad_file", str(e))
-        if name == "web_insert_rich":
-            args = self._svg_to_pictures(args)
+        pic_notes: list[str] = []
+        if name == "web_insert_rich":  # 그림(작업 폴더 파일·svg)은 실행층이 자리표와 그림 바이트로 바꾼다. 먼저 해 볼 방법은 통로 기억에서(5차 G25)
+            try:
+                args, pic_notes = self._insert_pictures(args)
+            except ValueError as e:
+                return _err_out("bad_image", str(e))
+            mem = self._insert_memory(target)
+            if mem:
+                args["memory"] = mem
         if name in ("web_navigate", "web_download") and self._link_blocked(str(args.get("url", ""))):  # 받기도 그 주소로 요청을 보낸다
             return _err_out("external_link_blocked", "이 주소는 메일·첨부 안에서 본 주소라 AI가 열지 않습니다. 열어야 하면 사용자에게 "
                             "직접 열어 달라고 안내하세요(사용자가 요청 글에 이 주소를 직접 적으면 열 수 있습니다).")
@@ -911,6 +920,10 @@ class ToolExecutor:
             pre = None
             if res.get("error", {}).get("code") == "user_declined":
                 break
+        if name == "web_insert_rich" and isinstance(res, dict):
+            self._learn_insert(res)
+            if pic_notes:
+                res["picture_note"] = " ".join(pic_notes)
         if (name in STEP_TOOLS and not realed and res.get("ok") is False and res.get("error", {}).get("code") == "needs_foreground"
                 and res["error"].get("retry_real")):  # 승인받은 목록이 실행 중 실제 입력이 필요해 멈췄다: 워커가 멈춘 자리부터 이어 한다
             stop_res, puts, self._step_puts = res, self._step_puts, None
@@ -1521,6 +1534,9 @@ class ToolExecutor:
                                                                               "사용자에게 알리세요."}}
             res["saved_html"] = m.file
             res["how"] = "서식째 옮기려면 win_paste_rich·web_insert_rich의 file에 이 이름을 주세요. 그림은 web_grab_image로 따로 옮깁니다."
+            if res.get("pictures"):  # 그림 자리(5차 G25): 원본의 그림 블록 순서대로 pictures에 주면 그 자리에 들어간다
+                res["how"] = ("web_insert_rich의 file에 이 이름을, pictures에 그림 블록(pictures의 block)을 web_grab_image로 받은 file을 "
+                              "같은 순서로 주세요(한 번에 글·그림이 그 자리에 들어감). win_paste_rich에는 그림 자리가 빠집니다.")
             return res
         text = res.get("text")
         ms = self._materials()
@@ -1618,18 +1634,107 @@ class ToolExecutor:
 
     def _svg_to_pictures(self, args: dict) -> dict:
         """web_insert_rich의 svg를 그림(PNG)으로 그려 자리표와 함께 넘긴다(F3). 편집기 대부분이 글 속 svg를 버리기 때문이다.
-        pictures는 실행층만 만든다(AI가 준 것은 버림). 그리지 못한 svg는 그대로 두어 편집기가 받으면 들어가게 한다."""
+        AI가 준 pictures(작업 폴더 그림 이름)는 버린다: 그림 파일까지 다루는 것은 _insert_pictures."""
         args.pop("pictures", None)
-        html = str(args.get("html", ""))
-        if "<svg" not in html.lower():
-            return args
-        from . import svgpng
+        return self._insert_pictures(args)[0]
 
-        new, pics, _failed = svgpng.split_html(html)
+    def _insert_pictures(self, args: dict) -> tuple[dict, list[str]]:
+        """web_insert_rich의 그림(5차 G25): AI가 준 pictures(작업 폴더 그림 이름·첨부 번호, 몇 번째가 html의 <img data-pic="n">)와
+        svg 도형을 자리표 글자 + 그림 바이트로 바꿔 넘긴다. 그림 파일은 실행층이 작업 폴더 안에서만 찾는다(AI가 경로·바이트를 주지 못함).
+        잘못된 이름·작업 폴더 밖이면 ValueError. (넘길 인자, AI에게 알릴 말)."""
+        names = args.pop("pictures", None)
+        args.pop("memory", None)  # 먼저 해 볼 방법은 실행층만 정한다
+        html = str(args.get("html", ""))
+        notes: list[str] = []
+        if names in (None, "", []):
+            names = []
+        elif not isinstance(names, (list, tuple)):
+            names = [names]
+        forged = [f for f in names if not isinstance(f, (str, int)) or isinstance(f, bool)]
+        if forged:  # 그림 바이트·자리표를 AI가 직접 줄 수는 없다(버린다)
+            names = [f for f in names if f not in forged]
+            notes.append("pictures에는 작업 폴더 그림 이름만 줍니다. 이름이 아닌 %d개는 버렸습니다." % len(forged))
+        if len(names) > 12:
+            raise ValueError("pictures는 한 번에 12개까지입니다. 나눠서 넣으세요.")
+        pics: list[dict] = []
+        for i, f in enumerate(names, 1):
+            b64, mime = self._picture_bytes(f)
+            pics.append({"marker": "[[EWW-PIC-%d]]" % i, "png_base64": b64, "mime": mime, "label": i})
+        slots = [int(k) for k in DATA_PIC.findall(html)]
+        if slots or pics:
+            html = DATA_PIC_P.sub(lambda m: m.group(1), html)  # <p><img data-pic></p> → 문단 하나(문단 안에 문단을 만들지 않는다)
+            html = DATA_PIC.sub(lambda m: "<p>[[EWW-PIC-%d]]</p>" % int(m.group(1)) if 1 <= int(m.group(1)) <= len(pics) else "", html)
+            empty = sorted({k for k in slots if not 1 <= k <= len(pics)})
+            if empty:
+                notes.append("그림 자리 %s에 줄 그림이 없어 그 자리는 뺐습니다(그 그림을 web_grab_image로 받아 pictures에 같은 순서로 주세요)."
+                             % ", ".join(map(str, empty[:10])))
+            rest = [p["label"] for p in pics if p["label"] not in slots]
+            if rest:  # 자리를 적지 않은 그림은 끝에
+                html += "".join("<p>[[EWW-PIC-%d]]</p>" % k for k in rest)
+                if slots:
+                    notes.append("자리(<img data-pic>)가 없는 그림 %s은(는) 끝에 넣었습니다." % ", ".join(map(str, rest)))
+        if "<svg" in html.lower():
+            from . import svgpng
+
+            new, svgs, _failed = svgpng.split_html(html, start=len(pics) + 1)
+            if svgs:
+                html = new
+                pics += [{"marker": p["marker"], "png_base64": p["png_base64"], "mime": "image/png", "label": "도형 %d" % j}
+                         for j, p in enumerate(svgs, 1)]
+        args["html"] = html
         if pics:
-            args["html"] = new
-            args["pictures"] = [{"marker": p["marker"], "png_base64": p["png_base64"]} for p in pics]
-        return args
+            args["pictures"] = pics
+        return args, notes
+
+    def _insert_memory(self, target: Target) -> dict | None:
+        """통로 기억(5차 G25): 이 사이트(호스트 이름)의 편집기 종류마다 지난번에 통한 넣기 방법. 워커는 지금 탭의 호스트가 같을 때만 쓴다."""
+        if self.channels is None or not target.web:
+            return None
+        try:
+            site = self._howto_app(target)
+            start = self.channels.insert_start(site) if site else {}
+        except Exception:  # noqa: BLE001 - 기억은 덤이다
+            return None
+        return {"host": site[2:], "start": start} if start else None
+
+    def _learn_insert(self, res: dict) -> None:
+        """넣기 결과의 방법별 성패를 사이트(호스트 이름)·편집기 종류별로 적는다. 주소·글은 적지 않는다. 결과의 host는 AI에게 주지 않는다."""
+        info = res.get("error") if res.get("ok") is False and isinstance(res.get("error"), dict) else res
+        host = str(info.pop("host", "") or "")
+        res.pop("host", None)
+        if self.channels is None or not host:
+            return
+        from ..knowledge.channels import insert_outcomes
+
+        try:
+            got = insert_outcomes(info.get("tried"))
+            if got and info.get("editor"):
+                self.channels.record_insert("웹:" + host, str(info["editor"]), got)
+        except Exception:  # noqa: BLE001 - 기억은 덤이다(동작 결과는 그대로)
+            pass
+
+    def _picture_bytes(self, f) -> tuple[str, str]:
+        """그림 파일(첨부 번호 또는 작업 폴더 안의 이름: web_grab_image의 file·보관한 그림)을 (base64, mime)으로. 작업 폴더 밖·그림이 아니면 ValueError."""
+        import base64
+
+        if self.store is None:
+            raise ValueError("이 대화에는 작업 폴더가 없습니다. 그림을 첨부하거나 web_grab_image로 받으세요.")
+        root = Path(self.store.root).resolve()
+        name = str(f if f is not None else "").strip()
+        if not name:
+            raise ValueError("그림 이름이 비었습니다.")
+        m = re.fullmatch(r"(?:att)?(\d+)", name)
+        item = self.store.get(int(m.group(1))) if m and not (root / name).is_file() else None
+        path = Path(item.path if item else (root / name.replace("\\", "/").lstrip("/"))).resolve()
+        if root not in path.parents and path != root:
+            raise ValueError("작업 폴더 밖의 파일은 쓸 수 없습니다: %s" % name)
+        if not path.is_file() or path.stat().st_size > 10_000_000:
+            raise ValueError("그림 파일을 찾지 못했거나 너무 큽니다(10MB 이하): %s" % name)
+        data = path.read_bytes()
+        mime = next((v for k, v in self.IMAGE_MIME.items() if data.startswith(k)), "")
+        if not mime:
+            raise ValueError("PNG·JPEG·GIF·WEBP 그림만 넣을 수 있습니다: %s" % name)
+        return base64.b64encode(data).decode("ascii"), mime
 
     def _file_dialog_args(self, args: dict) -> dict:
         """win_file_dialog 인자: AI가 준 경로 인자(path·save_dir)는 버리고, open이면 file(첨부 번호·작업 폴더 안 이름)을 그 파일의 전체 경로로,

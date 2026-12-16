@@ -19,7 +19,7 @@ from .ws import WebSocket, WsError
 AGENT_PATH = Path(__file__).resolve().parents[3] / "webext" / "page_agent.js"
 PAGE_CMDS = {"snapshot", "text", "fill", "select", "check", "click", "press", "insert_rich", "focus_info", "type_sim", "mouse_sim", "view_info",
              "blocks", "delete_block", "paste_image", "replace_text", "outline", "read_blocks", "file_info", "fetch_file", "pic_original", "pic_prepare", "pic_restore",
-             "edit_backup", "edit_restore"}
+             "edit_backup", "edit_restore", "insert_check"}
 # 페이지 확인 창(alert·confirm·prompt)이 떠 있어도 보낼 수 있는 명령. 그 밖의 명령은 창이 닫힐 때까지 답이 오지 않는다
 DIALOG_FREE = ("Page.handleJavaScriptDialog", "Page.enable", "Target.", "Browser.")
 DIALOG_KINDS = {"alert": "알림", "confirm": "확인/취소 물음", "prompt": "글자를 묻는 창", "beforeunload": "페이지를 떠날지 묻는 창"}

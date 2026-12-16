@@ -7,7 +7,7 @@
  * 모든 함수는 JSON으로 보낼 수 있는 값만 돌려준다: { ok: true, ... } 또는 { ok: false, error: { code, message } }.
  */
 (() => {
-  if (globalThis.__eww && globalThis.__eww.version >= 14) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
+  if (globalThis.__eww && globalThis.__eww.version >= 15) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
   const PAGE_ID = Math.random().toString(36).slice(2, 10); // 이 부품을 올린 페이지 하나의 표(다시 불러오면 번호가 처음부터라 같은 번호가 다른 요소일 수 있다)
   const refOf = new WeakMap(); // 요소 → 번호(같은 요소는 다시 훑어도 같은 번호)
   const byRef = new Map(); // 번호 → WeakRef(요소)
@@ -116,6 +116,7 @@
 
   function kindOf(el) {
     const tag = el.tagName;
+    if (edKind.has(el)) return "edit"; // 블록마다·숨은 입력칸 편집기의 보이는 영역(5차 G25)
     if (tag === "INPUT") {
       const t = (el.getAttribute("type") || "text").toLowerCase();
       if (t === "password") return "password";
@@ -189,6 +190,12 @@
     const fr = frameOf(el);
     if (fr) d.frame = fr;
     if (isRich(el)) d.rich = true;
+    else if (edKind.has(el)) { // 보이는 영역과 입력을 받는 곳이 다른 편집기: 숨은 입력칸이면 넣어 봐야 아는 것이라 'maybe'
+      const ek = edKind.get(el);
+      d.rich = ek === "per-block" ? true : "maybe";
+      d.editor = ek;
+      if (!d.label) { const x = ek === "per-block" ? ceIn(el, false) : receiverIn(el); if (x) d.label = labelOf(x); }
+    }
     const name = el.getAttribute("name");
     if (name) d.name = trim(name, 40);
     if (el.disabled || el.getAttribute("aria-disabled") === "true") d.disabled = true;
@@ -196,7 +203,7 @@
     if (el.required) d.required = true;
     const secret = isSecret(el);
     if (secret) d.secret = true;
-    if (k === "edit" && !secret) d.value = trim(el.isContentEditable && el.tagName !== "INPUT" && el.tagName !== "TEXTAREA" ? el.textContent : el.value, 200);
+    if (k === "edit" && !secret) d.value = trim(edKind.has(el) ? visText(el) : el.isContentEditable && el.tagName !== "INPUT" && el.tagName !== "TEXTAREA" ? el.textContent : el.value, 200);
     if (k === "checkbox" || k === "radio") d.checked = !!(el.checked || el.getAttribute("aria-checked") === "true");
     if (k === "select") {
       const opts = Array.from(el.options || []);
@@ -228,7 +235,11 @@
     for (const { doc } of found.docs) {
       const list = deepAll(doc, SELECTOR);
       if (doc.designMode === "on" && doc.body) list.push(doc.body); // 본문 전체가 편집 영역인 iframe 편집기
-      for (const el of list) {
+      const swap = editorSwaps(list), shownEls = new Set(); // 숨은 입력칸·블록마다 글쓰기 칸 대신 편집기 하나로 보인다(5차 G25)
+      for (const el0 of list) {
+        const el = swap.get(el0) || el0;
+        if (shownEls.has(el)) continue;
+        shownEls.add(el);
         // 파일 칸은 숨겨 두고 꾸민 단추로 여는 사이트가 많다: 숨겨져 있어도 목록에 넣는다(web_upload의 대상)
         if (!visible(el) && !(el.tagName === "INPUT" && (el.type || "").toLowerCase() === "file" && !el.disabled)) continue;
         if (kindOf(el) === "hidden") continue;
@@ -270,13 +281,16 @@
       return { ok: true, url: location.href, total_chars: full.length, has: flat(full).includes(flat(args.has)) };
     }
     offset = cutAt(full, offset);
+    const shadow = shadowSkipped(el);
     // 이어 읽기에 빠지는 곳이 없게: 줄(블록) 끝에서 끊고, 돌려준 글은 full의 offset~next_offset 그대로다(이어 붙이면 전체와 같다)
     let end = Math.min(full.length, offset + max);
     if (end < full.length) {
       if (full[end] === "\n") end += 1;
       else { const nl = full.lastIndexOf("\n", end - 1); end = nl > offset ? nl + 1 : cutAt(full, end); }
     }
-    return { ok: true, text: full.slice(offset, end), url: location.href, offset, total_chars: full.length, has_more: end < full.length, next_offset: end };
+    const res = { ok: true, text: full.slice(offset, end), url: location.href, offset, total_chars: full.length, has_more: end < full.length, next_offset: end };
+    if (shadow) res.shadow_skipped = shadow;
+    return res;
   }
   // 블록 사이의 줄바꿈을 남긴 글: 줄 안의 공백은 한 칸으로 줄이고 빈 줄은 뺀다(표의 칸 사이 탭은 남긴다)
   function plainLines(el) {
@@ -582,13 +596,15 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   async function insert_rich(args) {
+    const el0 = lookup(args.ref);
+    if (el0) editorOf(el0); // 훑은 뒤 다시 그려진 편집기도 그 자리에서 알아본다
     const n = need(args, ["edit"]);
     if (n.e) return n.e;
-    const el = n.el;
-    if (!isRich(el)) return err("not_rich", "서식 있는 편집 영역(contenteditable)이 아닙니다. 일반 입력칸에는 web_fill을 쓰세요.");
+    const ed = editorOf(n.el);
+    if (!ed) return err("not_rich", "서식 있는 편집 영역(contenteditable)이 아닙니다. 일반 입력칸에는 web_fill을 쓰세요." + blockedNote());
     const html = String(args.html == null ? "" : args.html);
     if (html.length > 40000) return err("too_long", "한 번에 넣을 수 있는 내용은 약 4만 자까지입니다. 나눠서 넣으세요.");
-    return richInsert(el, html, args);
+    return richInsert(n.el, html, Object.assign({}, args, { editor: ed }));
   }
   // 사용자의 [자동 되돌리기]만 쓰는 가벼운 거르기(F9): 그 페이지에서 나온 내용을 그 페이지에 되돌리는 것이라 서식(style·class·data-*)은 남기고,
   // 스크립트·이벤트 속성·javascript: 주소·바깥을 불러오는 요소만 뺀다. AI가 넣는 글(web_insert_rich)은 여전히 sanitize로 세게 거른다.
@@ -620,117 +636,361 @@
     out.append(...Array.from(src.body.childNodes));
     return out;
   }
-  async function richInsert(el, html, args) { // 넣는 길 하나: AI의 web_insert_rich와 사용자의 [자동 되돌리기](edit_restore)가 같이 쓴다
+  // ---- 넣기 사다리(5차 G25) ------------------------------------------------------------------------------
+  // 붙여넣기 → 편집 명령(insertHTML, 안 되면 줄마다 글자) → (진짜 입력 연결이면) 사람처럼 치기 순서로 하나씩 해 보고 매번 다시 읽어 판단한다.
+  // 다 들어감 → 구조를 확인하고 끝 / 아무것도 안 바뀜 → 다음 방법 / 일부만 들어감 → 거기서 멈춘다(다른 방법으로 다시 넣으면 두 번 들어간다).
+  // 넣기 길은 하나다: AI의 web_insert_rich와 사용자의 [자동 되돌리기](edit_restore)가 같이 쓴다.
+  const PIC_SPLIT = /(\[\[EWW-PIC-\d+\]\])/;
+  const PIC_ONE = /^\[\[EWW-PIC-\d+\]\]$/;
+  const PIC_ALL = /\[\[EWW-PIC-\d+\]\]/g;
+  let pendingIns = null; // 사람처럼 치기(워커의 진짜 입력)를 기다리는 넣기 하나
+  function editorOf(el) { // 넣을 곳: {root, kind}. kind = contenteditable | frame | per-block | hidden-input. 아니면 null
+    if (!el || el.nodeType !== 1) return null;
+    if (isRich(el)) return { root: el, kind: el.ownerDocument !== document ? "frame" : "contenteditable" };
+    let k = edKind.get(el);
+    if (!k) {
+      const ce = Array.from(el.querySelectorAll(EDIT_SEL)).find(isEditRootEl);
+      if (ce && perBlockRoot(ce, null) === el) k = "per-block";
+      else if (receiverIn(el)) k = "hidden-input";
+      if (k) edKind.set(el, k);
+    }
+    return k ? { root: el, kind: k } : null;
+  }
+  function blockedNote() { // 넣을 곳을 못 찾았는데 다른 출처 프레임이 있으면: 편집기가 그 안에 있을 수 있다(결정 대리 조건 가)
+    return allDocs().blocked ? " 편집기가 다른 출처 프레임 안에 있을 수 있어 이 도구로는 넣을 수 없습니다. 사용자에게 알리고 멈추세요." : "";
+  }
+  function edText(st) { // 판단에 쓰는 글(공백 뺌). 블록마다 편집기는 글쓰기 칸의 글만, 숨은 입력칸 편집기는 입력칸 밖의 글만
+    if (st.kind === "contenteditable" || st.kind === "frame") return norm(st.root.textContent);
+    let s = "";
+    const w = st.root.ownerDocument.createTreeWalker(st.root, 4);
+    for (let t = w.nextNode(); t; t = w.nextNode()) {
+      const p = t.parentElement;
+      if (!p || p.closest("textarea,script,style,input")) continue;
+      if (st.kind === "per-block" && !p.isContentEditable) continue;
+      s += t.nodeValue;
+    }
+    return norm(s);
+  }
+  function edPicList(st) { // 편집기의 그림(img·svg). 블록마다·숨은 입력칸 편집기는 단추·아이콘(작은 svg)을 빼고 센다
+    const all = Array.from(st.root.querySelectorAll("img,svg"));
+    if (st.kind === "contenteditable" || st.kind === "frame") return all;
+    return all.filter((x) => !x.closest("button,[role=button],[aria-hidden=true]")
+      && (x.tagName === "IMG" || (x.getBoundingClientRect().width >= 24 && x.getBoundingClientRect().height >= 24)));
+  }
+  const edPics = (st) => edPicList(st).length;
+  function isStyledHead(x, base) { // 제목 태그가 아니어도 제목 구실을 하는 블록: 역할이 heading이거나, 글이 짧고 굵으며 본문보다 큰 글씨
+    if (/^H[1-6]$/.test(x.tagName)) return false;
+    if (x.getAttribute("role") === "heading") return true;
+    const t = norm(x.textContent);
+    if (!t || t.length > 200 || x.querySelector("div,p,h1,h2,h3,h4,h5,h6,ul,ol,table,pre,blockquote,li,img")) return false;
+    const y = x.children.length === 1 && norm(x.children[0].textContent) === t ? x.children[0] : x;
+    const st = styleOf(y);
+    return parseFloat(st.fontSize) >= base * 1.2 && isBold(st);
+  }
+  const baseSize = (root) => parseFloat(styleOf(root).fontSize) || 16;
+  function styledHeads(root) {
+    const base = baseSize(root);
+    let n = 0;
+    for (const x of root.querySelectorAll("div,p,[role=heading]")) if (!x.closest("li,td,th,pre,blockquote,textarea") && isStyledHead(x, base)) n++;
+    return n;
+  }
+  function liveStructure(st) { // 편집기 안의 구조(제목은 꾸민 제목까지)
+    const s = structureOf(st.root);
+    s.headings += styledHeads(st.root);
+    if (st.kind === "per-block" || st.kind === "hidden-input") {
+      const pics = edPicList(st);
+      s.images = pics.filter((x) => x.tagName === "IMG").length;
+      s.drawings = pics.length - s.images;
+    }
+    return s;
+  }
+  function boldChars(root, st) { // 굵은 글자 수(제목·표 머리칸 글은 뺀다). st가 없으면 넣을 조각(strong·b), 있으면 편집기(그려진 굵기)
+    let n = 0, seen = 0;
+    const base = st ? baseSize(root) : 16;
+    const w = (root.ownerDocument || document).createTreeWalker(root, 4);
+    for (let t = w.nextNode(); t && seen < 5000; t = w.nextNode(), seen++) {
+      const p = t.parentElement, len = norm(String(t.nodeValue).replace(PIC_ALL, "")).length;
+      if (!p || !len || p.closest("h1,h2,h3,h4,h5,h6,th,textarea,script,style,[role=heading]")) continue;
+      if (!st) { if (p.closest("strong,b")) n += len; continue; }
+      if (st.kind === "per-block" && !p.isContentEditable) continue;
+      const blk = p.closest("div,p,li,td");
+      if (blk && st.root.contains(blk) && isStyledHead(blk, base)) continue;
+      if (isBold(styleOf(p))) n += len;
+    }
+    return n;
+  }
+  function levelsOf(root) { const c = [0, 0, 0, 0, 0, 0]; for (const h of root.querySelectorAll("h1,h2,h3,h4,h5,h6")) c[Number(h.tagName[1]) - 1]++; return c; }
+  function streamOf(root, st) { // 그림 위치 확인용: 글(공백 뺌)과 그 사이의 그림 자리(자리표 글자 또는 img)
+    let text = "";
+    const pics = [];
+    const w = (root.ownerDocument || document).createTreeWalker(root, 5);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (n.nodeType === 3) {
+        const p = n.parentElement;
+        if (!p || p.closest("textarea,script,style")) continue;
+        if (st && st.kind === "per-block" && !p.isContentEditable) continue;
+        for (const s of String(n.nodeValue).split(PIC_SPLIT)) {
+          if (PIC_ONE.test(s)) pics.push({ at: text.length, marker: s }); else text += norm(s);
+        }
+      } else if (n.tagName === "IMG" && (!st || !n.closest("button,[role=button],[aria-hidden=true]"))) pics.push({ at: text.length, el: n });
+    }
+    return { text, pics };
+  }
+  const ctxAt = (s, at) => ({ before: s.text.slice(Math.max(0, at - 10), at), after: s.text.slice(at, at + 10) });
+  const fits = (a, e) => (!e.before || a.before.endsWith(e.before)) && (!e.after || a.after.startsWith(e.after));
+  function inlinePictures(frag, pictures) { // 글자 커서를 둘 수 없는 편집기: 자리표를 그림(data 주소 img)으로 바꿔 글과 함께 보낸다
+    const done = [];
+    for (const p of pictures) {
+      const hit = findText(frag, p.marker);
+      if (!hit) continue;
+      const after = hit.node.splitText(hit.i);
+      after.nodeValue = after.nodeValue.slice(p.marker.length);
+      const im = frag.ownerDocument.createElement("img");
+      const mime = /^image\/(png|jpeg|gif|webp)$/.test(String(p.mime || "")) ? p.mime : "image/png";
+      im.setAttribute("src", "data:" + mime + ";base64," + p.png_base64);
+      im.setAttribute("alt", "그림");
+      after.parentNode.insertBefore(im, after);
+      done.push(p.marker);
+    }
+    return done;
+  }
+  function ceIn(u, last) { // 블록 안의 글쓰기 칸(블록마다 편집기)
+    if (isEditRootEl(u)) return u;
+    const xs = Array.from(u.querySelectorAll(EDIT_SEL)).filter(isEditRootEl);
+    return xs.length ? xs[last ? xs.length - 1 : 0] : null;
+  }
+  function judge(st) {
+    const now = edText(st), pics = edPics(st);
+    const has = st.want ? (st.replace ? now.includes(st.want) : count(now, st.want) > count(st.beforeText, st.want)) : pics > (st.replace ? 0 : st.beforePics);
+    if (has) return "full";
+    return now === st.beforeText && pics === st.beforePics ? "none" : "partial";
+  }
+  async function settleJudge(st) { // 편집기가 늦게 처리해도(비동기) 다 그려질 때까지 조금 기다린 뒤의 판단
+    await sleep(120);
+    let how = judge(st), sig = edText(st) + "|" + edPics(st), quiet = 0;
+    for (let t = 0; t < 1600; t += 60) {
+      if (quiet >= (how === "full" ? 120 : how === "none" ? 300 : 480)) break;
+      await sleep(60);
+      const s = edText(st) + "|" + edPics(st);
+      if (s === sig) quiet += 60; else { quiet = 0; sig = s; }
+      how = judge(st);
+    }
+    return how;
+  }
+  async function richInsert(el, html, args) {
+    const ed = args.editor || { root: el, kind: el.ownerDocument !== document ? "frame" : "contenteditable" };
+    const root = ed.root, kind = ed.kind, doc = root.ownerDocument, W = doc.defaultView || window;
     const frag = args.light ? sanitizeLight(html) : sanitize(html);
+    const pictures = (Array.isArray(args.pictures) ? args.pictures : []).filter((p) => p && p.marker && p.png_base64).slice(0, 12);
+    const exp = streamOf(frag, null); // 자리표 위치(그림을 넣은 뒤 앞뒤 글로 자리를 확인한다)
+    const inline = kind === "hidden-input" && pictures.length ? inlinePictures(frag, pictures) : [];
     const pics = frag.querySelectorAll("img,svg").length;
     const want = norm(frag.querySelectorAll("svg").length ? Array.from(frag.childNodes).filter((c) => !(c.tagName && c.tagName.toLowerCase() === "svg")).map((c) => c.textContent).join("") : frag.textContent);
     if (!want && !pics) return err("empty", "넣을 내용이 없습니다(허용되지 않는 태그만 있거나 비어 있음).");
-    const cleanHtml = frag.innerHTML, plain = toPlain(frag), expect = structureOf(frag);
-    const mode = String(args.mode || "append");
-    const replace = mode === "replace";
-    const doc = el.ownerDocument, W = doc.defaultView || window;
-    let target = null, targetIndex = 0, targetPos = -1;
+    const mode = String(args.mode || "append"), replace = mode === "replace";
+    if (kind === "hidden-input" && mode !== "append") return err("unsupported", "이 편집기(보이는 글 영역과 입력을 받는 칸이 따로)는 끝에 덧붙이기(append)만 됩니다. 아무것도 바꾸지 않았습니다.");
+    if (kind === "per-block" && (replace || mode === "replace_block")) return err("unsupported", "블록마다 따로 쓰는 편집기에서는 " + mode + "를 하지 않습니다(아무것도 바꾸지 않음). before/after로 넣고 지울 블록은 사용자에게 물으세요.");
+    const st = { root, kind, doc, mode, replace, want, frag, pictures, inline, exp, args, tried: [], fellBack: false, target: null,
+      cleanHtml: frag.innerHTML, plain: toPlain(frag), expect: structureOf(frag), boldWant: boldChars(frag, null), wantLv: levelsOf(frag) };
     const at = parseBlock(args.block);
-    if (at.item && (mode === "before" || mode === "after")) return insertAtItem(el, at, mode, frag, cleanHtml, plain, args);
-    if (at.item) return err("bad_args", "목록 항목 번호(" + args.block + ")는 mode before/after에만 씁니다. 항목 글을 고치려면 web_replace_text를 쓰세요.");
+    if (at.item) {
+      if (kind === "per-block" || kind === "hidden-input") return err("unsupported", "이 편집기에서는 목록 항목 번호로 넣지 않습니다. 블록 번호(정수)로 넣으세요.");
+      if (mode === "before" || mode === "after") return insertAtItem(root, at, mode, frag, st.cleanHtml, st.plain, args);
+      return err("bad_args", "목록 항목 번호(" + args.block + ")는 mode before/after에만 씁니다. 항목 글을 고치려면 web_replace_text를 쓰세요.");
+    }
+    let targetIndex = 0, targetPos = -1;
     if (["before", "after", "replace_block"].includes(mode)) {
-      const bl = blockNodes(el);
+      const bl = units(root);
       targetIndex = at.block;
-      target = bl[targetIndex - 1];
-      if (!target) return err("bad_block", "블록 번호 " + args.block + "이(가) 없습니다(1~" + bl.length + "). web_blocks로 다시 보세요.");
+      st.target = bl[targetIndex - 1];
+      if (!st.target) return err("bad_block", "블록 번호 " + args.block + "이(가) 없습니다(1~" + bl.length + "). web_blocks로 다시 보세요.");
       targetPos = targetIndex - 1;
       if (mode === "replace_block") {
-        const d = removeBlock(el, target);
+        const d = removeBlock(root, st.target);
         if (!d.ok) return d;
-        const nb = blockNodes(el);
-        target = nb[targetIndex - 2] || null; // 지운 자리의 앞 블록 뒤에 넣는다(맨 앞이면 첫 블록 앞)
+        st.target = units(root)[targetIndex - 2] || null; // 지운 자리의 앞 블록 뒤에 넣는다(맨 앞이면 첫 블록 앞)
         targetPos = targetIndex - 2;
       }
     }
-    // 편집기가 붙여넣기를 거절하며 다시 그리면 잡아 둔 블록이 문서에서 떨어진다: 같은 자리의 블록을 다시 찾는다
-    // (예전에는 떨어진 블록 뒤에 커서를 잡다 InvalidNodeTypeError로 멈췄다)
-    const cur = () => (target && target.isConnected) ? target : (targetPos >= 0 ? (blockNodes(el)[targetPos] || null) : null);
-    el.scrollIntoView({ block: "center", inline: "nearest" });
-    el.focus();
+    // 편집기가 다시 그리면 잡아 둔 블록이 문서에서 떨어진다: 같은 자리의 블록을 다시 찾는다
+    const cur = () => (st.target && st.target.isConnected) ? st.target : (targetPos >= 0 ? (units(root)[targetPos] || null) : null);
     const sel = W.getSelection();
-    let fellBack = false;
-    const place = () => {
+    const caret = (r) => { sel.removeAllRanges(); sel.addRange(r); };
+    st.place = () => { // 넣을 자리에 글자 커서(또는 숨은 입력칸에 포커스)를 두고, 붙여넣기를 받을 요소를 돌려준다(못 두면 null)
+      if (kind === "hidden-input") { st.recv = focusReceiver(root); return st.recv; }
       const r = doc.createRange();
+      if (kind === "per-block") {
+        const us = units(root), t = cur();
+        let ce = null, end = true;
+        if (mode === "append") { for (let i = us.length - 1; i >= 0 && !ce; i--) ce = ceIn(us[i], true); }
+        else if (mode === "after") { ce = t && ceIn(t, true); if (!ce && us[targetPos + 1]) { ce = ceIn(us[targetPos + 1], false); end = false; } }
+        else { const pv = targetIndex > 1 ? us[targetIndex - 2] : null; ce = pv && ceIn(pv, true); if (!ce && t) { ce = ceIn(t, false); end = false; } }
+        if (!ce) return null;
+        ce.focus(); r.selectNodeContents(ce); r.collapse(!end); caret(r);
+        return ce;
+      }
       try {
         const t = cur();
         if (mode === "before" || (mode === "replace_block" && !t)) {
-          const first = t || blockNodes(el)[0];
-          const prev = mode === "before" && targetIndex > 1 ? blockNodes(el)[targetIndex - 2] : null;
+          const first = t || units(root)[0];
+          const prev = mode === "before" && targetIndex > 1 ? units(root)[targetIndex - 2] : null;
           if (prev) caretAfter(r, prev);
           else if (first) { r.setStart(first, 0); r.collapse(true); }
-          else { r.selectNodeContents(el); r.collapse(false); }
+          else { r.selectNodeContents(root); r.collapse(false); }
         } else if ((mode === "after" || mode === "replace_block") && t) caretAfter(r, t);
-        else { r.selectNodeContents(el); if (!replace) r.collapse(false); }
+        else { r.selectNodeContents(root); if (!replace) r.collapse(false); }
       } catch (e) { // 자리를 잡지 못했다: 끝에 넣고 결과에 알린다
-        fellBack = true;
-        r.selectNodeContents(el); r.collapse(false);
+        st.fellBack = true;
+        r.selectNodeContents(root); r.collapse(false);
       }
-      sel.removeAllRanges(); sel.addRange(r);
+      caret(r);
+      return root;
     };
-    place();
+    if (kind !== "hidden-input") {
+      root.scrollIntoView({ block: "center", inline: "nearest" });
+      if (kind !== "per-block") root.focus();
+    }
+    st.place();
     if (replace) { // 영역 비우기: 지우기 명령으로 비우고, 글자는 없는데 빈 블록(제목 등)만 남았으면 그것도 치운다(안 그러면 새 글이 그 블록 안에 들어간다)
       try { doc.execCommand("delete"); } catch (e) { /* 아래에서 확인 */ }
-      if (!norm(el.textContent) && el.firstElementChild) el.replaceChildren();
-      place();
+      if (!norm(root.textContent) && root.firstElementChild) root.replaceChildren();
+      st.place();
     }
-    const before = structureOf(el), beforeText = norm(el.textContent), beforePics = el.querySelectorAll("img,svg").length;
-    const present = () => (want ? (replace ? norm(el.textContent).includes(want) : count(norm(el.textContent), want) > count(beforeText, want))
-                                : el.querySelectorAll("img,svg").length > (replace ? 0 : beforePics));
-    let method = "";
-    // 1) 붙여넣기 이벤트: 편집기(ProseMirror·SmartEditor 등)가 스스로 처리한다
-    try {
-      const dt = new DataTransfer();
-      dt.setData("text/html", cleanHtml);
-      dt.setData("text/plain", plain);
-      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-      await sleep(150);
-      if (present()) method = "paste";
-    } catch (e) { /* 다음 방법으로 */ }
-    // 2) 일반 contenteditable: 브라우저의 HTML 삽입 명령
-    if (!method) {
-      place();
-      try { doc.execCommand("insertHTML", false, cleanHtml); } catch (e) { /* 다음 방법으로 */ }
-      await sleep(150);
-      if (present()) method = "insertHTML";
+    st.before = liveStructure(st); st.beforeText = edText(st); st.beforePics = edPics(st);
+    st.beforeBold = boldChars(root, st); st.beforeLv = levelsOf(root); st.beforeStyled = styledHeads(root);
+    st.recvValue = st.recv && "value" in st.recv ? st.recv.value : null;
+    st.cleanup = () => { // 받지 않은 숨은 입력칸에 남은 글을 되돌린다(편집기가 쓰지 않은 글이 나중에 들어가지 않게)
+      if (st.recv && st.recvValue != null && st.recv.value !== st.recvValue) st.recv.value = st.recvValue;
+    };
+    st.order = ["paste", "command"].concat(args.keys ? ["keys"] : []);
+    const first = args.first && typeof args.first === "object" ? String(args.first[kind] || "") : "";
+    if (first && st.order.includes(first)) { st.order.splice(st.order.indexOf(first), 1); st.order.unshift(first); }
+    return runLadder(st);
+  }
+  async function runStep(st, step) {
+    const doc = st.doc;
+    if (step === "paste") { // 페이지 안에서 만든 DataTransfer로(사용자 클립보드는 쓰지 않는다). 편집기(ProseMirror·SmartEditor 등)가 스스로 처리한다
+      const host = st.place();
+      if (!host) return { how: "none", method: "paste" };
+      try {
+        const dt = new DataTransfer();
+        dt.setData("text/html", st.cleanHtml);
+        dt.setData("text/plain", st.plain);
+        host.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      } catch (e) { return { how: "none", method: "paste" }; }
+      const how = await settleJudge(st);
+      if (how === "none") st.cleanup();
+      return { how, method: "paste" };
     }
-    // 3) 마지막: 글자만 입력(구조는 사라진다 → 검증이 알려 준다)
-    if (!method) {
-      place();
-      const lines = plain.split("\n");
-      lines.forEach((ln, i) => { if (i) doc.execCommand("insertParagraph"); if (ln) doc.execCommand("insertText", false, ln); });
-      await sleep(150);
-      if (present()) method = "insertText";
+    if (st.kind === "hidden-input") { // 숨은 입력칸: 글자 넣기 명령(구조는 사라진다 → 확인이 알려 준다)
+      if (!st.place()) return { how: "none", method: "insertText" };
+      try { doc.execCommand("insertText", false, st.plain); } catch (e) { /* 아래에서 확인 */ }
+      const how = await settleJudge(st);
+      if (how === "none") st.cleanup();
+      return { how, method: "insertText" };
     }
-    if (!method) return err("insert_failed", "편집 영역이 붙여넣기·삽입·입력을 모두 받지 않았습니다(읽기 전용이거나 이 편집기가 지원하지 않는 방식일 수 있습니다).");
-    // svg를 앱이 그린 그림(F3): 글 속 자리표를 지우고 그 자리에 그림 파일을 붙여 넣는다(편집기가 그림 올리기로 처리)
-    const pictures = Array.isArray(args.pictures) ? args.pictures : [];
-    const placed = [], missed = [];
-    for (const p of pictures) {
-      const how = await placePicture(el, p);
-      (how ? placed : missed).push(how ? { marker: p.marker, method: how } : p.marker);
+    if (!st.place()) return { how: "none", method: "insertHTML" };
+    try { doc.execCommand("insertHTML", false, st.cleanHtml); } catch (e) { /* 다음 방법으로 */ }
+    const how = await settleJudge(st);
+    if (how !== "none") return { how, method: "insertHTML" };
+    st.place(); // 마지막: 줄마다 글자(구조는 사라진다 → 확인이 알려 준다)
+    st.plain.split("\n").forEach((ln, i) => {
+      try { if (i) doc.execCommand("insertParagraph"); if (ln) doc.execCommand("insertText", false, ln); } catch (e) { /* 아래에서 확인 */ }
+    });
+    return { how: await settleJudge(st), method: "insertText" };
+  }
+  const stepOf = (method) => (method === "paste" ? "paste" : method === "keys" ? "keys" : "command");
+  async function runLadder(st) {
+    while (st.order.length) {
+      const step = st.order.shift();
+      if (step === "keys") { // 사람처럼 치기: 자리를 잡아 두고 워커가 진짜 입력(Input.insertText)으로 친 뒤 insert_check로 판단한다
+        if (!st.place()) { st.tried.push("keys:none"); continue; }
+        st.token = Math.random().toString(36).slice(2, 10);
+        pendingIns = st;
+        return { ok: true, need_keys: true, token: st.token, text: st.plain, tried: st.tried.slice(), editor: st.kind };
+      }
+      const r = await runStep(st, step);
+      if (r.how === "none") { st.tried.push(step + ":none"); continue; }
+      return finishInsert(st, r);
     }
-    if (pictures.length) expect.images += placed.length;
-    const now = structureOf(el), actual = {}, mismatch = [];
-    for (const k of Object.keys(expect)) {
-      actual[k] = replace ? now[k] : now[k] - before[k];
-      if (args.check_structure !== false && actual[k] !== expect[k]) mismatch.push(k);
+    return Object.assign(err("insert_failed", "편집 영역이 붙여넣기·편집 명령" + (st.tried.some((t) => t.startsWith("keys")) ? "·사람처럼 치기" : "")
+      + "를 모두 받지 않았습니다(아무것도 바뀌지 않음). 읽기 전용이거나 이 편집기가 지원하지 않는 방식일 수 있습니다." + blockedNote()), { tried: st.tried, editor: st.kind });
+  }
+  async function insert_check(args = {}) { // 사람처럼 치기를 한 뒤: 판단하고, 안 들어갔으면 남은 방법을 이어 한다
+    const st = pendingIns;
+    if (!st || st.token !== String(args.token || "")) return err("stale", "기다리던 넣기가 없습니다(페이지가 바뀌었을 수 있습니다). web_snapshot부터 다시 하세요.");
+    pendingIns = null;
+    const how = await settleJudge(st);
+    if (how === "none") { st.cleanup(); st.tried.push("keys:none"); return runLadder(st); }
+    return finishInsert(st, { how, method: "keys" });
+  }
+  async function finishInsert(st, r) {
+    const check = st.args.check_structure !== false;
+    const res = { ok: true, method: r.method, editor: st.kind, inserted_chars: st.want.replace(PIC_ALL, "").length };
+    const delta = (now) => { const a = {}; for (const k of Object.keys(st.expect)) a[k] = st.replace ? now[k] : now[k] - st.before[k]; return a; };
+    if (r.how === "partial") { // 일부만 들어갔다: 다른 방법으로 다시 넣지 않는다(두 번 들어감). 그대로 두고 알린다
+      st.tried.push(stepOf(r.method) + ":partial");
+      const actual = delta(liveStructure(st));
+      return Object.assign(res, { verified: false, inserted: "partial", text_present: false, tried: st.tried,
+        structure: { expected: st.expect, actual, mismatch: Object.keys(st.expect).filter((k) => actual[k] !== st.expect[k]) },
+        missing: missingOf(st.expect, actual, 0, 0, null) });
     }
+    // 그림(자리표 → 그림 파일): 글자 커서를 둘 수 있는 편집기는 자리표를 골라 그림 파일을 붙여 넣는다(편집기가 그림 올리기로 처리)
+    const placed = [], missed = [], misplaced = [];
+    if (!st.inline.length) {
+      for (const p of st.pictures) {
+        const how = await placePicture(st.root, p);
+        (how ? placed : missed).push(how ? { marker: p.marker, method: how } : p.marker);
+      }
+    }
+    const live = streamOf(st.root, st);
+    const ctxs = live.pics.filter((a) => a.el).map((a) => ctxAt(live, a.at));
+    const fitsAny = (m) => { const e = st.exp.pics.find((x) => x.marker === m); return !e || ctxs.some((a) => fits(a, ctxAt(st.exp, e.at))); };
+    if (st.inline.length) { // 글과 함께 보낸 그림: 새로 생긴 그림 수만큼 들어간 것으로 보고, 앞뒤 글로 자리를 본다
+      let room = Math.min(Math.max(0, edPics(st) - (st.replace ? 0 : st.beforePics)), st.inline.length);
+      const ok = st.inline.filter((m) => fitsAny(m));
+      for (const m of st.inline) {
+        if (room > 0 && (ok.includes(m) || ok.length < room)) { placed.push({ marker: m, method: r.method }); if (!ok.includes(m)) misplaced.push(m); room--; }
+        else missed.push(m);
+      }
+    } else for (const p of placed) if (!fitsAny(p.marker)) misplaced.push(p.marker);
+    const expect = Object.assign({}, st.expect);
+    if (st.pictures.length && !st.inline.length) expect.images += placed.length;
+    const actual = delta(liveStructure(st)), mismatch = [];
+    if (check) for (const k of Object.keys(expect)) if (actual[k] !== expect[k]) mismatch.push(k);
     if (missed.length) mismatch.push("pictures");
-    const res = { ok: true, method, verified: mismatch.length === 0, structure: { expected: expect, actual, mismatch },
-      inserted_chars: want.length, text_present: true };
-    if (pictures.length) res.pictures = { placed: placed.length, missed };
-    if (fellBack) res.placed_at_end = true;
-    if (target || mode === "before") res.blocks = blockList(el).slice(0, 40);
+    let missing = [];
+    if (check) {
+      const bold = boldChars(st.root, st) - (st.replace ? 0 : st.beforeBold);
+      const lv = levelsOf(st.root).map((v, i) => v - (st.replace ? 0 : st.beforeLv[i]));
+      const styled = styledHeads(st.root) - (st.replace ? 0 : st.beforeStyled);
+      const lvBad = !styled && actual.headings === expect.headings && lv.some((v, i) => v !== st.wantLv[i]) ? { what: "heading_levels", expected: st.wantLv, actual: lv } : null;
+      missing = missingOf(expect, actual, st.boldWant, bold, lvBad);
+      if (misplaced.length) missing.push({ what: "picture_position", markers: misplaced });
+    }
+    if (missed.length) missing.push({ what: "pictures", markers: missed });
+    const verified = mismatch.length === 0 && missing.length === 0;
+    st.tried.push(stepOf(r.method) + (verified ? ":ok" : ":unverified"));
+    Object.assign(res, { verified, structure: { expected: expect, actual, mismatch }, text_present: true, tried: st.tried });
+    if (missing.length) res.missing = missing;
+    if (st.pictures.length) res.pictures = { placed: placed.length, missed };
+    if (misplaced.length) res.pictures.misplaced = misplaced;
+    if (st.fellBack) res.placed_at_end = true;
+    if (st.target || st.mode === "before") res.blocks = blockList(st.root).slice(0, 40);
     return res;
+  }
+  function missingOf(expect, actual, boldWant, boldGot, extra) { // 기대보다 모자란 것(넘치는 것은 structure.mismatch로만 알린다)
+    const out = [];
+    for (const k of ["headings", "list_items", "tables", "rows", "links", "code_blocks", "quotes", "images", "drawings"]) {
+      if ((actual[k] || 0) < (expect[k] || 0)) out.push({ what: k, expected: expect[k], actual: actual[k] || 0 });
+    }
+    if (boldWant && boldGot < boldWant * 0.8) out.push({ what: "bold", expected: boldWant, actual: Math.max(0, boldGot) });
+    if (extra) out.push(extra);
+    return out;
   }
 
   function findText(root, needle) { // needle이 든 글자 노드와 위치
-    const w = root.ownerDocument.createTreeWalker(root, 4);
+    const w = (root.ownerDocument || document).createTreeWalker(root, 4);
     for (let n = w.nextNode(); n; n = w.nextNode()) { const i = n.nodeValue.indexOf(needle); if (i >= 0) return { node: n, i }; }
     return null;
   }
@@ -743,6 +1003,8 @@
     const doc = el.ownerDocument, sel = (doc.defaultView || window).getSelection();
     const hit = findText(el, String(p.marker || ""));
     if (!hit || !p.png_base64) return "";
+    const host = editRoot(hit.node.parentElement) || el; // 블록마다 편집기면 그 블록의 글쓰기 칸이 붙여넣기를 받는다
+    if (host !== el || !el.contains(doc.activeElement)) host.focus();
     const r = doc.createRange();
     r.setStart(hit.node, hit.i); r.setEnd(hit.node, hit.i + p.marker.length);
     sel.removeAllRanges(); sel.addRange(r);
@@ -750,15 +1012,17 @@
     if (findText(el, p.marker)) { const h2 = findText(el, p.marker); h2.node.nodeValue = h2.node.nodeValue.replace(p.marker, ""); }
     const caret = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
     const before = el.querySelectorAll("img").length;
+    const mime = /^image\/(png|jpeg|gif|webp)$/.test(String(p.mime || "")) ? p.mime : "image/png";
+    const target = (sel.anchorNode && editRoot(sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement)) || host;
     try {
       const dt = new DataTransfer();
-      dt.items.add(b64file(p.png_base64, "그림.png", "image/png"));
-      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      dt.items.add(b64file(p.png_base64, "그림." + (mime.split("/")[1] === "jpeg" ? "jpg" : mime.split("/")[1]), mime));
+      (el.contains(target) ? target : el).dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
       for (let i = 0; i < 25 && el.querySelectorAll("img").length <= before; i++) await sleep(100);
       if (el.querySelectorAll("img").length > before) return "paste";
     } catch (e) { /* 다음 방법 */ }
-    if (caret) { sel.removeAllRanges(); sel.addRange(caret); }
-    try { doc.execCommand("insertHTML", false, '<img src="data:image/png;base64,' + p.png_base64 + '" alt="그림">'); } catch (e) { /* 아래 확인 */ }
+    if (caret && caret.startContainer.isConnected) { sel.removeAllRanges(); sel.addRange(caret); }
+    try { doc.execCommand("insertHTML", false, '<img src="data:' + mime + ';base64,' + p.png_base64 + '" alt="그림">'); } catch (e) { /* 아래 확인 */ }
     await sleep(150);
     if (el.querySelectorAll("img").length > before) return "insertHTML";
     if (caret && caret.startContainer.isConnected) { // 넣지 못했으면 자리표를 되돌려 둔다(어디에 그림이 빠졌는지 보이게)
@@ -768,48 +1032,211 @@
     return "";
   }
 
+  // ---- 편집기 알아보기(5차 G25): 보이는 영역과 입력을 받는 곳이 다른 편집기 -----------------------------------
+  // 특정 사이트·이름 규칙은 없다. 모양으로만 본다: 숨은 입력칸(아주 작음·투명·문서 밖·잘린 textarea·contenteditable)과 그것을 품은
+  // 보이는 글 영역(hidden-input), 블록마다 따로 글쓰기 가능한 칸들을 한 뿌리가 묶는 편집기(per-block). 훑기는 포커스·커서를 옮기지 않는다.
+  const edKind = new WeakMap(); // 보이는 영역 → "hidden-input" | "per-block"
+  const EDIT_SEL = "[contenteditable='true'],[contenteditable='']";
+  const isEditRootEl = (x) => !!x && x.nodeType === 1 && x.isContentEditable && x.tagName !== "INPUT" && x.tagName !== "TEXTAREA"
+    && !(x.parentElement && x.parentElement.isContentEditable);
+  function rendered(el) { const st = styleOf(el); return el.isConnected && st.display !== "none" && st.visibility !== "hidden"; }
+  function faint(el) { // 사람 눈에 안 보이게 숨긴 칸인가
+    const W = el.ownerDocument.defaultView || window, r = el.getBoundingClientRect();
+    if (r.width <= 4 || r.height <= 4) return true;
+    if (r.right + W.scrollX <= 0 || r.bottom + W.scrollY <= 0) return true; // 문서 왼쪽·위 바깥으로 밀어 둠
+    for (let p = el, i = 0; p && p.nodeType === 1 && i < 5; p = p.parentElement, i++) {
+      const st = styleOf(p);
+      if (parseFloat(st.opacity) < 0.05) return true;
+      if (p !== el) { const pr = p.getBoundingClientRect(); if ((pr.width <= 4 || pr.height <= 4) && (st.overflowX !== "visible" || st.overflowY !== "visible")) return true; }
+    }
+    return false;
+  }
+  const isReceiver = (x) => !!x && x.nodeType === 1 && !isSecret(x) && !x.disabled && !x.readOnly && (x.tagName === "TEXTAREA" || isEditRootEl(x));
+  function areaFor(recv) { // 숨은 입력칸을 품은 보이는 글 영역(편집 불가, 충분히 큼, 다른 입력칸 없음)
+    for (let p = recv.parentElement, i = 0; p && i < 6; p = p.parentElement, i++) {
+      if (/^(BODY|HTML|FORM)$/.test(p.tagName) || p.isContentEditable) return null;
+      if (!visible(p) || faint(p)) continue;
+      const r = p.getBoundingClientRect();
+      if (r.width < 80 || r.height < 24) continue;
+      if (Array.from(p.querySelectorAll("input,select,textarea")).some((x) => x !== recv && (x.type || "") !== "hidden" && visible(x) && !faint(x))) return null;
+      return p;
+    }
+    return null;
+  }
+  function receiverIn(area) { // 영역 안(또는 곁)의 숨은 입력칸
+    for (const box of [area, area.parentElement]) {
+      if (!box) continue;
+      for (const x of box.querySelectorAll("textarea," + EDIT_SEL)) if (isReceiver(x) && rendered(x) && faint(x) && areaFor(x) === area) return x;
+    }
+    return null;
+  }
+  function perBlockCheck(p) { // p가 블록마다 편집기의 뿌리인가: 블록이 모두 '글쓰기 칸 하나뿐인 블록' 또는 그림·구분선이고 글쓰기 칸이 둘 이상
+    if (p.isContentEditable || /^(HTML|FORM)$/.test(p.tagName) || (p.tagName === "BODY" && p.ownerDocument === document)) return null;
+    const us = units(p);
+    if (us.length < 2 || us.length > 3000) return null;
+    let eds = 0, common = null;
+    const labels = new Set();
+    for (const u of us) {
+      const roots = isEditRootEl(u) ? [u] : Array.from(u.querySelectorAll(EDIT_SEL)).filter(isEditRootEl);
+      if (roots.length === 1 && !isSecret(roots[0]) && norm(u.textContent) === norm(roots[0].textContent)) {
+        eds++;
+        const lb = roots[0].getAttribute("aria-label") || roots[0].getAttribute("aria-labelledby") || "";
+        if (lb) labels.add(lb);
+        const cls = new Set(Array.from(roots[0].classList));
+        common = common === null ? cls : new Set(Array.from(common).filter((c) => cls.has(c)));
+        continue;
+      }
+      if (!roots.length && !norm(u.textContent) && (/^(IMG|HR|FIGURE)$/.test(u.tagName) || u.querySelector("img,svg,canvas,video,hr"))) continue;
+      return null;
+    }
+    // 이름이 서로 다른 칸(제목 칸·본문 칸)이나 공통 이름표(class)가 없는 칸들은 따로인 입력칸으로 본다
+    if (eds < 2 || labels.size >= 2) return null;
+    const anyCls = us.some((u) => { const c = ceIn(u, false); return c && c.classList.length; });
+    if (anyCls && (!common || !common.size)) return null;
+    return p;
+  }
+  function perBlockRoot(ce, memo) {
+    for (let p = ce.parentElement, i = 0; p && i < 4; p = p.parentElement, i++) {
+      if (/^(HTML|FORM)$/.test(p.tagName) || p.isContentEditable) return null;
+      let v;
+      if (memo && memo.has(p)) v = memo.get(p); else { v = perBlockCheck(p); if (memo) memo.set(p, v); }
+      if (v) return v;
+      if (p.tagName === "BODY") return null;
+    }
+    return null;
+  }
+  function editorSwaps(list) { // 훑기 목록에서 바꿔 보일 것: 숨은 입력칸 → 보이는 영역, 블록마다 글쓰기 칸 → 편집기 뿌리
+    const m = new Map(), memo = new Map();
+    for (const el of list) {
+      if (!el || el.nodeType !== 1) continue;
+      if ((el.tagName === "TEXTAREA" || isEditRootEl(el)) && !isSecret(el) && rendered(el) && faint(el)) {
+        const a = areaFor(el);
+        if (a) { m.set(el, a); edKind.set(a, "hidden-input"); }
+        continue;
+      }
+      if (isEditRootEl(el) && el.hasAttribute("contenteditable") && visible(el)) {
+        const r = perBlockRoot(el, memo);
+        if (r) { m.set(el, r); edKind.set(r, "per-block"); }
+      }
+    }
+    return m;
+  }
+  function visText(el) { // 보이는 영역의 글(입력칸 안 글은 빼고)
+    let s = "";
+    const w = el.ownerDocument.createTreeWalker(el, 4);
+    for (let t = w.nextNode(); t && s.length < 400; t = w.nextNode()) if (t.parentElement && !t.parentElement.closest("textarea,script,style")) s += t.nodeValue + " ";
+    return s;
+  }
+  function shadowSkipped(root) { // 글을 읽지 못하고 건너뛴 열린 shadow 영역(글이 든 것) 수. 읽는 범위는 그대로다(결정 대리 조건 나)
+    let n = 0, seen = 0;
+    const hasText = (sr) => {
+      const w = (sr.ownerDocument || document).createTreeWalker(sr, 4);
+      for (let t = w.nextNode(); t; t = w.nextNode()) if (t.nodeValue.trim() && t.parentElement && !t.parentElement.closest("style,script,template")) return true;
+      return false;
+    };
+    const walk = (r, d) => {
+      if (d > 4) return;
+      for (const h of r.querySelectorAll("*")) {
+        if (++seen > 20000) return;
+        if (h.shadowRoot) { if (hasText(h.shadowRoot)) n++; walk(h.shadowRoot, d + 1); }
+      }
+    };
+    walk(root, 0);
+    return n;
+  }
+  function focusReceiver(area) { // 사람처럼 글 영역의 끝을 눌러 편집기가 숨은 입력칸에 포커스를 주게 한다(안 되면 그 칸에 직접)
+    const doc = area.ownerDocument, W = doc.defaultView || window;
+    area.scrollIntoView({ block: "center", inline: "nearest" });
+    const r = area.getBoundingClientRect(), x = r.left + r.width / 2, y = Math.max(r.top + 2, r.bottom - 6);
+    let hit = topAt(doc, x, y);
+    if (!hit || !area.contains(hit) || hit.closest("a,button,input,select,label,summary,[role=button],[role=link]")) hit = area; // 링크·단추는 누르지 않는다
+    const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: W, button: 0 };
+    for (const t of ["mousedown", "mouseup", "click"]) {
+      try { hit.dispatchEvent(new MouseEvent(t, t === "click" ? Object.assign({}, base, { detail: 1 }) : Object.assign({}, base, { buttons: t === "mousedown" ? 1 : 0 }))); } catch (e) { /* 무시 */ }
+    }
+    const near = (a) => !!a && isReceiver(a) && faint(a) && (area.contains(a) || (!!area.parentElement && area.parentElement.contains(a)));
+    let a = deepActive();
+    if (!near(a)) { const rv = receiverIn(area); if (rv) { rv.focus(); a = deepActive(); } }
+    return near(a) ? a : null;
+  }
+
   // ---- 편집기 블록(문단·제목·목록·표·그림·매크로 상자) -------------------------------------------------
   function blockNodes(el) { // 편집 영역의 바로 아래 자식 중 보이는 블록(빈 글자 노드 제외)
     return Array.from(el.children).filter((c) => !/^(BR|SCRIPT|STYLE)$/.test(c.tagName) && (visible(c) || c.offsetHeight > 0 || c.textContent.trim()));
+  }
+  const ownText = (x) => Array.from(x.childNodes).some((n) => n.nodeType === 3 && n.nodeValue.trim());
+  function decor(x) { // 블록 상자 안의 손잡이·아이콘: 가려 둔 것(aria-hidden)이거나 글·그림 없이 작은 것
+    if (x.getAttribute("aria-hidden") === "true") return true;
+    if (norm(x.textContent) || x.querySelector("img,video,canvas,[contenteditable]") || /^(IMG|HR|FIGURE)$/.test(x.tagName)) return false;
+    const r = x.getBoundingClientRect();
+    return r.width <= 32 && r.height <= 32;
+  }
+  const inner = (c) => blockNodes(c).filter((x) => !decor(x));
+  function isWrapper(c) { // 글 없이 블록만 품은 상자(div·section 등). 글쓰기 칸·매크로 상자는 아니다
+    if (!/^(DIV|SECTION|ARTICLE|MAIN)$/.test(c.tagName) || c.hasAttribute("contenteditable") || ownText(c)) return false;
+    if (c.getAttribute("data-macro") || c.getAttribute("data-macro-name") || c.getAttribute("data-type")) return false;
+    const k = inner(c);
+    return k.length > 0 && k.every((x) => BLOCK.has(x.tagName) || /^(FIGURE|SECTION|ARTICLE|IMG)$/.test(x.tagName)
+      || /^(block|list-item|table|flex|grid|flow-root)$/.test(styleOf(x).display));
+  }
+  // 블록 번호의 단위(5차 G25): 바로 아래 자식. 자식이 모두 감싸는 상자뿐이면(블록이 여러 겹 안에 있는 편집기) 안으로 들어간다.
+  // 자식에 문단·제목 같은 블록이 하나라도 있으면 들어가지 않으므로 지금까지의 편집기 번호는 그대로다
+  function units(el) {
+    const hid = edKind.get(el) === "hidden-input"; // 숨은 입력칸은 블록이 아니다
+    let list = blockNodes(el).filter((x) => !((x.tagName === "TEXTAREA" || hid) && isReceiver(x) && faint(x)));
+    for (let d = 0; d < 6 && list.length && list.every(isWrapper); d++) list = list.flatMap(inner);
+    return list;
   }
   function caretAfter(r, node) { // 블록 끝에 글자 커서(편집 불가 블록이면 그 뒤)
     if (node.isContentEditable && node.lastChild !== null) { r.selectNodeContents(node); r.collapse(false); }
     else { r.setStartAfter(node); r.collapse(true); }
   }
-  function blockInfo(c, i) {
-    const t = c.tagName.toLowerCase();
+  function coreOf(c) { // 글 없이 블록 하나만 감싼 상자는 안의 블록으로 종류를 본다(블록마다 편집기의 블록 상자 등)
+    let x = c;
+    for (let i = 0; i < 4 && /^(DIV|SECTION|ARTICLE)$/.test(x.tagName) && !ownText(x) && !x.getAttribute("data-macro"); i++) {
+      const k = inner(x);
+      if (k.length !== 1) break;
+      x = k[0];
+    }
+    return x;
+  }
+  function blockInfo(c, i, base, soft) {
+    const x = coreOf(c), t = x.tagName.toLowerCase();
     const macro = c.getAttribute("data-macro") || c.getAttribute("data-macro-name") || c.getAttribute("data-type") || "";
-    const type = macro ? "macro:" + macro : /^h[1-6]$/.test(t) ? "heading" : t === "p" ? "paragraph" : /^(ul|ol)$/.test(t) ? "list"
+    const type = macro ? "macro:" + macro : /^h[1-6]$/.test(t) ? "heading" : (base && isStyledHead(x, base)) ? "heading" : t === "p" ? "paragraph" : /^(ul|ol)$/.test(t) ? "list"
       : t === "table" ? "table" : (t === "figure" || t === "img" || c.querySelector("img,svg,canvas")) && !c.textContent.trim() ? "image"
-      : t === "pre" ? "code" : t === "hr" ? "divider" : t;
+      : t === "pre" ? "code" : t === "hr" ? "divider" : (t === "div" && !x.querySelector("div,p,h1,h2,h3,h4,h5,h6,ul,ol,table,pre,blockquote")) ? "paragraph" : t;
     const d = { block: i + 1, type, text: trim(c.innerText || c.textContent || "", 80) };
     const pics = c.querySelectorAll("img,svg").length;
     if (pics) d.pictures = pics;
     if (type === "list") { // 목록은 항목까지 번호를 준다(3.2 = 3번 블록의 둘째 항목): 항목 단위로 넣고 고칠 때 쓴다
-      const items = listItems(c);
+      const items = listItems(x);
       d.items = items.slice(0, 30).map((li, k) => ({ item: (i + 1) + "." + (k + 1), text: trim(li.innerText || li.textContent || "", 60) }));
       if (items.length > 30) d.more_items = items.length - 30;
     }
-    if (c.isContentEditable === false || c.getAttribute("contenteditable") === "false") d.locked = true;
+    if (!soft && (c.isContentEditable === false || c.getAttribute("contenteditable") === "false")) d.locked = true;
     return d;
   }
-  function blockList(el) { return blockNodes(el).map(blockInfo); }
+  function blockList(el) {
+    const k = edKind.get(el), base = baseSize(el);
+    return units(el).map((c, i) => blockInfo(c, i, base, !!k));
+  }
   function listItems(list) { return Array.from(list.children).filter((x) => x.tagName === "LI"); }
   function parseBlock(v) { // 3 → {block:3}, "3.2" → {block:3, item:2}
     const m = String(v == null ? "" : v).trim().match(/^(\d+)(?:\.(\d+))?$/);
     return m ? { block: Number(m[1]), item: m[2] ? Number(m[2]) : 0 } : { block: NaN, item: 0 };
   }
   function itemTexts(el) { // 모든 목록 항목 글(항목이 사라졌는지 대조용)
-    return blockNodes(el).filter((b) => /^(UL|OL)$/.test(b.tagName)).flatMap((b) => listItems(b).map((li) => norm(li.textContent)));
+    return units(el).filter((b) => /^(UL|OL)$/.test(b.tagName)).flatMap((b) => listItems(b).map((li) => norm(li.textContent)));
   }
   // 목록 항목 앞뒤에 넣기(F5): 항목을 더하면 같은 목록에, 문단·표 같은 블록이면 목록을 그 자리에서 나눈다. 다른 항목은 그대로인지 확인한다.
   async function insertAtItem(el, at, mode, frag, cleanHtml, plain, args) {
     const doc = el.ownerDocument, sel = (doc.defaultView || window).getSelection();
-    const list = blockNodes(el)[at.block - 1];
+    const list = units(el)[at.block - 1];
     if (!list || !/^(UL|OL)$/.test(list.tagName)) return err("bad_block", "블록 " + at.block + "은(는) 목록이 아닙니다. web_blocks로 다시 보세요.");
     const items = listItems(list), li = items[at.item - 1];
     if (!li) return err("bad_block", "항목 " + args.block + "이(가) 없습니다(" + at.block + ".1~" + at.block + "." + items.length + ").");
-    const beforeItems = itemTexts(el), beforeBlocks = blockNodes(el).length;
+    const beforeItems = itemTexts(el), beforeBlocks = units(el).length;
     const onlyItems = Array.from(frag.childNodes).every((c) => (c.nodeType === 3 && !c.nodeValue.trim()) || (c.tagName && /^(UL|OL|LI)$/.test(c.tagName)));
     const newLis = onlyItems ? Array.from(frag.querySelectorAll("li")).filter((x) => !x.parentElement.closest("li")) : [];
     el.focus();
@@ -867,17 +1294,26 @@
       return err("verify_failed", (lost.length ? "다른 목록 항목 " + lost.length + "개가 사라졌습니다" : "넣은 글이 보이지 않습니다")
         + ". 실행 취소(web_press Ctrl+Z)로 되돌리고 사용자에게 알리세요.", { lost: lost.slice(0, 5) });
     }
-    return { ok: true, method, verified: true, item: args.block, blocks: blockList(el).slice(0, 40), added_blocks: blockNodes(el).length - beforeBlocks };
+    return { ok: true, method, verified: true, item: args.block, blocks: blockList(el).slice(0, 40), added_blocks: units(el).length - beforeBlocks };
   }
   // 블록 안 글자 찾아 바꾸기(F5): 블록(또는 목록 항목)을 통째로 바꾸지 않고 그 글자만
-  function replace_text(args) {
+  function edNeed(args, kinds) { // 블록 도구가 쓰는 편집기(5차 G25: 블록마다·숨은 입력칸 편집기 포함). kinds: 이 동작을 할 수 있는 편집기 종류
+    const el0 = lookup(args.ref);
+    if (el0) editorOf(el0);
     const n = need(args, ["edit"]);
+    if (n.e) return n;
+    const ed = editorOf(n.el);
+    if (!ed) return { e: err("not_rich", "서식 있는 편집 영역(rich=true)에서만 씁니다." + blockedNote()) };
+    if (kinds && !kinds.includes(ed.kind)) return { e: err("unsupported", "이 편집기(" + ed.kind + ")에서는 이 동작을 하지 않습니다(아무것도 바꾸지 않음). web_insert_rich로 넣거나 사용자에게 물으세요.") };
+    return { el: n.el, ed };
+  }
+  function replace_text(args) {
+    const n = edNeed(args, ["contenteditable", "frame", "per-block"]);
     if (n.e) return n.e;
     const el = n.el;
-    if (!isRich(el)) return err("not_rich", "서식 있는 편집 영역(rich=true)에서만 씁니다.");
     const at = parseBlock(args.block), find = String(args.find || ""), repl = String(args.replace == null ? "" : args.replace);
     if (!find) return err("bad_args", "find(찾을 글자)가 비었습니다.");
-    let scope = blockNodes(el)[at.block - 1];
+    let scope = units(el)[at.block - 1];
     if (!scope) return err("bad_block", "블록 " + args.block + "이(가) 없습니다.");
     if (at.item) { scope = listItems(scope)[at.item - 1]; if (!scope) return err("bad_block", "항목 " + args.block + "이(가) 없습니다."); }
     const doc = el.ownerDocument, sel = (doc.defaultView || window).getSelection();
@@ -889,13 +1325,13 @@
         ? "찾는 글자가 여러 서식(굵게 등)에 걸쳐 있어 바꿀 수 없습니다. 더 짧게 찾거나 web_insert_rich로 그 블록만 바꾸세요." : "블록 " + args.block + "에서 '" + trim(find, 40) + "'를 찾지 못했습니다.");
     }
     if (hits.length > 1 && !args.all) return err("ambiguous", "블록 " + args.block + "에 '" + trim(find, 40) + "'가 " + hits.length + "곳 있습니다. 더 길게 찾거나 all=true로 모두 바꾸세요.");
-    const otherKeys = blockNodes(el).filter((b) => !b.contains(scope) && b !== scope).map(blockKey);
-    el.focus();
+    const otherKeys = units(el).filter((b) => !b.contains(scope) && b !== scope).map(blockKey);
+    (editRoot(hits[0][0].parentElement) || el).focus(); // 블록마다 편집기면 그 블록의 글쓰기 칸
     for (const [t, i] of hits.reverse()) {
       const r = doc.createRange(); r.setStart(t, i); r.setEnd(t, i + find.length); sel.removeAllRanges(); sel.addRange(r);
       if (repl) doc.execCommand("insertText", false, repl); else doc.execCommand("delete");
     }
-    const others = blockNodes(el).filter((b) => !b.contains(sel.anchorNode)).map(blockKey);
+    const others = units(el).filter((b) => !b.contains(sel.anchorNode)).map(blockKey);
     const intact = otherKeys.every((k) => others.includes(k));
     const now = scope.isConnected ? norm(scope.textContent) : "";
     const ok = intact && (!repl || now.includes(norm(repl)));
@@ -903,11 +1339,12 @@
       : err("verify_failed", "바꾼 뒤 확인이 맞지 않습니다(다른 블록이 바뀌었거나 새 글자가 없음). 실행 취소로 되돌리고 사용자에게 알리세요.");
   }
   function blocks(args) {
-    const n = need(args, ["edit"]);
+    const n = edNeed(args, null);
     if (n.e) return n.e;
-    if (!isRich(n.el)) return err("not_rich", "서식 있는 편집 영역(rich=true)에서만 블록을 볼 수 있습니다.");
     const list = blockList(n.el);
-    return { ok: true, blocks: list.slice(0, 120), total: list.length };
+    const res = { ok: true, blocks: list.slice(0, 120), total: list.length };
+    if (n.ed.kind !== "contenteditable") res.editor = n.ed.kind;
+    return res;
   }
   function blockKey(c) { // 블록 비교용(선택 표시 같은 겉모양 변화는 무시): 태그 + 글자 + 안의 입력칸 값
     const vals = Array.from(c.querySelectorAll("textarea,input")).map((x) => x.value).join("|");
@@ -915,9 +1352,9 @@
   }
   function removeBlock(el, node) {
     const doc = el.ownerDocument, sel = doc.getSelection();
-    const sig = blockInfo(node, blockNodes(el).indexOf(node));
-    const others = blockNodes(el).filter((c) => c !== node).map(blockKey);
-    const intact = () => { const left = blockNodes(el).map(blockKey); return left.length === others.length && others.every((o, i) => left[i] === o); };
+    const sig = blockInfo(node, units(el).indexOf(node));
+    const others = units(el).filter((c) => c !== node).map(blockKey);
+    const intact = () => { const left = units(el).map(blockKey); return left.length === others.length && others.every((o, i) => left[i] === o); };
     el.focus();
     const r = doc.createRange(); r.selectNode(node); sel.removeAllRanges(); sel.addRange(r);
     try { doc.execCommand("delete"); } catch (e) { /* 아래 확인 */ }
@@ -926,7 +1363,7 @@
       try { doc.execCommand("undo"); } catch (e) { /* 무시 */ }
     }
     if (!node.isConnected) { // 되돌리기로 원래 노드가 돌아오지 않았으면 같은 글자의 블록을 찾는다
-      const same = blockNodes(el).filter((c) => blockKey(c) === blockKey(node));
+      const same = units(el).filter((c) => blockKey(c) === blockKey(node));
       if (same.length === 1) node = same[0];
     }
     if (node.isConnected) { // 블록을 직접 뗀다(편집기에 input 이벤트로 알림)
@@ -937,30 +1374,36 @@
       : err("verify_failed", "그 블록을 지우면서 다른 블록도 바뀌었습니다. 실행 취소(Ctrl+Z)로 되돌리고 사용자에게 알리세요.");
   }
   function delete_block(args) {
-    const n = need(args, ["edit"]);
+    const n = edNeed(args, ["contenteditable", "frame"]);
     if (n.e) return n.e;
-    if (!isRich(n.el)) return err("not_rich", "서식 있는 편집 영역(rich=true)에서만 블록을 지울 수 있습니다.");
-    const bl = blockNodes(n.el), node = bl[Number(args.block) - 1];
+    const bl = units(n.el), node = bl[Number(args.block) - 1];
     if (!node) return err("bad_block", "블록 번호 " + args.block + "이(가) 없습니다(1~" + bl.length + ").");
     const before = bl.length;
     const r = removeBlock(n.el, node);
     if (!r.ok) return r;
-    return { ok: true, deleted: r.deleted, verified: blockNodes(n.el).length === before - 1, blocks: blockList(n.el).slice(0, 40) };
+    return { ok: true, deleted: r.deleted, verified: units(n.el).length === before - 1, blocks: blockList(n.el).slice(0, 40) };
   }
 
   // 그림 붙이기: 페이지 안에서 만든 DataTransfer에 그림 파일을 담아 paste 이벤트로(사용자 클립보드는 쓰지 않음)
   async function paste_image(args) {
-    const n = need(args, ["edit"]);
+    const n = edNeed(args, ["contenteditable", "frame", "per-block"]);
     if (n.e) return n.e;
     const el = n.el;
-    if (!isRich(el)) return err("not_rich", "서식 있는 편집 영역(rich=true)에만 그림을 붙일 수 있습니다.");
     const b64 = String(args.png_base64 || "");
     if (!b64 || b64.length > 15000000) return err("bad_image", "그림이 없거나 너무 큽니다.");
     const doc = el.ownerDocument, W = doc.defaultView || window, sel = W.getSelection();
-    el.focus();
-    const bl = blockNodes(el), at = args.block ? bl[Number(args.block) - 1] : null;
+    const bl = units(el), at = args.block ? bl[Number(args.block) - 1] : null;
     const r = doc.createRange();
-    if (at) caretAfter(r, at); else { r.selectNodeContents(el); r.collapse(false); }
+    let host = el;
+    if (n.ed.kind === "per-block") { // 블록마다 편집기: 그 블록(없으면 마지막 글쓰기 블록)의 글쓰기 칸 끝
+      let ce = at ? ceIn(at, true) : null;
+      for (let i = bl.length - 1; !ce && !at && i >= 0; i--) ce = ceIn(bl[i], true);
+      if (!ce) return err("unsupported", "그 블록에는 글자 커서를 둘 수 없습니다(그림 블록 등). 다른 블록 번호를 주세요.");
+      host = ce; ce.focus(); r.selectNodeContents(ce); r.collapse(false);
+    } else {
+      el.focus();
+      if (at) caretAfter(r, at); else { r.selectNodeContents(el); r.collapse(false); }
+    }
     sel.removeAllRanges(); sel.addRange(r);
     const before = el.querySelectorAll("img").length;
     const bin = atob(b64), bytes = new Uint8Array(bin.length);
@@ -971,7 +1414,7 @@
     try {
       const dt = new DataTransfer();
       dt.items.add(file);
-      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      host.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
       for (let i = 0; i < 20 && el.querySelectorAll("img").length <= before; i++) await sleep(100);
       if (el.querySelectorAll("img").length > before) method = "paste";
     } catch (e) { /* 다음 방법 */ }
@@ -1432,6 +1875,8 @@
       images: list.filter((b) => b.kind === "img" && !b.out).length, outside_blocks: list.filter((b) => b.out).length,
       blocks: page, has_more: rest.length > page.length, omitted: list.reduce((c, b) => sumUp(c, b.lost), {}), sigs: list.map(sigOf), ends: list.map((b) => b.end || 0) };
     if (res.has_more) res.next_start = rest[page.length].n;
+    const shadow = shadowSkipped(r.el);
+    if (shadow) res.shadow_skipped = shadow;
     return res;
   }
   // 서식째 옮기기(5차 G15): 블록의 보이는 부분만 복제해 HTML로 준다. 허용할 태그만 남기는 일은 워커가 한다(richclip).
@@ -1773,7 +2218,12 @@
     return out;
   }
   function pickEditRoot(args) {
-    if (args.ref != null) { const r = editRoot(lookup(args.ref)); if (r || !args.any) return r; }
+    if (args.ref != null) {
+      const el = lookup(args.ref);
+      if (el && edKind.has(el)) return null; // 블록마다·숨은 입력칸 편집기는 한 덩어리로 되돌릴 수 없어 백업하지 않는다(일부만 백업하면 되돌릴 때 틀린다)
+      const r = editRoot(el);
+      if (r || !args.any) return r;
+    }
     const a = deepActive();
     const r = a && a.nodeType === 1 && isRich(a) ? editRoot(a) : null;
     if (r || !args.any) return r;
@@ -1861,5 +2311,5 @@
 
   globalThis.__eww = { snapshot, text, fill, select, check, click, press, insert_rich, focus_info, type_sim, mouse_sim, view_info,
     blocks, delete_block, paste_image, replace_text, outline, read_blocks, file_info, node, fetch_file, pic_original, pic_prepare, pic_restore,
-    edit_backup, edit_restore, version: 14 };
+    edit_backup, edit_restore, insert_check, version: 15 };
 })();

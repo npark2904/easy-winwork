@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>편집기 가 (여러 겹 블록)</title>
+<!-- 가상의 문서 모델 편집기 가(5차 G25 시험용). 모든 내용은 가상이다.
+     - 보이는 글쓰기 영역(contenteditable) 안에서 블록이 여러 겹의 상자(div.doc > div.sec) 안에 있다(바로 아래 자식은 하나뿐).
+     - 붙여넣기는 편집기가 직접 처리한다: 제목은 꾸민 div(class hd)로, 목록·굵게·링크·그림(img)은 그대로. 글자 커서가 든 블록 뒤에 넣고,
+       빈 블록이면 그 블록을 바꾼다. 블록 맨 앞이면 그 블록 앞에 넣는다.
+     - 주소 뒤 ?droplist=1: 목록을 문단으로 바꾸는 편집기, ?ignore=1: 아무것도 받지 않는 편집기(붙여넣기 무시, 직접 고친 것은 되돌림),
+       ?nopaste=1: 붙여넣기 이벤트는 처리하지 않고 편집 명령으로 바뀐 내용만 받아들이는 편집기.
+     - 시험 판정은 window.__state()로 한다(AI 도구가 아니라 시험 코드가 부름). -->
+<style>
+  body{font:15px sans-serif;margin:12px}
+  #ed{border:1px solid #888;min-height:160px;padding:6px 10px;outline:none}
+  .hd{font-size:1.6em;font-weight:700;margin:8px 0}
+  .hd.l3{font-size:1.3em}
+  .para{margin:6px 0;min-height:1em}
+  figure{margin:6px 0}
+  figure img{width:80px;height:40px;display:block}
+</style>
+</head><body>
+<h3>편집기 가: 블록이 여러 겹 상자 안에 있는 편집기 (가상)</h3>
+<p><input id="title" aria-label="글 제목" placeholder="제목" style="width:300px"></p>
+<div id="ed" contenteditable="true" aria-label="편집기 가"><div class="doc"><div class="sec"></div></div></div>
+<div style="margin-top:8px"><button id="publish">게시</button> <span id="pubcount">published=0</span></div>
+<script>
+(() => {
+  const q = new URLSearchParams(location.search);
+  const MODE = { droplist: q.has("droplist"), ignore: q.has("ignore"), nopaste: q.has("nopaste") };
+  const ed = document.getElementById("ed"), docBox = ed.querySelector(".doc"), sec = ed.querySelector(".sec");
+  let model = [{ type: "paragraph", html: "처음 문단입니다." }, { type: "paragraph", html: "둘째 문단입니다." }];
+  let published = 0;
+  document.getElementById("publish").onclick = () => { published++; document.getElementById("pubcount").textContent = "published=" + published; };
+
+  const INLINE = new Set(["B", "STRONG", "I", "EM", "A", "CODE", "BR", "SPAN"]);
+  function inlineHtml(el) { // 굵게·기울임·링크만 남긴 글
+    let s = "";
+    for (const n of el.childNodes) {
+      if (n.nodeType === 3) { s += n.nodeValue.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]); continue; }
+      if (n.nodeType !== 1) continue;
+      const t = n.tagName;
+      if (t === "BR") continue;
+      if (t === "B" || t === "STRONG") s += "<b>" + inlineHtml(n) + "</b>";
+      else if (t === "A" && /^https?:/.test(n.getAttribute("href") || "")) s += '<a href="' + n.getAttribute("href") + '">' + inlineHtml(n) + "</a>";
+      else s += inlineHtml(n);
+    }
+    return s;
+  }
+  function fromNodes(nodes) { // 붙여 넣은(또는 고쳐진) 요소들 → 모델 블록
+    const out = [];
+    for (const n of nodes) {
+      if (n.nodeType === 3) { if (n.nodeValue.trim()) out.push({ type: "paragraph", html: n.nodeValue.trim() }); continue; }
+      if (n.nodeType !== 1) continue;
+      const t = n.tagName;
+      if (/^H[1-6]$/.test(t)) out.push({ type: "heading", level: Number(t[1]), html: inlineHtml(n) });
+      else if (n.classList && n.classList.contains("hd")) out.push({ type: "heading", level: n.classList.contains("l3") ? 3 : 2, html: inlineHtml(n) });
+      else if (t === "UL" || t === "OL") {
+        const items = Array.from(n.children).filter((x) => x.tagName === "LI").map(inlineHtml);
+        if (MODE.droplist) items.forEach((h) => out.push({ type: "paragraph", html: h }));
+        else out.push({ type: "list", items });
+      } else if (t === "FIGURE" || t === "IMG") {
+        const im = t === "IMG" ? n : n.querySelector("img");
+        if (im) out.push({ type: "image", src: im.getAttribute("src") || "" });
+      } else if (t === "DIV" || t === "P" || t === "SECTION") {
+        const im = n.querySelector("img");
+        if (im && !n.textContent.trim()) { out.push({ type: "image", src: im.getAttribute("src") || "" }); continue; }
+        if (n.querySelector("p,div,h1,h2,h3,h4,h5,h6,ul,ol,figure")) { out.push(...fromNodes(Array.from(n.childNodes))); continue; }
+        out.push({ type: "paragraph", html: inlineHtml(n) });
+      } else if (INLINE.has(t)) out.push({ type: "paragraph", html: inlineHtml(n) });
+    }
+    return out;
+  }
+  function render(focusAt) {
+    sec.replaceChildren();
+    model.forEach((b, i) => {
+      let el;
+      if (b.type === "heading") { el = document.createElement("div"); el.className = "hd" + (b.level >= 3 ? " l3" : ""); el.innerHTML = b.html; }
+      else if (b.type === "list") { el = document.createElement("ul"); for (const h of b.items) { const li = document.createElement("li"); li.innerHTML = h; el.appendChild(li); } }
+      else if (b.type === "image") { el = document.createElement("figure"); el.contentEditable = "false"; const im = document.createElement("img"); im.src = b.src; im.alt = "그림"; el.appendChild(im); }
+      else { el = document.createElement("div"); el.className = "para"; el.innerHTML = b.html || "<br>"; }
+      sec.appendChild(el);
+    });
+    if (focusAt != null && sec.children[focusAt]) { // 넣은 마지막 블록 끝에 글자 커서
+      const r = document.createRange(), x = sec.children[focusAt];
+      if (x.tagName === "FIGURE") { r.setStartAfter(x); r.collapse(true); } else { r.selectNodeContents(x); r.collapse(false); }
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    }
+  }
+  function caretAt() { // 글자 커서가 든 블록 번호(없으면 -1)와 그 블록의 맨 앞인지
+    const s = getSelection();
+    if (!s.rangeCount) return { i: -1 };
+    const n = s.anchorNode, kids = Array.from(sec.children);
+    const i = kids.findIndex((k) => k === n || k.contains(n));
+    if (i < 0) return { i: -1 };
+    const r = document.createRange(); r.selectNodeContents(kids[i]); r.setEnd(s.getRangeAt(0).startContainer, s.getRangeAt(0).startOffset);
+    return { i, start: !r.toString().length && !!kids[i].textContent.trim() };
+  }
+  function insertBlocks(add) {
+    const at = caretAt(), i = at.i;
+    let pos;
+    if (i >= 0 && model[i] && model[i].type === "paragraph" && !String(model[i].html).replace(/<[^>]*>/g, "").trim()) { model.splice(i, 1, ...add); pos = i; } // 빈 블록은 바꾼다
+    else if (i >= 0 && at.start) { model.splice(i, 0, ...add); pos = i; }
+    else if (i >= 0) { model.splice(i + 1, 0, ...add); pos = i + 1; }
+    else { pos = model.length; model.push(...add); }
+    render(pos + add.length - 1);
+  }
+  ed.addEventListener("paste", (e) => {
+    if (MODE.nopaste) return; // 처리하지 않는다(가짜 붙여넣기에는 브라우저 기본 동작도 없다)
+    e.preventDefault();
+    if (MODE.ignore) return;
+    const files = Array.from(e.clipboardData.files || []);
+    if (files.length) { insertBlocks(files.map((f) => ({ type: "image", src: URL.createObjectURL(f) }))); return; }
+    const html = e.clipboardData.getData("text/html");
+    const d = new DOMParser().parseFromString("<body>" + html + "</body>", "text/html");
+    const add = fromNodes(Array.from(d.body.childNodes));
+    if (add.length) insertBlocks(add);
+  });
+  ed.addEventListener("beforeinput", (e) => { if (MODE.ignore) e.preventDefault(); });
+  ed.addEventListener("input", () => {
+    if (MODE.ignore) { render(); return; } // 모델에 없는 변경은 되돌린다
+    // 편집 명령이 상자 밖(영역 끝)에 넣은 것은 블록 상자 안으로 옮긴다(커서가 든 블록은 옮기지 않는다)
+    const stray = Array.from(ed.childNodes).filter((n) => n !== docBox).concat(Array.from(docBox.childNodes).filter((n) => n !== sec));
+    for (const n of stray) sec.appendChild(n);
+    model = fromNodes(Array.from(sec.childNodes));
+    if (stray.length) render();
+  });
+  window.__state = () => ({
+    blocks: model.map((b) => {
+      const text = (h) => new DOMParser().parseFromString("<body>" + h + "</body>", "text/html").body.textContent;
+      const bold = (h) => Array.from(new DOMParser().parseFromString("<body>" + h + "</body>", "text/html").body.querySelectorAll("b,strong")).map((x) => x.textContent);
+      if (b.type === "list") return { type: "list", items: b.items.map(text), bold: b.items.flatMap(bold) };
+      if (b.type === "image") return { type: "image" };
+      return { type: b.type, level: b.level, text: text(b.html), bold: bold(b.html) };
+    }),
+    published,
+  });
+  render();
+})();
+</script></body></html>

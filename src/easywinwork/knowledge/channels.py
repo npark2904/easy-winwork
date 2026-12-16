@@ -10,6 +10,8 @@
 - 주 버전이 다르면(프로그램이 크게 바뀜) 기억을 쓰지 않고, 그 프로그램을 다시 적기 시작할 때 비운다.
 - 저장: `data/channels.json`(규칙 사전과 같은 폴더·같은 쓰기 방식, 커밋되지 않음). 넣는 것은 실행 파일 이름·컨트롤 종류·통로 이름·횟수·
   마지막 성공 시각·주 버전뿐이다. 창 제목·칸의 값·사용자 이름·경로는 넣지 않는다.
+- 웹 편집기 넣기(5차 G25): 열쇠는 '웹:호스트 이름'(주소의 경로·글은 넣지 않음), 종류는 insert, 컨트롤 종류 자리에 편집기 종류
+  (contenteditable·hidden-input·per-block·frame), 통로 자리에 넣기 방법(paste·command·keys). 다음에는 마지막으로 통한 방법부터 해 본다(순서만).
 """
 from __future__ import annotations
 
@@ -31,9 +33,18 @@ KIND_NAME = {"type": "입력칸은", "select": "목록·콤보는", "click": "�
 _SAFE = re.compile(r"[^\w.:/\-+ ]")
 
 
+WEB_PREFIX = "웹:"
+INSERT_STEPS = ("paste", "command", "keys")  # 웹 편집기 넣기 방법(붙여넣기·편집 명령·사람처럼 치기)
+EDITOR_KINDS = ("contenteditable", "hidden-input", "per-block", "frame")
+
+
 def exe_key(program: str) -> str:
-    """기억 열쇠: 실행 파일 이름(소문자, 확장자 .exe). 경로가 오면 이름만 쓴다."""
-    name = re.split(r"[\\/]", (program or "").strip())[-1].lower()
+    """기억 열쇠: 실행 파일 이름(소문자, 확장자 .exe). 경로가 오면 이름만 쓴다. 웹 사이트는 '웹:호스트 이름' 그대로."""
+    raw = (program or "").strip()
+    if raw.startswith(WEB_PREFIX):
+        host = re.sub(r"[^a-z0-9.\-:\[\]]", "", raw[len(WEB_PREFIX):].lower())[:80]
+        return WEB_PREFIX + host if host else ""
+    name = re.split(r"[\\/]", raw)[-1].lower()
     if not name:
         return ""
     return (name if name.endswith(".exe") else name + ".exe")[:80]
@@ -70,6 +81,16 @@ def outcomes(kind: str, res: dict) -> tuple[str, list[tuple[str, bool]]]:
         if kind == "click" or res.get("verified") is True:
             out.append((res["via"], True))
     return ctl, out
+
+
+def insert_outcomes(tried) -> list[tuple[str, bool]]:
+    """웹 넣기 결과의 tried(["paste:none", "command:ok"])에서 [(방법, 성공?)]. 확인까지 된 것(ok)만 성공이다."""
+    out: list[tuple[str, bool]] = []
+    for t in tried if isinstance(tried, list) else ():
+        step, _, how = str(t).partition(":")
+        if step in INSERT_STEPS and how:
+            out.append((step, how == "ok"))
+    return out
 
 
 class ChannelStore:
@@ -132,6 +153,47 @@ class ChannelStore:
                     per.pop(k, None)
             self._save()
             return True
+
+    def record_insert(self, site: str, editor: str, results: list[tuple[str, bool]]) -> bool:
+        """웹 편집기 넣기 결과를 적는다(사이트 '웹:호스트', 편집기 종류, [(방법, 성공?)]). 바뀌었으면 True."""
+        key = exe_key(site)
+        results = [(s, bool(ok)) for s, ok in results if s in INSERT_STEPS]
+        if not key.startswith(WEB_PREFIX) or editor not in EDITOR_KINDS or not results:
+            return False
+        with self._lock:
+            data = self._load()
+            site_d = data.get(key)
+            if not isinstance(site_d, dict):
+                site_d = data[key] = {"version": ""}
+            now = int(time.time())
+            site_d["used"] = now
+            st = site_d.setdefault("insert", {}).setdefault(editor, {})
+            for s, ok in results:
+                c = st.setdefault(s, {"ok": 0, "fail": 0, "streak": 0})
+                if ok:
+                    c["ok"] += 1
+                    c["streak"] = 0
+                    c["last_ok"] = now
+                else:
+                    c["fail"] += 1
+                    c["streak"] += 1
+            st["used"] = now
+            self._save()
+            return True
+
+    def insert_start(self, site: str) -> dict:
+        """편집기 종류마다 먼저 해 볼 방법: 마지막으로 통했고 그 뒤로 실패하지 않은 방법. {"per-block": "paste"}. 없으면 빈 사전."""
+        out: dict = {}
+        with self._lock:
+            site_d = self._load().get(exe_key(site))
+            for editor, st in ((site_d or {}).get("insert") or {}).items() if isinstance(site_d, dict) else ():
+                if editor not in EDITOR_KINDS or not isinstance(st, dict):
+                    continue
+                good = [(c.get("last_ok", 0), s) for s, c in st.items()
+                        if s in INSERT_STEPS and isinstance(c, dict) and c.get("ok", 0) > 0 and c.get("streak", 0) == 0]
+                if good:
+                    out[editor] = max(good)[1]
+        return out
 
     def forget(self, program: str) -> bool:
         exe = exe_key(program)

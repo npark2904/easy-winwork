@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>편집기 다 (프레임 안 블록마다 글쓰기)</title>
+<!-- 가상의 편집기 다(5차 G25 시험용): 같은 출처 iframe 안에서 블록마다 따로 글쓰기 칸(contenteditable)을 가진 편집기. 모든 내용은 가상이다.
+     시험 판정은 document.getElementById('fr').contentWindow.__state()로 한다. -->
+<style>body{font:15px sans-serif;margin:12px} iframe{width:640px;height:420px;border:1px solid #444}</style>
+</head><body>
+<h3>편집기 다: 프레임 안의 블록 편집기 (가상)</h3>
+<iframe id="fr" title="편집기 다 프레임" src="c-frame.html"></iframe>
+<div style="margin-top:8px"><button id="publish">게시</button></div>
+</body></html>

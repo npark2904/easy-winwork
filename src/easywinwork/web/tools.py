@@ -66,15 +66,14 @@ TOOL_SPECS = [
     ("web_screenshot", "현재 탭의 보이는 부분 그림을 찍는다(화면 캡처 전송이 허용된 경우). 글자로 부족할 때만 쓴다.", _obj({})),
     ("web_fill", "입력칸(ref)에 글자를 넣는다. 줄바꿈은 넣을 수 없다(web_press Enter). "
      "넣은 뒤 읽어서 확인한 값(verified)을 돌려준다. 비밀번호 칸은 거절된다.", _obj({"ref": I, "text": S, "approval": S}, ["ref", "text"])),
-    ("web_insert_rich", "서식 있는 편집 영역(Jira·블로그 글쓰기 편집기 등 contenteditable, snapshot에서 rich=true)에 제목·목록·표·굵게·링크·코드가 든 글을 넣는다. "
-     "html에는 h1~h6, p, ul/ol/li, table/tr/th/td, strong/em/code/pre/blockquote/a(http·mailto), br, img(data:·http·https 주소), svg(도형·선·글자)를 쓴다"
-     "(스크립트·스타일·이벤트 속성·iframe은 걸러짐). svg는 앱이 그림(PNG)으로 그려 넣는다(결과 pictures). "
-     "mode: append(끝에 덧붙임, 기본), replace(영역 전체를 바꿈), before/after(block 번호 앞/뒤), "
-     "replace_block(그 블록만, 사라진 글은 결과 replaced_text) — 번호는 web_blocks. block='3.2'(목록 항목)면 그 항목 앞/뒤(li는 같은 목록에, 그 밖은 목록을 나눔). "
-     "사용자 클립보드는 안 쓴다. 넣은 뒤 다시 읽어 구조·글자를 확인(verified, structure)하고 "
-     "안 맞으면 verify_failed(기대·실제 개수) — 그대로 게시하지 말고 알린다.",
+    ("web_insert_rich", "글쓰기 편집기(snapshot의 rich=true·maybe)에 제목·목록·표·굵게·링크·코드·그림이 든 글을 넣는다. 붙여넣기→편집 명령→치기 순으로 "
+     "해 보고 매번 다시 읽어 확인한다(일부만 들어가면 멈춤). html: h1~h6, p, ul/ol/li, table/tr/th/td, strong/em/code/pre/blockquote/a(http·mailto), "
+     "br, img, svg(앱이 그림으로 그림). 스크립트·스타일은 걸러짐. pictures: 작업 폴더 그림 이름(web_grab_image의 file·첨부 번호) 목록, 자리는 "
+     "html의 <img data-pic=\"1\">. mode: append(기본), replace(전체), before/after(block 앞/뒤), replace_block(그 블록만, 사라진 글은 replaced_text) — "
+     "번호는 web_blocks, '3.2'는 목록 항목. 클립보드는 안 쓴다. verify_failed면 missing(모자란 것)만 보충하고 같은 글을 다시 넣지 않는다.",
      _obj({"ref": I, "html": S, "mode": {"type": "string", "enum": ["append", "replace", "before", "after", "replace_block"]},
            "block": {"type": ["integer", "string"], "description": "블록 번호(3) 또는 목록 항목(\"3.2\")"},
+           "pictures": {"type": "array", "items": {"type": "string"}, "description": "작업 폴더 그림 이름"},
            "check_structure": B, "approval": S}, ["ref", "html"])),
     ("web_select", "목록(select)에서 항목을 고른다. option은 항목 이름 또는 값. 이름이 여러 개에 맞으면 오류와 함께 후보를 알려 준다.",
      _obj({"ref": I, "option": S, "approval": S}, ["ref", "option"])),
@@ -287,6 +286,7 @@ class WebToolbox:
         self._steps_resume: dict | None = None
         self._steps_moved = False  # 이번 목록에서 페이지가 바뀌었다(그 뒤 번호를 쓰는 단계는 하지 않는다)
         self._steps_url = ""  # 목록을 시작할 때의 페이지 주소. 단계 사이에 # 앞이 달라지면 번호가 낡은 것으로 본다
+        self._blocked = 0  # 마지막 훑기에서 본 다른 출처 iframe 수(편집기를 못 찾을 때 알린다)
         self._doc = None  # 마지막으로 훑은 문서의 표식(page_agent의 doc: 문서 시작 시각). 다른 문서면 번호가 1부터 다시 매겨진다
         self._steps_doc = None  # 목록을 시작할 때의 문서 표식
 
@@ -366,10 +366,10 @@ class WebToolbox:
             self.tab = act["id"]
         return {"tab": self.tab, **extra}
 
-    def _ext(self, cmd: str, _timeout: float | None = None, **args) -> dict:
-        """탭에 대한 명령. 페이지 부품이 {"ok": false, "error"}를 주면 그대로 에러로 올린다."""
+    def _ext(self, cmd: str, _timeout: float | None = None, _raw: bool = False, **args) -> dict:
+        """탭에 대한 명령. 페이지 부품이 {"ok": false, "error"}를 주면 그대로 에러로 올린다(_raw면 결과 그대로 돌려준다)."""
         res = _whole(self.bridge.request(cmd, self._tab_args(**args), **({"timeout": _timeout} if _timeout else {})))
-        if res.get("ok") is False:
+        if res.get("ok") is False and not _raw:
             e = res.get("error") or {}
             raise _Bad(_err(str(e.get("code", "page_error")), str(e.get("message", ""))))
         if res.get("url"):
@@ -462,7 +462,7 @@ class WebToolbox:
         for e in res.get("elements", []):
             self.elems[int(e["ref"])] = e
             d = {k: e[k] for k in ("ref", "kind", "label", "value", "checked", "options", "disabled", "readonly", "required",
-                                   "secret", "submit", "href", "name", "frame", "rich", "multiple", "hidden") if k in e and e[k] not in (False, None)}
+                                   "secret", "submit", "href", "name", "frame", "rich", "editor", "multiple", "hidden") if k in e and e[k] not in (False, None)}
             if e.get("kind") == "link" and e.get("label") and seen.get(e.get("label", "")) == 1:
                 d.pop("href", None)  # 글자만으로 구별되면 주소는 보내지 않는다(긴 주소가 결과의 대부분)
             if (e.get("submit") and not e.get("search")) or (e.get("kind") in ("button", "link") and is_web_danger(e.get("label", ""))) or is_danger_text(e.get("label", "")):
@@ -470,6 +470,7 @@ class WebToolbox:
             out.append(d)
         r = {"url": res.get("url"), "title": res.get("title"), "elements": out, "total": res.get("total"),
              "truncated": res.get("truncated"), "note": res.get("note")}
+        self._blocked = int(res.get("blocked_frames") or 0)
         if res.get("blocked_frames"):
             r["blocked_frames"] = res["blocked_frames"]
         return r
@@ -482,6 +483,8 @@ class WebToolbox:
         res = self._ext("text", **args)
         text = res.get("text", "")
         out = {"text": text, "url": res.get("url")}
+        if res.get("shadow_skipped"):  # 읽지 못한 열린 shadow 영역 수(읽는 범위는 그대로, 결정 대리 조건 나)
+            out["shadow_skipped"] = res["shadow_skipped"]
         off = int(res.get("offset") or 0)
         end = int(res.get("next_offset") or off + len(text))
         if res.get("has_more") or off:
@@ -520,6 +523,8 @@ class WebToolbox:
             out["outside_blocks"] = res["outside_blocks"]
         if res.get("omitted"):
             out["omitted"] = res["omitted"]
+        if res.get("shadow_skipped"):
+            out["shadow_skipped"] = res["shadow_skipped"]
         more, nxt = bool(res.get("has_more")), res.get("next_start")
         cap_b = int(max_bytes) if max_bytes else 0
         chars, size = _size(out, False) + 60, _size(out, True) + 60  # ok·has_more·next_start가 붙을 자리
@@ -638,12 +643,14 @@ class WebToolbox:
     @staticmethod
     def _blocks_html(book: dict, res: dict, parts: list, s: int, e: int, want, kref, outside) -> dict:
         """as_file: 고른 블록들의 서식(HTML)을 허용한 태그만 남겨 잇는다. 한 번에 MAX_RICH_CHARS를 넘지 않게 블록 경계에서 끊고 next를 준다.
-        그림·삽입물 블록은 서식이 없다(그림은 web_grab_image로 따로 옮긴다)."""
+        그림 블록은 자리(<img data-pic="n">)만 남긴다(그림은 web_grab_image로 받아 web_insert_rich의 pictures로 옮긴다)."""
         from ..automation import richclip as R
 
-        html, used, images, nxt = "", [], 0, None
+        html, used, images, nxt, slots = "", [], 0, None, []
         for p in parts:
             piece = R.clean_html(str(p.get("html") or ""))[0] if p.get("html") else ""
+            if p.get("kind") == "img":  # 그림 자리(5차 G25): web_grab_image로 받은 그림을 web_insert_rich의 pictures 같은 순서로 주면 이 자리에 들어간다
+                piece = '<p><img data-pic="%d"></p>' % (len(slots) + 1)
             if len(piece) > MAX_RICH_CHARS and not used:
                 return _err("too_long", "블록 %d 하나의 서식이 너무 깁니다(약 %d자 넘음). as_file 없이 글로 읽으세요." % (p["n"], MAX_RICH_CHARS))
             if len(html) + len(piece) > MAX_RICH_CHARS:
@@ -652,6 +659,8 @@ class WebToolbox:
             html += piece
             used.append(p["n"])
             images += p.get("kind") == "img"
+            if p.get("kind") == "img":
+                slots.append({"pic": len(slots) + 1, "block": p["n"]})
         if nxt is None and res.get("next"):
             nxt = {"start": int(res["next"]), "end": e}
         out: dict = {"start": used[0] if used else s, "end": used[-1] if used else e, "blocks": len(used), "images": images,
@@ -660,6 +669,8 @@ class WebToolbox:
                    for x in res.get("skipped") or [] if not nxt or x["n"] < nxt["start"]]
         if skipped:
             out["skipped_outside"] = ", ".join(skipped)
+        if slots:
+            out["pictures"] = slots[:40]
         book["cont"] = None
         if nxt:
             book["cont"] = (nxt["start"], e, res.get("mode"))
@@ -721,11 +732,14 @@ class WebToolbox:
             return _err("verify_failed", "입력한 값이 화면 값과 다릅니다.", shown=res.get("value"))
         return {"value": res.get("value"), "verified": True}
 
-    def t_insert_rich(self, ref, html, mode="append", check_structure=True, block=None, pictures=None, approval=None):
+    def t_insert_rich(self, ref, html, mode="append", check_structure=True, block=None, pictures=None, memory=None, approval=None):
+        """서식 있는 글 넣기(넣기 사다리, 5차 G25). pictures는 실행층이 만든 [{marker, png_base64, mime, label}](AI가 직접 주지 않음),
+        memory는 실행층이 통로 기억에서 준 {"host": 호스트, "start": {편집기 종류: 먼저 해 볼 방법}}(지금 탭의 호스트가 같을 때만 쓴다)."""
         self._elem(ref, ["edit"])
         e = self.elems.get(int(ref), {})
         if not e.get("rich"):
-            return _err("not_rich", "서식 있는 편집 영역이 아닙니다(snapshot에서 rich=true인 요소만). 일반 입력칸에는 web_fill을 쓰세요.")
+            return _err("not_rich", "서식 있는 편집 영역이 아닙니다(snapshot에서 rich=true인 요소만). 일반 입력칸에는 web_fill을 쓰세요."
+                        + (" " + FRAME_NOTE if self._blocked else ""))
         html = str(html)
         if len(html) > MAX_RICH_CHARS:
             return _err("too_long", "한 번에 넣을 수 있는 내용은 약 %d자까지입니다. 나눠서 넣으세요." % MAX_RICH_CHARS)
@@ -736,6 +750,8 @@ class WebToolbox:
         blk = _block_arg(block) if block is not None else None
         if block is not None and blk is None:
             return _err("bad_args", "block은 3이나 '3.2'(목록 항목)처럼 줍니다.")
+        if pictures and any(not isinstance(p, dict) or not p.get("marker") or not p.get("png_base64") for p in pictures):
+            return _err("bad_args", "pictures에는 작업 폴더의 그림 이름을 줍니다(실행층이 그림으로 바꿔 넘깁니다).")
         gone = None
         if mode == "replace_block":  # 블록을 통째로 바꾸면 그 블록의 글이 사라진다: 묻지 않고(사용자 결정), 사라진 글을 결과에 돌려준다
             cur = self._ext("blocks", ref=int(ref)).get("blocks", [])
@@ -744,21 +760,52 @@ class WebToolbox:
                 return _err("bad_block", "블록 번호 %s이(가) 없습니다. web_blocks로 다시 보세요." % blk)
             gone = {"text": str(old.get("text", ""))[:2000], "items": [x["text"] for x in old.get("items") or []][:30]}
         self._session_gate(approval)
-        extra = {"block": blk} if blk is not None else {}
-        if pictures:  # 실행층이 svg를 그려 만든 그림(자리표 → 그림). AI가 직접 주지 않는다
-            extra["pictures"] = [{"marker": str(p["marker"]), "png_base64": str(p["png_base64"])} for p in pictures][:12]
-        res = self._ext("insert_rich", ref=int(ref), html=html, mode=mode, check_structure=bool(check_structure), **extra)
+        extra: dict = {"block": blk} if blk is not None else {}
+        labels: dict = {}
+        if pictures:  # 자리표 → 그림(실행층이 작업 폴더 그림·svg에서 만든 것)
+            extra["pictures"] = [{"marker": str(p["marker"]), "png_base64": str(p["png_base64"]), "mime": str(p.get("mime") or "image/png")}
+                                 for p in pictures][:12]
+            labels = {str(p["marker"]): p.get("label", p["marker"]) for p in pictures}
+        host = _host(self.last_url)
+        if isinstance(memory, dict) and isinstance(memory.get("start"), dict) and host and str(memory.get("host") or "") == host:
+            extra["first"] = {str(k): str(v) for k, v in memory["start"].items()}  # 이 사이트 이 종류 편집기에서 통했던 방법부터(순서만)
+        wait = 25.0 + 3.0 * len(extra.get("pictures") or [])
+        res = self._ext("insert_rich", wait, True, ref=int(ref), html=html, mode=mode, check_structure=bool(check_structure),
+                        keys=self.real_input, **extra)
+        if res.get("need_keys"):  # 사람처럼 치기: 페이지가 자리를 잡아 두었다. 진짜 입력(Input.insertText, 페이지 안 입력)으로 치고 페이지가 다시 판단한다
+            fi = self._ext("focus_info", _raw=True)
+            if fi.get("ok") is not False and not fi.get("secret") and fi.get("tag") != "body":  # 그새 포커스가 비밀번호 칸·빈 곳으로 갔으면 치지 않는다
+                self._ext("input_text", text=str(res.get("text") or ""))
+            res = self._ext("insert_check", wait, True, token=str(res.get("token") or ""))
+        meta = {k: res.get(k) for k in ("tried", "editor") if res.get(k)}
+        host = _host(self.last_url) or host
+        if host:
+            meta["host"] = host  # 실행층이 통로 기억에 쓰고 AI에게는 빼서 준다(주소·글은 기억하지 않는다)
+        if res.get("ok") is False:
+            er = res.get("error") or {}
+            return _err(str(er.get("code", "page_error")), str(er.get("message", "")), **meta)
         st = res.get("structure") or {}
-        more = {k: res[k] for k in ("pictures", "placed_at_end") if res.get(k)}
+        more: dict = {k: res[k] for k in ("placed_at_end",) if res.get(k)}
+        pics = res.get("pictures")
+        if isinstance(pics, dict):
+            more["pictures"] = {"placed": pics.get("placed", 0), "missed": [labels.get(m, m) for m in pics.get("missed") or []]}
+            if pics.get("misplaced"):
+                more["pictures"]["misplaced"] = [labels.get(m, m) for m in pics["misplaced"]]
+        missing = [_missing_item(x, labels) for x in res.get("missing") or [] if isinstance(x, dict)]
+        if missing:
+            more["missing"] = missing
         if gone is not None:
             more["replaced_text"] = gone  # 통째로 바꾼 블록의 이전 글(잘못 지웠으면 이것으로 되살린다)
         if res.get("verified") is False:
-            why = ", ".join(st.get("mismatch") or [])
-            if (res.get("pictures") or {}).get("missed"):
-                why += "; 그림 %d개를 넣지 못해 자리표 글자(%s)가 남음" % (len(res["pictures"]["missed"]), ", ".join(res["pictures"]["missed"][:3]))
-            return _err("verify_failed", "넣었지만 구조가 기대와 다릅니다(%s). 게시하지 말고 사용자에게 알리세요." % why,
-                        method=res.get("method"), structure=st, **more)
-        out = {"method": res.get("method"), "verified": True, "structure": st, "inserted_chars": res.get("inserted_chars"), **more}
+            why = ", ".join(_missing_name(x) for x in missing) or ", ".join(STRUCT_NAMES.get(k, k) for k in st.get("mismatch") or [])
+            if res.get("inserted") == "partial":
+                msg = ("일부만 들어갔습니다(%s). 다른 방법으로 다시 넣지 않았습니다(두 번 들어감). 같은 글을 다시 넣지 말고 "
+                       "web_blocks로 들어간 것을 확인해 사용자에게 알리세요." % (why or "글이 다 보이지 않음"))
+            else:
+                msg = ("넣었지만 구조가 기대와 다릅니다(%s). 같은 글을 다시 넣지 말고(두 번 들어감) missing만 보충하거나, "
+                       "게시하지 말고 사용자에게 알리세요." % (why or "구조 수가 다름"))
+            return _err("verify_failed", msg, method=res.get("method"), structure=st, text_present=bool(res.get("text_present")), **more, **meta)
+        out = {"method": res.get("method"), "verified": True, "structure": st, "inserted_chars": res.get("inserted_chars"), **more, **meta}
         if res.get("placed_at_end"):
             out["note"] = "지정한 블록 자리를 잡지 못해 편집 영역 끝에 넣었습니다. web_blocks로 위치를 확인하세요."
         if res.get("blocks"):
@@ -913,7 +960,10 @@ class WebToolbox:
     def t_blocks(self, ref):
         self._elem(ref, ["edit"])
         res = self._ext("blocks", ref=int(ref))
-        return {"blocks": res.get("blocks", []), "total": res.get("total")}
+        out = {"blocks": res.get("blocks", []), "total": res.get("total")}
+        if res.get("editor"):  # 보이는 영역과 입력칸이 따로(hidden-input)·블록마다 글쓰기 칸(per-block)이면 알린다(5차 G25)
+            out["editor"] = res["editor"]
+        return out
 
     def t_replace_text(self, ref, block, find, replace, all=False, approval=None):  # noqa: A002
         self._elem(ref, ["edit"])
@@ -926,8 +976,11 @@ class WebToolbox:
 
     def t_delete_block(self, ref, block, approval=None):
         self._elem(ref, ["edit"])
+        if not isinstance(_block_arg(block), int):
+            return _err("bad_args", "web_delete_block은 블록 번호(정수, web_blocks의 block)로 지웁니다. 목록 항목('3.2')은 지우지 않습니다: "
+                        "항목 글은 web_replace_text로 고치고, 목록 전체를 지우려면 그 블록 번호를 주세요.")
         self._session_gate(approval)
-        res = self._ext("delete_block", ref=int(ref), block=int(block))
+        res = self._ext("delete_block", ref=int(ref), block=int(_block_arg(block)))
         return {"deleted": res.get("deleted"), "verified": bool(res.get("verified")), "blocks": res.get("blocks", [])}
 
     def t_paste_image(self, ref, png_base64=None, block=None, mime="image/png", approval=None, **_ignored):
@@ -1461,6 +1514,36 @@ class WebToolbox:
 
 
 BACKUP_WAIT = 4.5  # 편집 전 백업을 읽을 때 페이지 응답을 기다리는 상한(초)
+FRAME_NOTE = "편집기가 다른 출처 프레임 안에 있을 수 있어 이 도구로는 넣을 수 없습니다. 사용자에게 알리고 멈추세요."
+MISSING_NAMES = {"bold": "굵게", "heading_levels": "제목 단계", "pictures": "그림", "picture_position": "그림 자리"}
+
+
+def _host(url) -> str:
+    """주소의 호스트 이름(소문자). 통로 기억은 이것만 쓴다(경로·글은 쓰지 않는다)."""
+    from urllib.parse import urlparse
+
+    try:
+        return (urlparse(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _missing_item(x: dict, labels: dict) -> dict:
+    """페이지의 모자란 것 하나를 AI용으로: 그림 자리표는 그림 번호(pictures의 몇 번째)·도형 번호로 바꾼다."""
+    out = {k: v for k, v in x.items() if k != "markers"}
+    if "markers" in x:
+        out["pictures"] = [labels.get(m, m) for m in x.get("markers") or []]
+    return out
+
+
+def _missing_name(x: dict) -> str:
+    what = str(x.get("what", ""))
+    name = STRUCT_NAMES.get(what) or MISSING_NAMES.get(what) or what
+    if "pictures" in x:
+        return "%s %s" % (name, ", ".join(str(p) for p in x["pictures"][:5]))
+    if isinstance(x.get("expected"), int) and isinstance(x.get("actual"), int):
+        return "%s %d개 중 %d개" % (name, x["expected"], x["actual"])
+    return name
 
 
 def _flat(s: str) -> str:

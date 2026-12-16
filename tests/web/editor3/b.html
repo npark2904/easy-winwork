@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>편집기 나 (숨은 입력칸)</title>
+<!-- 가상의 편집기 나(5차 G25 시험용). 모든 내용은 가상이다.
+     - 보이는 글 영역은 글쓰기가 꺼진 div다(편집 명령이 듣지 않음). 입력은 화면 밖의 아주 작은 투명 textarea가 받는다(코드 편집기·일부 블로그 편집기 방식).
+     - 글 영역을 누르면 편집기가 그 textarea에 포커스를 준다. 붙여넣기(HTML)와 글자 입력을 문서 모델로 받아 글 영역을 다시 그린다.
+     - 주소 뒤 ?ignore=1: 아무것도 받지 않는 편집기. ?typed=1: 붙여넣기는 받지 않고, 글자 입력은 입력 직전 알림(beforeinput)으로만 받는 편집기
+       (브라우저가 편집 명령에는 이 알림을 보내지 않으므로 사람처럼 친 글자만 들어간다).
+     - 시험 판정은 window.__state()로 한다. -->
+<style>
+  body{font:15px sans-serif;margin:12px}
+  .surface{position:relative;border:1px solid #888;min-height:160px;padding:6px 10px;cursor:text}
+  .sink{position:absolute;left:-9999px;top:0;width:1px;height:1px;opacity:0;border:0;padding:0}
+  .view h2{font-size:1.4em;margin:8px 0}
+  .view p{margin:6px 0}
+  .view img{width:80px;height:40px}
+</style>
+</head><body>
+<h3>편집기 나: 보이는 영역과 입력칸이 따로인 편집기 (가상)</h3>
+<div id="ed2" class="surface" aria-label="편집기 나">
+  <textarea class="sink" aria-label="입력 받는 곳" autocomplete="off" spellcheck="false"></textarea>
+  <div class="view"></div>
+</div>
+<div style="margin-top:8px"><button id="publish">게시</button></div>
+<script>
+(() => {
+  const IGNORE = new URLSearchParams(location.search).has("ignore"), TYPED = new URLSearchParams(location.search).has("typed");
+  let cur = null; // 사람처럼 치는 중인 줄(typed)
+  const surface = document.getElementById("ed2"), sink = surface.querySelector(".sink"), view = surface.querySelector(".view");
+  let model = [{ type: "paragraph", html: "처음 문단입니다." }];
+  const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+  function inlineHtml(el) {
+    let s = "";
+    for (const n of el.childNodes) {
+      if (n.nodeType === 3) { s += esc(n.nodeValue); continue; }
+      if (n.nodeType !== 1) continue;
+      if (n.tagName === "B" || n.tagName === "STRONG") s += "<strong>" + inlineHtml(n) + "</strong>";
+      else if (n.tagName === "A" && /^https?:/.test(n.getAttribute("href") || "")) s += '<a href="' + n.getAttribute("href") + '">' + inlineHtml(n) + "</a>";
+      else if (n.tagName !== "IMG") s += inlineHtml(n);
+    }
+    return s;
+  }
+  function fromNodes(nodes) {
+    const out = [];
+    for (const n of nodes) {
+      if (n.nodeType === 3) { if (n.nodeValue.trim()) out.push({ type: "paragraph", html: esc(n.nodeValue.trim()) }); continue; }
+      if (n.nodeType !== 1) continue;
+      const t = n.tagName;
+      if (/^H[1-6]$/.test(t)) out.push({ type: "heading", level: Number(t[1]), html: inlineHtml(n) });
+      else if (t === "UL" || t === "OL") out.push({ type: "list", items: Array.from(n.children).filter((x) => x.tagName === "LI").map(inlineHtml) });
+      else if (t === "IMG") out.push({ type: "image", src: n.getAttribute("src") || "" });
+      else if (t === "P" || t === "DIV") {
+        for (const im of n.querySelectorAll("img")) if (/^data:image\//.test(im.getAttribute("src") || "")) out.push({ type: "image", src: im.getAttribute("src") });
+        if (n.textContent.trim()) out.push({ type: "paragraph", html: inlineHtml(n) });
+      }
+    }
+    return out;
+  }
+  function render() {
+    view.replaceChildren();
+    for (const b of cur === null ? model : model.concat([{ type: "paragraph", html: esc(cur) }])) {
+      let el;
+      if (b.type === "heading") { el = document.createElement("h" + b.level); el.innerHTML = b.html; }
+      else if (b.type === "list") { el = document.createElement("ul"); for (const h of b.items) { const li = document.createElement("li"); li.innerHTML = h; el.appendChild(li); } }
+      else if (b.type === "image") { el = document.createElement("p"); const im = document.createElement("img"); im.src = b.src; im.alt = "그림"; el.appendChild(im); }
+      else { el = document.createElement("p"); el.innerHTML = b.html; }
+      view.appendChild(el);
+    }
+  }
+  surface.addEventListener("mousedown", (e) => { e.preventDefault(); sink.focus(); }); // 글 영역을 누르면 숨은 입력칸이 글자를 받는다
+  sink.addEventListener("beforeinput", (e) => {
+    if (!TYPED) return;
+    e.preventDefault();
+    if (e.inputType === "insertText" && e.data) cur = (cur || "") + e.data;
+    else if (/^insert(LineBreak|Paragraph)$/.test(e.inputType) && cur !== null) { model.push({ type: "paragraph", html: esc(cur) }); cur = null; }
+    render();
+  });
+  sink.addEventListener("paste", (e) => {
+    e.preventDefault();
+    if (IGNORE || TYPED) return;
+    const html = e.clipboardData.getData("text/html");
+    if (html) {
+      model.push(...fromNodes(Array.from(new DOMParser().parseFromString("<body>" + html + "</body>", "text/html").body.childNodes)));
+    } else {
+      for (const ln of (e.clipboardData.getData("text/plain") || "").split("\n")) if (ln.trim()) model.push({ type: "paragraph", html: esc(ln) });
+    }
+    render();
+  });
+  sink.addEventListener("input", () => {
+    if (IGNORE || TYPED) { sink.value = ""; return; } // typed: 알림 없이 바뀐 것(편집 명령)은 받지 않는다
+    for (const ln of sink.value.split("\n")) if (ln.trim()) model.push({ type: "paragraph", html: esc(ln) });
+    sink.value = "";
+    render();
+  });
+  window.__state = () => ({
+    blocks: (cur === null ? model : model.concat([{ type: "paragraph", html: esc(cur) }])).map((b) => {
+      const body = (h) => new DOMParser().parseFromString("<body>" + h + "</body>", "text/html").body;
+      if (b.type === "list") return { type: "list", items: b.items.map((h) => body(h).textContent), bold: b.items.flatMap((h) => Array.from(body(h).querySelectorAll("strong")).map((x) => x.textContent)) };
+      if (b.type === "image") return { type: "image" };
+      return { type: b.type, level: b.level, text: body(b.html).textContent, bold: Array.from(body(b.html).querySelectorAll("strong")).map((x) => x.textContent) };
+    }),
+    focused: document.activeElement === sink,
+  });
+  render();
+})();
+</script></body></html>
