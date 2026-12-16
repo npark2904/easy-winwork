@@ -7,15 +7,18 @@
  * 모든 함수는 JSON으로 보낼 수 있는 값만 돌려준다: { ok: true, ... } 또는 { ok: false, error: { code, message } }.
  */
 (() => {
-  if (globalThis.__eww) return;
+  if (globalThis.__eww && globalThis.__eww.version >= 7) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
   const refOf = new WeakMap(); // 요소 → 번호(같은 요소는 다시 훑어도 같은 번호)
   const byRef = new Map(); // 번호 → WeakRef(요소)
   let nextRef = 1;
 
   const err = (code, message) => ({ ok: false, error: { code, message } });
+  // 글을 자를 자리: 이모지 같은 글자는 두 칸(대리 쌍)을 차지하므로 그 한가운데면 한 칸 앞으로 옮긴다(반쪽 글자는 받는 쪽에서 깨진다)
+  const cutAt = (s, i) => (i > 0 && i < s.length && /[\uD800-\uDBFF]/.test(s[i - 1]) && /[\uDC00-\uDFFF]/.test(s[i]) ? i - 1 : i);
+  const head = (s, n) => s.slice(0, cutAt(s, n));
   const trim = (s, n) => {
     s = (s == null ? "" : String(s)).replace(/\s+/g, " ").trim();
-    return s.length > n ? s.slice(0, n - 1) + "…" : s;
+    return s.length > n ? head(s, n - 1) + "…" : s;
   };
 
   const SELECTOR = [
@@ -215,23 +218,37 @@
 
   function text(args = {}) {
     const max = Math.max(100, Math.min(8000, Number(args.max) || 4000));
-    const offset = Math.max(0, Number(args.offset) || 0);
+    let offset = Math.max(0, Number(args.offset) || 0);
     let el = document.body;
     if (args.ref != null) {
       el = lookup(args.ref);
       if (!el) return err("stale_ref", "그 번호의 요소가 사라졌습니다. web_snapshot을 다시 부르세요.");
       if (isSecret(el)) return err("secret", "비밀번호 칸은 읽지 않습니다.");
     }
-    const all = 1e7; // 전체 글자 수를 알려면 먼저 다 모은 뒤 자른다
-    let full = trim(el.innerText || el.textContent || "", all);
+    let full = plainLines(el); // 전체 글자 수를 알려면 먼저 다 모은 뒤 자른다
     if (args.ref == null) { // 페이지 전체를 읽을 때는 같은 출처 iframe의 글도 붙인다
       for (const f of allDocs().docs.slice(1)) {
-        const b = f.doc.body;
-        if (b) full += " [프레임 " + f.frame + "] " + trim(b.innerText || b.textContent || "", all);
+        const t = f.doc.body ? plainLines(f.doc.body) : "";
+        if (t) full += (full ? "\n" : "") + "[프레임 " + f.frame + "]\n" + t;
       }
     }
-    const t = full.slice(offset, offset + max);
-    return { ok: true, text: t, url: location.href, offset, total_chars: full.length, has_more: offset + t.length < full.length };
+    if (args.has != null) { // 이 글이 있는지만 본다(web_wait): 자르지 않은 페이지 전체에서, 줄바꿈·공백 차이는 보지 않고
+      const flat = (x) => String(x).replace(/\s+/g, " ").trim();
+      return { ok: true, url: location.href, total_chars: full.length, has: flat(full).includes(flat(args.has)) };
+    }
+    offset = cutAt(full, offset);
+    // 이어 읽기에 빠지는 곳이 없게: 줄(블록) 끝에서 끊고, 돌려준 글은 full의 offset~next_offset 그대로다(이어 붙이면 전체와 같다)
+    let end = Math.min(full.length, offset + max);
+    if (end < full.length) {
+      if (full[end] === "\n") end += 1;
+      else { const nl = full.lastIndexOf("\n", end - 1); end = nl > offset ? nl + 1 : cutAt(full, end); }
+    }
+    return { ok: true, text: full.slice(offset, end), url: location.href, offset, total_chars: full.length, has_more: end < full.length, next_offset: end };
+  }
+  // 블록 사이의 줄바꿈을 남긴 글: 줄 안의 공백은 한 칸으로 줄이고 빈 줄은 뺀다(표의 칸 사이 탭은 남긴다)
+  function plainLines(el) {
+    return String(el.innerText || el.textContent || "").split(/\r?\n/)
+      .map((ln) => ln.replace(/[  \f\v]+/g, " ").replace(/ ?\t ?/g, "\t").replace(/^[ \t]+|[ \t]+$/g, "")).filter(Boolean).join("\n");
   }
 
   function need(args, kinds) {
@@ -487,7 +504,7 @@
           const u = (ch.getAttribute("src") || "").trim();
           if (!/^(https?:|data:image\/(png|jpeg|gif|webp|svg\+xml);)/i.test(u)) continue;
           const im = src.createElement("img"); im.setAttribute("src", u);
-          for (const a of ["alt", "width", "height"]) if (ch.getAttribute(a)) im.setAttribute(a, ch.getAttribute(a).slice(0, 200));
+          for (const a of ["alt", "width", "height"]) if (ch.getAttribute(a)) im.setAttribute(a, head(ch.getAttribute(a), 200));
           to.appendChild(im); continue;
         }
         if (!KEEP.has(ch.tagName)) { walk(ch, to); continue; }
@@ -902,6 +919,489 @@
     return { ok: true, method, verified: true, images: el.querySelectorAll("img").length - before };
   }
 
+  // ---- 원본 글을 구조로 읽기(G24: web_outline·web_read_blocks) ------------------------------------------
+  // 페이지(또는 요소)를 블록(제목·문단·목록·표·인용·코드·그림)으로 나눠 문서 순서대로 번호를 붙인다. 읽기만 하고 페이지를 바꾸지 않는다.
+  // 특정 사이트 규칙은 없다. 본문 밖(메뉴·광고·댓글·떠 있는 것)은 의미 태그·역할, 이름표와 id·class 낱말, 고정 위치,
+  // 첫 제목 앞의 링크 덩어리로만 가린다. 페이지의 글·속성은 데이터로만 쓴다.
+  const PIC_MIN = 32; // 이보다 작은 그림(아이콘·이모티콘)은 그림 블록으로 세지 않는다
+  const O_DROP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "TITLE", "META", "LINK", "INPUT", "TEXTAREA", "SELECT", "BUTTON",
+    "OPTION", "DATALIST", "AUDIO", "MAP", "AREA", "HR", "PROGRESS", "METER", "SOURCE", "TRACK"]);
+  const O_BLOCKS = "p,div,h1,h2,h3,h4,h5,h6,ul,ol,dl,li,table,blockquote,pre,section,article,figure,figcaption,header,footer,nav,aside,main,"
+    + "form,fieldset,details,address,iframe,video";
+  const O_RICH = "h1,h2,h3,h4,h5,h6,table,pre,blockquote,figure,iframe,video"; // 이런 것이 든 목록·표·인용은 통로로 보고 안을 따로 나눈다
+  const O_HEAD = "h1,h2,h3,h4,h5,h6,[role=heading]";
+  const O_APART = /^(ad|fixed|popup)$/; // 앞뒤 글과 이어지지 않는 덩어리(제목 바로 뒤에 있어도 그 제목의 글이 아니다)
+  const LINK_MAX = 2000; // 이보다 긴 주소는 잘라 주지 않고(잘린 주소는 틀린 주소다) 떼고 글만 적는다. 뗀 수는 omitted로 알린다
+  // 제목 옆에 붙는 편집·복사 같은 도구 단추의 이름. 제목 안의 다른 단추 글은 제목의 글이다(눌러 펼치는 질문 목록 등)
+  const O_TOOL = new RegExp("^[\\[(]?\\s*(?:(?:이|내용|원본|링크|주소|코드|제목|구역|문단)\\s*)*(?:편집|수정|삭제|복사|공유|링크|고정|접기|펼치기|더\\s*보기|닫기|열기|숨기기|보이기|인쇄|신고|위로)"
+    + "(?:하기)?\\s*[\\])]?$|^[\\[(]?\\s*(?:edit|copy|share|link|permalink|delete|remove|pin|expand|collapse|toggle|show|hide|more|close|open|print|report|top)"
+    + "(?: (?:this|source|section|link|code|more|less|all|to top))*\\s*[\\])]?$|^[#¶§+×✕✎⋮…−-]$", "i");
+  const O_AD = new Set(["ad", "ads", "advert", "adverts", "advertisement", "advertising", "adsense", "adsbygoogle", "adbox", "adslot",
+    "sponsor", "sponsored", "sponsors"]);
+  const O_COMMENT = new Set(["comment", "comments", "reply", "replies"]);
+  const O_NAV = new Set(["nav", "navbar", "navigation", "menu", "menubar", "gnb", "lnb", "snb", "breadcrumb", "breadcrumbs"]);
+  const O_SIDE = new Set(["sidebar"]);
+  const O_FOOT = new Set(["footer"]);
+  // 'has-sidebar'·'menu-open'·'ad-free'처럼 상태를 적은 이름은 덩어리 이름이 아니다
+  const O_STATE = new Set(["has", "with", "no", "without", "open", "opened", "close", "closed", "toggle", "active", "hidden", "show", "free",
+    "enabled", "disabled", "is", "on", "off"]);
+  const styleOf = (el) => (el.ownerDocument.defaultView || window).getComputedStyle(el);
+  const isBold = (st) => parseInt(st.fontWeight, 10) >= 600;
+  const keepsLines = (st) => /^(pre|break-spaces)/.test(st.whiteSpace);
+  const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+  const sigOf = (b) => hash(b.kind + "|" + (b.plain || "")); // 블록 하나의 지문(종류 + 글). 번호가 같은 블록인지 다시 볼 때 쓴다
+
+  function shown(el, st) { // 그려지는 요소인가(display:none·visibility:hidden·접힌 details 안은 아니다)
+    if (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false;
+    if (st.display === "contents") return true;
+    return el.getClientRects().length > 0 && (!el.checkVisibility || el.checkVisibility()); // 접힌 details 안은 크기가 있어도 그려지지 않는다
+  }
+  function kids(el, st) { // 그려지는 자식들: 접힌 details는 이름(summary)만, 그리기를 끈 상자(content-visibility:hidden)는 없음
+    if (st.contentVisibility === "hidden") return [];
+    if (el.tagName !== "DETAILS" || el.open) return Array.from(el.childNodes);
+    const name = el.querySelector(":scope > summary");
+    return name ? [name] : [];
+  }
+  // 글로 싣지 않는 요소인가. 단추는 싣지 않지만, 제목·summary 안의 단추 글은 그 제목의 글이고(도구 단추만 뺀다), 제목을 품은 단추는 통로로 본다
+  function dropped(el, tag) {
+    if (tag !== "BUTTON") return O_DROP.has(tag);
+    if (el.querySelector(O_HEAD)) return false;
+    const host = el.closest(O_HEAD + ",summary");
+    if (!host) return true;
+    const t = trim(el.innerText, 200);
+    return O_TOOL.test(t) && t !== trim(host.innerText, 200);
+  }
+  // 이 안에서 글로 싣지 못한 것의 수: 단추 글, 너무 길어 뗀 링크 주소, 소리. 빠진 것이 있으면 결과의 omitted로 알린다
+  function losses(nodes, link) {
+    const c = {}, SEL = "button,a[href],audio", add = (k) => { c[k] = (c[k] || 0) + 1; };
+    const look = (x) => {
+      const tag = x.tagName.toUpperCase();
+      const k = tag === "BUTTON" ? dropped(x, tag) && "buttons" : tag === "AUDIO" ? "audio" : linkUrl(x).length > LINK_MAX && "links";
+      if (k && shown(x, styleOf(x)) && (k === "audio" || String(x.innerText || "").trim() || Array.from(x.querySelectorAll("img,svg,canvas")).some(picInfo))) add(k);
+    };
+    for (const n of nodes) {
+      if (n.nodeType !== 1) continue;
+      if (n.matches(SEL)) look(n);
+      n.querySelectorAll(SEL).forEach(look);
+    }
+    if (link && linkUrl(link).length > LINK_MAX) add("links");
+    return c;
+  }
+  const sumUp = (to, c) => { for (const k of Object.keys(c || {})) to[k] = (to[k] || 0) + c[k]; return to; };
+  function picInfo(el) { // 그림 블록으로 셀 요소면 {tag, w, h, alt, pending}, 아니면 null
+    const tag = el.localName;
+    if (tag !== "img" && tag !== "svg" && tag !== "canvas") return null;
+    const r = el.getBoundingClientRect(), w = Math.round(r.width), h = Math.round(r.height);
+    const svgTitle = tag === "svg" ? el.querySelector(":scope > title") : null;
+    const alt = trim(tag === "img" ? el.getAttribute("alt") || el.getAttribute("title") || ""
+      : el.getAttribute("aria-label") || (svgTitle ? svgTitle.textContent : ""), 60);
+    if (w >= PIC_MIN && h >= PIC_MIN) return { tag, w, h, alt };
+    if (tag !== "img" || !el.getClientRects().length) return null;
+    // 늦게 불러오는 그림: 아직 주소를 받지 못해 자리가 작아도 그림으로 센다(속성에 적힌 크기가 아이콘만 하면 빼고)
+    const later = ["data-src", "data-lazy-src", "data-original"].map((a) => el.getAttribute(a)).find(Boolean);
+    const pending = (later && later !== el.getAttribute("src")) || (el.getAttribute("loading") === "lazy" && !el.complete);
+    const aw = parseInt(el.getAttribute("width"), 10) || 0, ah = parseInt(el.getAttribute("height"), 10) || 0;
+    if (!pending || (aw && aw < PIC_MIN) || (ah && ah < PIC_MIN)) return null;
+    return { tag, w: aw, h: ah, alt, pending: true };
+  }
+  function linkUrl(el) { // 링크 주소(http·https·mailto만. 같은 글 안의 자리 링크는 뺀다)
+    try {
+      const u = new URL(el.href), here = el.ownerDocument.location;
+      if (!/^(https?|mailto):$/.test(u.protocol)) return "";
+      if (u.hash && u.origin + u.pathname + u.search === here.origin + here.pathname + here.search) return "";
+      return u.href;
+    } catch (e) { return ""; }
+  }
+  function linkOf(el) { const u = linkUrl(el); return u.length > LINK_MAX ? "" : u; } // 글에 적을 주소
+  // 글 조각으로 푼다: {t, b(굵게), a(링크 주소), c(코드), l(링크 안)} 또는 {nl: 1}(줄바꿈). base는 블록 자체가 굵은 글인지
+  function inlineSegs(nodes, pre, base, link) {
+    const segs = [];
+    (function walk(list, m) {
+      for (const n of list) {
+        if (n.nodeType === 3) {
+          if (m.pre) n.nodeValue.split("\n").forEach((ln, k) => { if (k) segs.push({ nl: 1 }); if (ln) segs.push({ t: ln, b: m.b, a: m.a, c: m.c, l: m.l }); });
+          else if (n.nodeValue) segs.push({ t: n.nodeValue.replace(/\s+/g, " "), b: m.b, a: m.a, c: m.c, l: m.l });
+          continue;
+        }
+        if (n.nodeType !== 1) continue;
+        const tag = n.tagName.toUpperCase();
+        if (tag === "BR") { segs.push({ nl: 1 }); continue; }
+        if (dropped(n, tag) || /^(IMG|SVG|CANVAS|IFRAME|FRAME|VIDEO|OBJECT|EMBED)$/.test(tag)) continue; // 글 속의 작은 그림은 싣지 않는다
+        const st = styleOf(n);
+        if (st.display === "none" || st.visibility === "hidden") continue;
+        const blk = !/^(inline|contents|ruby)/.test(st.display), link = tag === "A" && n.hasAttribute("href");
+        if (blk) segs.push({ nl: 1 });
+        walk(kids(n, st), { pre: keepsLines(st), b: m.b || (!base && isBold(st)), a: m.a || (link ? linkOf(n) : ""), l: m.l || link,
+          c: m.c || tag === "CODE" || tag === "KBD" || tag === "SAMP" });
+        if (blk) segs.push({ nl: 1 });
+      }
+    })(nodes, { pre: !!pre, b: false, a: link ? linkOf(link) : "", c: false, l: !!link });
+    return segs;
+  }
+  function segsText(segs, md) { // 조각을 글로. md면 굵게(**)·링크([글](주소))·코드(`) 표시를 넣는다
+    let out = "";
+    for (let i = 0; i < segs.length;) {
+      const s = segs[i];
+      if (s.nl) { out += "\n"; i++; continue; }
+      let t = s.t, j = i + 1;
+      while (j < segs.length && !segs[j].nl && segs[j].b === s.b && segs[j].a === s.a && segs[j].c === s.c) t += segs[j++].t;
+      i = j;
+      const core = t.trim();
+      if (!md || !core || !(s.b || s.a || s.c)) { out += t; continue; }
+      let w = s.c ? "`" + core + "`" : core;
+      if (s.b) w = "**" + w + "**";
+      if (s.a) w = "[" + w + "](" + s.a + ")";
+      out += (/^\s/.test(t) ? " " : "") + w + (/\s$/.test(t) ? " " : "");
+    }
+    return out.split("\n").map((ln) => ln.replace(/[ \t ]+/g, " ").trim()).filter(Boolean).join("\n");
+  }
+  function linkStat(segs) { // 글 가운데 링크가 차지하는 양(메뉴처럼 링크뿐인 덩어리를 알아보는 데 쓴다)
+    let n = 0, chars = 0, total = 0, prev = false;
+    for (const s of segs) {
+      if (s.nl) { prev = false; continue; }
+      const k = s.t.replace(/\s+/g, "").length;
+      total += k;
+      if (s.l) { chars += k; if (!prev && k) n++; }
+      if (k) prev = !!s.l;
+    }
+    return { n, chars, total };
+  }
+  const isList = (n) => /^(UL|OL)$/.test(n.tagName);
+  function listLines(list, md, depth, keep) { // 목록의 줄들. md면 '- '·'1. ' 표시와 들여쓰기를 넣는다. 숨긴 항목·숨긴 안쪽 목록은 뺀다
+    const lines = [], ordered = list.tagName === "OL", pad = "  ".repeat(depth);
+    let k = parseInt(list.getAttribute("start"), 10) || 1;
+    const put = (nodes, st, mark) => {
+      const segs = inlineSegs(nodes, keepsLines(st), isBold(st));
+      if (keep) { for (const s of segs) keep.push(s); keep.push({ nl: 1 }); }
+      const t = segsText(segs, md);
+      if (t) lines.push(md ? pad + mark + t.replace(/\n/g, "\n" + pad + (mark ? "  " : "")) : t);
+    };
+    const sub = (n) => { for (const ln of listLines(n, md, depth + 1, keep)) lines.push(ln); };
+    for (const n of Array.from(list.childNodes)) {
+      if (n.nodeType === 3 && n.nodeValue.trim()) put([n], styleOf(list), "");
+      if (n.nodeType !== 1) continue;
+      const st = styleOf(n);
+      if (!shown(n, st)) continue;
+      if (isList(n)) { sub(n); continue; } // 목록 바로 아래의 목록(편집기의 들여쓰기가 이렇게 만든다): 앞 항목의 안쪽 목록
+      if (n.tagName !== "LI") { put([n], st, ""); continue; } // 항목 사이에 놓인 글
+      put(Array.from(n.childNodes).filter((x) => !(x.nodeType === 1 && isList(x))), st, ordered ? k + ". " : "- ");
+      k++;
+      for (const x of Array.from(n.children)) if (isList(x) && shown(x, styleOf(x))) sub(x);
+    }
+    return lines;
+  }
+  function tableRows(tb) { // 표의 보이는 행과 칸. 안 보이지만 자리를 차지하는 칸은 null(빈 칸)
+    const rows = [];
+    for (const tr of Array.from(tb.rows)) {
+      if (!shown(tr, styleOf(tr))) continue;
+      rows.push(Array.from(tr.cells).map((c) => [c, styleOf(c)]).filter((x) => x[1].display !== "none").map((x) => (shown(x[0], x[1]) ? x[0] : null)));
+    }
+    return rows;
+  }
+  function tableLines(tb, md) { // 표의 줄들(한 줄 = 한 행). md면 '| 칸 | 칸 |'
+    const lines = [];
+    const put = (c) => { const st = styleOf(c); return segsText(inlineSegs(c.childNodes, keepsLines(st), isBold(st)), md).replace(/\n/g, " "); };
+    const name = tb.caption && shown(tb.caption, styleOf(tb.caption)) ? put(tb.caption) : "";
+    if (name) lines.push(name);
+    for (const row of tableRows(tb)) {
+      const cells = row.map((c) => (c ? put(c) : ""));
+      if (cells.some(Boolean)) lines.push(md ? "| " + cells.join(" | ") + " |" : cells.join(" | "));
+    }
+    return lines;
+  }
+  function nameWords(el) { // id·class 이름의 낱말들(상태를 적은 이름은 뺀다)
+    const out = [];
+    for (const name of ((el.getAttribute("id") || "") + " " + (el.getAttribute("class") || "")).split(/\s+/)) {
+      if (!name) continue;
+      const w = name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+      if (!w.some((x) => O_STATE.has(x))) for (const x of w) out.push(x);
+    }
+    return out;
+  }
+
+  // root 안을 블록으로 나눈다. 블록: {el, kind, level, plain, pic, nodes, out: {root, why}|null, scopes, ...}
+  function scanBlocks(root) {
+    const list = [];
+    const frameBody = (f) => { try { return f.contentDocument && f.contentDocument.body; } catch (e) { return null; } };
+    function textLen(el, d) { // 화면에 보이는 글자 수. 같은 출처 프레임 안의 글도 센다(본문이 통째로 프레임 안에 있는 페이지가 있다)
+      if (/^(IFRAME|FRAME)$/i.test(el.tagName)) { const b = frameBody(el); return b && d < 3 ? textLen(b, d + 1) : 0; }
+      let n = String((el.innerText == null ? el.textContent : el.innerText) || "").length;
+      for (const f of el.querySelectorAll("iframe,frame")) if (f.getClientRects().length) n += textLen(f, d);
+      return n;
+    }
+    const rootLen = textLen(root, 0), early = {};
+    const add = (rec, ctx) => { rec.out = ctx.out; rec.scopes = ctx.scopes; rec.lost = rec.lost || {}; list.push(rec); };
+    const lose = (c) => sumUp(list.length ? list[list.length - 1].lost : early, c); // 블록이 되지 못하고 빠진 것은 바로 앞 블록에 달아 센다
+    const plainInside = (el, sel) => !el.querySelector(sel) && !Array.from(el.querySelectorAll("img,svg,canvas")).some(picInfo);
+    const small = (el) => textLen(el, 0) <= rootLen / 2; // 페이지 글의 절반을 넘는 덩어리는 '본문 밖'일 수 없다(전체를 감싼 틀)
+
+    function outsideWhy(el, st, tag) {
+      const role = (el.getAttribute("role") || "").toLowerCase(), label = el.getAttribute("aria-label") || "";
+      const words = nameWords(el), has = (set) => words.some((x) => set.has(x));
+      if ((/광고|스폰서|advertisement|sponsored/i.test(label) || has(O_AD)) && small(el)) return "ad";
+      if ((/댓글|덧글|comments?/i.test(label) || has(O_COMMENT)) && small(el)) return "comments";
+      if (tag === "NAV" || /^(navigation|menu|menubar)$/.test(role) || (has(O_NAV) && small(el))) return "nav";
+      const up = el.parentElement, inBody = !!up && !!up.closest("article,main,section,[role=main]");
+      if (role === "banner" || (tag === "HEADER" && !inBody)) return "header";
+      if (role === "contentinfo" || (tag === "FOOTER" && !inBody) || (has(O_FOOT) && small(el))) return "footer";
+      if (role === "complementary" || (has(O_SIDE) && small(el))) return "aside";
+      if (tag === "ASIDE" && !(up && up.closest("article,main,[role=main]"))) return "aside"; // 글 안의 aside(참고 상자 등)는 본문으로 둔다
+      if (role === "dialog" || role === "alertdialog" || tag === "DIALOG") return "popup";
+      if (st.position === "fixed") { // 화면에 떠 있는 띠·단추. 스크롤하면 붙는 것(sticky)은 글의 흐름 안에 자리가 있으므로 본문이다(붙는 소제목 등)
+        const r = el.getBoundingClientRect(), W = el.ownerDocument.defaultView || window;
+        if (r.width * r.height < 0.5 * W.innerWidth * W.innerHeight) return "fixed";
+      }
+      return "";
+    }
+    function textBlock(nodes, ctx, host, st) { // 블록 사이에 놓인 글(문단)
+      const base = isBold(st), link = host.closest("a[href]"), segs = inlineSegs(nodes, keepsLines(st), base, link), plain = segsText(segs, false);
+      const lost = losses(nodes, plain ? link : null);
+      if (!plain) return void lose(lost);
+      const rec = { el: host, kind: "p", plain, nodes, links: linkStat(segs), lost };
+      if (plain.length <= 80 && (base || segs.every((s) => s.nl || s.b || !s.t.trim()))) rec.bold = true; // 굵은 글씨뿐인 짧은 줄(제목처럼 쓴 것일 수 있다)
+      add(rec, ctx);
+    }
+    function isInline(n, cs) { // 글줄에 섞이는 요소인가(안에 블록이나 큰 그림이 있으면 아니다)
+      if (!/^(inline|contents|ruby)/.test(cs.display) || picInfo(n)) return false;
+      return !/^(IFRAME|FRAME|VIDEO|OBJECT|EMBED)$/.test(n.tagName.toUpperCase()) && plainInside(n, O_BLOCKS);
+    }
+    function container(el, ctx, st) { // 통로: 자식 블록은 따로 나누고, 그 사이의 글은 문단으로 묶는다. 빈 줄(br 두 번)은 문단을 나눈다
+      let run = [], br = false;
+      const flush = () => { if (run.length) textBlock(run, ctx, el, st); run = []; br = false; };
+      for (const n of kids(el, st)) {
+        if (n.nodeType === 3) { if (n.nodeValue.trim()) { run.push(n); br = false; } else if (run.length) run.push(n); continue; }
+        if (n.nodeType !== 1) continue;
+        const tag = n.tagName.toUpperCase();
+        if (tag === "BR") { if (br || !run.length) flush(); else { run.push(n); br = true; } continue; }
+        if (dropped(n, tag)) { lose(losses([n])); continue; }
+        const cs = styleOf(n);
+        if (!shown(n, cs)) continue;
+        if (isInline(n, cs)) { run.push(n); br = false; continue; }
+        flush();
+        element(n, ctx, cs, tag, false);
+      }
+      flush();
+    }
+    function embed(el, ctx, what) { // 글로 읽을 수 없는 삽입물(영상, 다른 출처 프레임 등): 자리만 알린다
+      const r = el.getBoundingClientRect(), w = Math.round(r.width), h = Math.round(r.height);
+      if (w < PIC_MIN || h < PIC_MIN) return;
+      let name = el.getAttribute("title") || el.getAttribute("aria-label") || "";
+      if (!name && what === "frame") { try { name = new URL(el.src).host; } catch (e) { name = ""; } }
+      add({ el, kind: "embed", what, pic: { w, h }, plain: trim(name, 60) }, ctx);
+    }
+    function pictures(el, ctx) { // 제목·코드처럼 글자만 싣는 블록 안의 큰 그림·영상은 그 블록 바로 뒤에 따로 적는다
+      for (const n of Array.from(el.querySelectorAll("img,svg,canvas,iframe,frame,video,object,embed"))) {
+        const cs = styleOf(n), tag = n.tagName.toUpperCase(), b = n.closest("button");
+        if (n.parentElement.closest("svg,object,video,canvas") || !shown(n, cs) || (b && el.contains(b) && dropped(b, "BUTTON"))) continue;
+        if (picInfo(n) || !/^(IMG|SVG|CANVAS)$/.test(tag)) element(n, ctx, cs, tag, false);
+      }
+    }
+    function element(el, ctx, st, tag, isRoot) {
+      const lv = /^H[1-6]$/.test(tag) ? Number(tag[1])
+        : el.getAttribute("role") === "heading" ? Math.min(6, Math.max(1, parseInt(el.getAttribute("aria-level"), 10) || 2)) : 0;
+      if (!isRoot) {
+        // 제목 자신의 이름(글에서 저절로 만든 id 등)으로는 본문 밖이라 하지 않는다. 감싼 상자만 본다
+        if (!ctx.out && !lv) { const why = outsideWhy(el, st, tag); if (why) ctx = Object.assign({}, ctx, { out: { root: el, why } }); }
+        if (tag === "ARTICLE" || tag === "SECTION") ctx = Object.assign({}, ctx, { scopes: ctx.scopes.concat([el]) });
+      }
+      const pic = picInfo(el);
+      if (pic) return add({ el, kind: "img", pic, plain: pic.alt }, ctx);
+      if (tag === "IMG" || tag === "SVG" || tag === "CANVAS") return;
+      if (tag === "IFRAME" || tag === "FRAME") { // 같은 출처 프레임은 그 자리에서 안의 글을 잇는다
+        let d = null;
+        try { d = el.contentDocument; } catch (e) { d = null; }
+        if (!d || !d.body) return embed(el, ctx, "frame");
+        if (ctx.depth < 3) container(d.body, Object.assign({}, ctx, { depth: ctx.depth + 1 }), styleOf(d.body));
+        return;
+      }
+      if (tag === "VIDEO" || tag === "OBJECT" || tag === "EMBED") return embed(el, ctx, tag === "VIDEO" ? "video" : "object");
+      if (lv) {
+        const plain = segsText(inlineSegs(el.childNodes, false, true), false).replace(/\n/g, " ");
+        if (plain) { add({ el, kind: "h" + lv, level: lv, plain, lost: losses([el]) }, ctx); return pictures(el, ctx); }
+      }
+      if (tag === "PRE") {
+        const t = String(el.innerText == null ? el.textContent : el.innerText).replace(/\r/g, "").replace(/^\n+|\s+$/g, "");
+        if (t.trim()) add({ el, kind: "code", plain: t, lines: t.split("\n").length }, ctx);
+        return pictures(el, ctx);
+      }
+      if ((tag === "UL" || tag === "OL") && listItems(el).length && plainInside(el, O_RICH)) {
+        const keep = [], plain = listLines(el, false, 0, keep).join("\n");
+        if (plain) return add({ el, kind: "list", plain, items: listItems(el).filter((x) => shown(x, styleOf(x))).length, links: linkStat(keep), lost: losses([el]) }, ctx);
+      }
+      if (tag === "TABLE" && !/^(presentation|none)$/.test(el.getAttribute("role") || "") && plainInside(el, O_RICH + ",ul,ol")
+        && Array.from(el.rows).reduce((s, r) => s + r.cells.length, 0) > 1) { // 칸이 하나뿐인 표는 틀로 쓴 것
+        const plain = tableLines(el, false).join("\n"), rows = tableRows(el);
+        if (plain) return add({ el, kind: "table", plain, rows: rows.length, cols: rows.reduce((m, r) => Math.max(m, r.length), 0), lost: losses([el]) }, ctx);
+      }
+      if (tag === "BLOCKQUOTE" && plainInside(el, O_RICH + ",ul,ol")) {
+        const plain = segsText(inlineSegs(el.childNodes, keepsLines(st), isBold(st)), false);
+        if (plain) return add({ el, kind: "quote", plain, lost: losses([el]) }, ctx);
+      }
+      container(el, ctx, st);
+    }
+    element(root, { out: null, scopes: [], depth: 0 }, styleOf(root), root.tagName.toUpperCase(), true);
+    if (list.length) sumUp(list[0].lost, early);
+
+    // 제목만 들어 있는 상자(제목을 감싼 틀)는 이름으로 본문 밖이라 하지 않는다: 바로 뒤가 본문이면 본문의 제목, 같은 까닭의 본문 밖이면 그 덩어리의 제목이다
+    for (let i = 0, j; i < list.length; i = j) {
+      const o = list[i].out;
+      for (j = i + 1; j < list.length && list[j].out === o;) j++;
+      if (!o || O_APART.test(o.why) || /^(NAV|ASIDE|FOOTER)$/.test(o.root.tagName) || o.root.getAttribute("role")) continue;
+      const nb = j < list.length ? list[j].out : o, part = list.slice(i, j);
+      if (part.every((b) => b.level) && (!nb || nb.why === o.why)) for (const b of part) b.out = nb;
+    }
+    // 첫 제목보다 앞에 있는 링크 덩어리(이름표 없는 메뉴)는 본문 밖으로 본다. 제목 뒤의 링크 목록(참고 자료 등)은 본문일 수 있어 건드리지 않는다
+    const first = list.findIndex((b) => !b.out && b.level);
+    for (let i = 0; i < first; i++) {
+      const b = list[i], k = b.links;
+      if (!b.out && k && k.n >= 3 && k.chars >= 0.8 * k.total) b.out = { root: b.el, why: "nav" };
+    }
+    // 제목마다 구역의 끝: 같은 영역(본문끼리, 같은 본문 밖 덩어리끼리)에서 같거나 높은 단계의 다음 제목 앞까지.
+    // 제목을 감싼 글(article)이 끝나면 구역도 끝난다(글 뒤의 덩어리가 마지막 구역에 딸려 오지 않게). section은 같거나 높은 단계의 다른 제목도
+    // 품고 있을 때만 그런 울타리로 본다: 제목과 날짜만 든 section이나 한 구역을 여러 section으로 나눈 글에서 구역이 일찍 끝나지 않게
+    const zone = (b) => (b.out ? b.out.root : null), heads = new Map(); // section → 그 안의 제목들
+    for (const b of list) if (b.level) for (const x of b.scopes) if (heads.has(x)) heads.get(x).push(b); else heads.set(x, [b]);
+    for (let i = 0; i < list.length; i++) {
+      const h = list[i];
+      if (!h.level) continue;
+      const z = zone(h);
+      let nx = i + 1, pv = i - 1, scope = null;
+      while (nx < list.length && zone(list[nx]) !== z) nx++;
+      while (pv >= 0 && zone(list[pv]) !== z) pv--;
+      for (let k = h.scopes.length - 1; k >= 0; k--) { // 울타리가 아닌 틀은 건너 바깥을 본다
+        const x = h.scopes[k];
+        if (x.tagName === "ARTICLE" ? (nx < list.length && list[nx].scopes.includes(x)) || (pv >= 0 && list[pv].scopes.includes(x))
+          : heads.get(x).some((b) => b !== h && b.level <= h.level && zone(b) === z)) { scope = x; break; }
+      }
+      const within = (b) => !scope || b.scopes.includes(scope);
+      let texts = 0; // 제목이 아닌 블록 수
+      const take = (j) => { h.end = j + 1; h.count++; if (!list[j].level) texts++; if (list[j].kind === "img") h.pics++; };
+      h.end = i + 1; h.count = 1; h.pics = 0;
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (zone(b) !== z) continue;
+        if (!within(b) || (b.level && b.level <= h.level)) break;
+        take(j);
+      }
+      // 본문에는 제목뿐이고 바로 뒤가 본문 밖 덩어리면(예: '댓글' 제목 아래의 댓글 상자) 그 덩어리가 이 제목의 글이다
+      if (!texts && !z) {
+        let j = h.end;
+        while (j < list.length && list[j].out && O_APART.test(list[j].out.why)) j++;
+        const o = j < list.length ? list[j].out : null;
+        for (; o && j < list.length && list[j].out === o && within(list[j]); j++) take(j);
+      }
+    }
+    return list;
+  }
+  function outlineRoot(args) {
+    if (args.ref == null) return document.body ? { el: document.body } : { e: err("no_page", "읽을 페이지가 아직 없습니다.") };
+    const el = lookup(args.ref);
+    if (!el) return { e: err("stale_ref", "그 번호의 요소가 사라졌습니다. web_snapshot을 다시 부르세요.") };
+    if (isSecret(el)) return { e: err("secret", "비밀번호 칸은 읽지 않습니다.") };
+    return { el };
+  }
+  function blockText(b, n) { // 블록 하나를 줄바꿈·표시가 살아 있는 글로
+    if (b.kind === "img") return "[그림 " + n + ": " + (b.pic.pending ? "아직 불러오지 않음" : b.pic.w + "×" + b.pic.h) + (b.pic.alt ? ", " + b.pic.alt : "") + "]";
+    if (b.kind === "embed") {
+      return "[삽입물 " + n + ": " + ({ video: "영상", frame: "다른 출처 프레임(읽을 수 없음)", object: "삽입 개체" })[b.what] + " " + b.pic.w + "×" + b.pic.h
+        + (b.plain ? ", " + b.plain : "") + "]";
+    }
+    if (b.level) return "#".repeat(b.level) + " " + b.plain;
+    if (b.kind === "code") { // 울타리는 코드 안의 백틱 줄보다 길게: 코드 속 글이 울타리를 닫고 제목·그림 표시인 척하지 못한다
+      const f = "`".repeat(Math.max(3, 1 + (b.plain.match(/`+/g) || []).reduce((m, x) => Math.max(m, x.length), 0)));
+      return f + "\n" + b.plain + "\n" + f;
+    }
+    if (b.kind === "list") return listLines(b.el, true, 0).join("\n");
+    if (b.kind === "table") return tableLines(b.el, true).join("\n");
+    const st = styleOf(b.el), base = isBold(st);
+    if (b.kind === "quote") return segsText(inlineSegs(b.el.childNodes, keepsLines(st), base), true).split("\n").map((ln) => "> " + ln).join("\n");
+    const t = segsText(inlineSegs(b.nodes, keepsLines(st), base, b.el.closest("a[href]")), true);
+    return base ? t.split("\n").map((ln) => "**" + ln + "**").join("\n") : t;
+  }
+  // 구조 읽기: 블록 목록(번호·종류·앞 글자·글자 수, 제목에는 구역의 끝). 본문 밖 덩어리는 한 줄로 묶는다(outside=true면 펼침)
+  function outline(args = {}) {
+    const r = outlineRoot(args);
+    if (r.e) return r.e;
+    const list = scanBlocks(r.el);
+    const start = Math.max(1, Math.floor(Number(args.start) || 1)), limit = Math.max(1, Math.min(400, Number(args.limit) || 200));
+    const isText = (b) => b.kind !== "img" && b.kind !== "embed";
+    const preview = (b, n) => trim(b.kind === "list" || b.kind === "table" ? b.plain.replace(/\n/g, " / ") : b.plain, n);
+    const entry = (b, n) => {
+      const d = { n, kind: b.kind };
+      if (b.kind === "img") {
+        d.w = b.pic.w; d.h = b.pic.h;
+        if (b.pic.alt) d.alt = b.pic.alt;
+        if (b.pic.tag !== "img") d.tag = b.pic.tag;
+        if (b.pic.pending) d.pending = true;
+      } else if (b.kind === "embed") {
+        d.what = b.what; d.w = b.pic.w; d.h = b.pic.h;
+        if (b.plain) d.text = b.plain;
+      } else {
+        d.text = preview(b, b.level ? 80 : 40);
+        if (!b.level || b.plain.length > 80) d.chars = b.plain.length;
+        if (b.kind === "list") d.items = b.items;
+        if (b.kind === "table") { d.rows = b.rows; d.cols = b.cols; }
+        if (b.kind === "code") d.lines = b.lines;
+        if (b.bold) d.bold = true;
+      }
+      if (b.level) { d.end = b.end; d.blocks = b.count; if (b.pics) d.images = b.pics; }
+      if (b.out) d.outside = b.out.why;
+      return d;
+    };
+    const entries = [];
+    for (let i = 0; i < list.length;) {
+      const b = list[i];
+      let j = i;
+      if (b.out && !args.outside) while (j + 1 < list.length && list[j + 1].out && list[j + 1].out.root === b.out.root) j++;
+      if (j === i) { entries.push(entry(b, i + 1)); i++; continue; }
+      const part = list.slice(i, j + 1), head = part.find((x) => isText(x) && x.plain), pics = part.filter((x) => x.kind === "img").length;
+      const d = { n: i + 1, to: j + 1, outside: b.out.why, blocks: part.length, chars: part.reduce((s, x) => s + (isText(x) ? x.plain.length : 0), 0) };
+      if (pics) d.images = pics;
+      if (head) d.text = preview(head, 40);
+      entries.push(d);
+      i = j + 1;
+    }
+    const rest = entries.filter((e) => (e.to || e.n) >= start), page = rest.slice(0, limit);
+    const res = { ok: true, url: location.href, title: trim(document.title, 80), total: list.length,
+      images: list.filter((b) => b.kind === "img" && !b.out).length, outside_blocks: list.filter((b) => b.out).length,
+      blocks: page, has_more: rest.length > page.length, omitted: list.reduce((c, b) => sumUp(c, b.lost), {}), sigs: list.map(sigOf), ends: list.map((b) => b.end || 0) };
+    if (res.has_more) res.next_start = rest[page.length].n;
+    return res;
+  }
+  // 범위로 읽기: 블록 start~end의 글. end가 없으면 제목은 그 구역 끝까지, 그 밖에는 그 블록만.
+  // 본문과 본문 밖이 섞인 범위에서는 본문 밖 블록을 건너뛴다(outside=true면 함께 읽는다). 자르기(한 번에 줄 양)는 워커가 한다
+  function read_blocks(args = {}) {
+    const r = outlineRoot(args);
+    if (r.e) return r.e;
+    const list = scanBlocks(r.el), total = list.length, start = Math.floor(Number(args.start));
+    if (!(start >= 1 && start <= total)) return err("bad_block", "블록 번호 " + args.start + "이(가) 없습니다(1~" + total + "). web_outline으로 다시 보세요.");
+    let end = args.end == null ? (list[start - 1].level ? list[start - 1].end : start) : Math.floor(Number(args.end));
+    if (!(end >= start)) return err("bad_args", "end는 start보다 작을 수 없습니다.");
+    end = Math.min(end, total);
+    const range = list.slice(start - 1, end);
+    // 본문 밖을 어떻게 할지: all 모두 읽음, skip 모두 건너뜀, apart 본문에는 제목뿐이라 그 제목의 글인 본문 밖은 읽고 광고·떠 있는 것만 건너뜀.
+    // 이어 읽을 때는 처음 정한 것을 워커가 그대로 준다(남은 범위만 보고 다시 정하면 한 번에 읽은 것과 달라진다)
+    const mode = /^(all|skip|apart)$/.test(args.mode || "") ? args.mode : args.outside || !range.some((b) => !b.out) ? "all"
+      : range.some((b) => !b.out && !b.level) ? "skip" : "apart";
+    const skips = (b) => !!b.out && (mode === "skip" || (mode === "apart" && O_APART.test(b.out.why)));
+    const cap = Math.max(200, Math.min(60000, Number(args.cap) || 8000)), offset = Math.max(0, Number(args.offset) || 0);
+    const parts = [], skipped = [];
+    let size = 0, next = 0;
+    for (let i = start - 1; i < end; i++) {
+      const b = list[i];
+      if (skips(b)) {
+        const last = skipped[skipped.length - 1];
+        if (last && last.to === i && last.why === b.out.why) last.to = i + 1; else skipped.push({ n: i + 1, to: i + 1, why: b.out.why });
+        continue;
+      }
+      if (size > cap) { next = i + 1; break; }
+      const t = blockText(b, i + 1);
+      parts.push({ n: i + 1, kind: b.kind, text: t, lost: b.lost });
+      size += Math.max(0, t.length - (parts.length === 1 ? offset : 0));
+    }
+    return { ok: true, url: location.href, total, start, end, mode, parts, next, skipped, sigs: list.map(sigOf), ends: list.map((b) => b.end || 0) };
+  }
+
   globalThis.__eww = { snapshot, text, fill, select, check, click, press, insert_rich, focus_info, type_sim, mouse_sim, view_info,
-    blocks, delete_block, paste_image, replace_text, version: 5 };
+    blocks, delete_block, paste_image, replace_text, outline, read_blocks, version: 7 };
 })();

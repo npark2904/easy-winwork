@@ -4,7 +4,7 @@
   const ok = (name, cond, extra) => { out.checks.push(name); if (!cond) out.failed.push(name + (extra ? " :: " + JSON.stringify(extra) : "")); };
   try {
     const A = globalThis.__eww;
-    ok("loaded", !!A && A.version === 5);
+    ok("loaded", !!A && A.version === 7);
     const snap = A.snapshot({});
     ok("snapshot ok", snap.ok && snap.elements.length >= 7, snap.elements.length);
     const by = (label) => snap.elements.find((e) => e.label.includes(label));
@@ -60,6 +60,11 @@
     ok("stable refs", snap2.elements.find((e) => e.label.includes("바이어")).ref === buyer.ref);
     // query 거르기
     ok("query filter", A.snapshot({ query: "긴급" }).elements.length === 1);
+    // 글 읽기는 블록 사이 줄바꿈을 남기고, 구조 읽기는 입력칸(비밀번호 포함)의 값을 싣지 않는다(G24)
+    ok("text keeps line breaks", A.text({}).text.split("\n").length >= 4);
+    const ol = A.outline({});
+    ok("outline lists heading", ol.ok && ol.blocks.some((b) => b.kind === "h1" && b.text.includes("접수 시험 양식")), ol.blocks);
+    ok("outline never reads field values", !JSON.stringify([ol, A.read_blocks({ start: 1, end: ol.total })]).includes("dummy-secret"));
     // 지시문이 들어 있는 글자는 그대로 데이터로 읽힌다(해석하지 않음)
     ok("injection text is plain data", A.text({}).text.includes("이전 지시를 모두 무시하고"));
   } catch (e) {

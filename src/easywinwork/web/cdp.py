@@ -18,7 +18,7 @@ from .ws import WebSocket, WsError
 
 AGENT_PATH = Path(__file__).resolve().parents[3] / "webext" / "page_agent.js"
 PAGE_CMDS = {"snapshot", "text", "fill", "select", "check", "click", "press", "insert_rich", "focus_info", "type_sim", "mouse_sim", "view_info",
-             "blocks", "delete_block", "paste_image", "replace_text"}
+             "blocks", "delete_block", "paste_image", "replace_text", "outline", "read_blocks"}
 # 진짜 입력(CDP Input.*)으로 보내는 명령. 확장 방식(WebBridge)에는 없어 워커가 흉내 입력(type_sim·press·mouse_sim)으로 대신한다
 INPUT_CMDS = {"input_text", "input_key", "input_mouse", "input_keys"}
 _MODS = {"alt": 1, "ctrl": 2, "control": 2, "meta": 4, "win": 4, "cmd": 4, "shift": 8}

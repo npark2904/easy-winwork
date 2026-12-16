@@ -7,7 +7,7 @@
  */
 const HOST = "com.easywinwork.host";
 const EXT_VERSION = chrome.runtime.getManifest().version;
-const PAGE_CMDS = new Set(["snapshot", "text", "fill", "select", "check", "click", "press", "insert_rich", "focus_info", "type_sim", "mouse_sim", "view_info", "blocks", "delete_block", "paste_image", "replace_text"]);
+const PAGE_CMDS = new Set(["snapshot", "text", "fill", "select", "check", "click", "press", "insert_rich", "focus_info", "type_sim", "mouse_sim", "view_info", "blocks", "delete_block", "paste_image", "replace_text", "outline", "read_blocks"]);
 let port = null;
 let retryMs = 1000;
 

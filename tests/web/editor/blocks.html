@@ -256,6 +256,26 @@
     ed.appendChild(para(""));
   }
   if (q.get("nosrc")) document.getElementById("srcpane").style.display = "none";
+  if (q.get("src") === "article") { // 5차 G4: 제목이 여럿인 긴 글. 한 구역만 옮기는 과제(범위·그림 수·서식이 정답과 같은지)
+    const src = document.getElementById("srcpane");
+    src.setAttribute("aria-label", "원본 글");
+    const pic = (label, hue) => { // 그림은 페이지 안에서 만든 것(외부 주소 없음). 모두 가상
+      const c = document.createElement("canvas"); c.width = 200; c.height = 110; const g = c.getContext("2d");
+      g.fillStyle = "hsl(" + hue + ",55%,82%)"; g.fillRect(0, 0, 200, 110); g.strokeStyle = "#345"; g.lineWidth = 3; g.strokeRect(20, 20, 160, 70);
+      g.fillStyle = "#123"; g.font = "16px sans-serif"; g.fillText(label, 34, 62);
+      const im = document.createElement("img"); im.src = c.toDataURL("image/png"); im.alt = label; im.width = 200; im.height = 110; return im;
+    };
+    src.innerHTML = "<h3>원본 글 (다른 문서, 읽기 전용)</h3><h1>모의 제품 안내서</h1>"
+      + "<h2>1. 제품 소개</h2><p>가상 측정기 M-100은 실험실용 온도 측정 장치입니다.</p><p>본체와 전원선, 안내서가 들어 있습니다.</p><div data-pic='제품 겉모습' data-hue='200'></div>"
+      + "<h2>2. 설치 방법</h2><p>설치 전에 <strong>관리자 권한</strong>이 필요합니다.</p><p>아래 순서를 지켜 주세요.</p>"
+      + "<ul><li>상자를 연다</li><li>전원선을 꽂는다</li><li>초기 설정을 마친다</li></ul><div data-pic='설치 화면' data-hue='120'></div>"
+      + "<h3>2-1. 설치 확인</h3><p>초록 불이 켜지면 설치가 끝난 것입니다.</p>"
+      + "<h2>3. 문제 해결</h2><p>불이 켜지지 않으면 전원을 다시 연결합니다.</p><ul><li>전원선 확인</li><li>고객센터 문의</li></ul><div data-pic='오류 화면' data-hue='0'></div>";
+    src.querySelectorAll("div[data-pic]").forEach((d) => d.replaceWith(pic(d.dataset.pic, d.dataset.hue)));
+    const ad = document.createElement("aside"); ad.id = "floatad"; ad.setAttribute("aria-label", "광고");
+    ad.style.cssText = "position:fixed;right:8px;bottom:8px;width:150px;padding:8px;background:#fff3c4;border:1px solid #c90;font-size:12px;z-index:9";
+    ad.textContent = "광고: 지금 가입하면 10% 할인"; document.body.appendChild(ad);
+  }
   if (q.get("src") === "full") { // 원본 그대로 옮기기 측정(4차 F8): 굵은 글·목록·표·도형·사진이 든 원본
     const src = document.getElementById("srcpane"), cap = src.querySelector("svg").nextElementSibling;
     const p0 = src.querySelector("p"); p0.innerHTML = "이번 주 접수는 <strong>42건</strong>이며 지난주보다 5건 늘었습니다.";
