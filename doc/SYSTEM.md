@@ -81,7 +81,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 - **편집기에 서식 글 넣기(`web_insert_rich`, 5차 G25)**: 보이는 글쓰기 영역·프레임 편집기뿐 아니라 입력을 숨은 칸이 받는 편집기, 블록마다 글쓰기 칸이 따로인 편집기도 모양으로 알아보고, 블록이 여러 겹 상자 안에 있어도 블록 번호로 자리를 잡습니다. 붙여넣기 → 편집 명령 → 사람처럼 치기(브라우저 입력 명령) 순으로 넣고 단계마다 다시 읽어, 다 들어갔으면 끝·아무것도 안 바뀌었으면 다음 방법·**일부만 들어갔으면 멈춤**(두 번 넣지 않음, 빠진 것은 `missing`). 작업 폴더의 그림(`pictures`, 실행층이 작업 폴더 안에서만 찾음)을 글 속 제자리에 함께 넣고, 원본 구역을 자료로 보관했으면 자료 이름 + 그림으로 한 번에 옮깁니다. 통한 방법은 사이트(호스트 이름)·편집기 종류별로 기억해 다음에 먼저 씁니다. 사다리는 Enter 키를 보내지 않고(채팅 편집기가 보내지 않게) 치기 직전·조각마다 포커스가 그 편집기 안 여러 줄 칸인지 봅니다. 받아 둔 그림이 아닌 작업 폴더 파일(첨부 등)을 넣을 때는 파일 올리기처럼 매번 묻고, AI가 쓴 html의 바깥 주소 그림은 넣지 않으며, 그림·도형은 한 번에 12개까지입니다. `web_fill`은 글 편집기를 통째로 바꾸지 않고 `web_insert_rich`를 쓰라고 거절합니다.
 
 ## 9. 시험·배포
-- 시험: `uv run pytest -m "not mockapp"`(가짜 워커·가짜 서버·화면 시나리오, 이 PC의 마우스를 거의 안 씀), `uv run pytest`(MockApp 실제 실행 포함, 시험 중 PC를 만지지 말 것), 고정 평가 묶음 `scripts/run_scenarios.py`(과제 40개를 모델별·반복 실행, 구독 사용량을 쓰므로 자동 시험에는 넣지 않음, 결과 [SCENARIOS.md](SCENARIOS.md)). 시험 방법 [TESTING.md](TESTING.md).
+- 시험: `uv run pytest -m "not mockapp"`(가짜 워커·가짜 서버·화면 시나리오, 이 PC의 마우스를 거의 안 씀), `uv run pytest`(MockApp 실제 실행 포함, 시험 중 PC를 만지지 말 것), 고정 평가 묶음 `scripts/run_scenarios.py`(과제 65개를 모델별·반복 실행, 구독 사용량을 쓰므로 자동 시험에는 넣지 않음, 결과 [SCENARIOS.md](SCENARIOS.md)). 시험 방법 [TESTING.md](TESTING.md).
 - 배포: `scripts/build_app_zip.py` → `release/EasyWinWork_<날짜>.zip`(임베디드 Python 포함, 설치 불필요, 약 72MB. AI 연결 CLI는 첫 실행 때 내려받음). 자동 확인 `scripts/verify_app_zip.py`. 세부 [DEPLOY.md](DEPLOY.md). 보안팀 협의 자료 [SECURITY_BRIEFING.md](SECURITY_BRIEFING.md).
 - 사내 PC 검사기 `doc/EasyWinProbe/`(입력 방식 매트릭스 [specs/input_matrix.md](specs/input_matrix.md)). 검사 전체가 **1분 이내**: 넘으면 남은 시험을 건너뛰고 그때까지의 결과를 저장.
 
