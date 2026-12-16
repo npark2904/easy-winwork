@@ -1012,6 +1012,7 @@ class AgentSession:
         execu.real_input_setting = bool(self.settings.allow_real_input)
         execu._announced = 0  # 새 AI 연결은 앞선 첨부를 모르므로 목록을 다시 알린다
         execu._work_retell = True  # 하던 일의 장부와 보관한 자료도 다시 알린다(G15·G22)
+        execu.forget_views()  # 새 연결은 앞서 준 페이지 구조 목록을 모른다: 다음 web_snapshot은 전체(5차 G17)
         execu.ledger_root = self._ledger_root
         execu.rules = self.rules
         execu.channels = self.channels

@@ -7,7 +7,7 @@
  * 모든 함수는 JSON으로 보낼 수 있는 값만 돌려준다: { ok: true, ... } 또는 { ok: false, error: { code, message } }.
  */
 (() => {
-  if (globalThis.__eww && globalThis.__eww.version >= 16) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
+  if (globalThis.__eww && globalThis.__eww.version >= 17) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
   const PAGE_ID = Math.random().toString(36).slice(2, 10); // 이 부품을 올린 페이지 하나의 표(다시 불러오면 번호가 처음부터라 같은 번호가 다른 요소일 수 있다)
   const refOf = new WeakMap(); // 요소 → 번호(같은 요소는 다시 훑어도 같은 번호)
   const byRef = new Map(); // 번호 → WeakRef(요소)
@@ -257,7 +257,26 @@
       res.blocked_frames = found.blocked;
       res.note += " 다른 출처 iframe " + found.blocked + "개는 브라우저가 막아 읽을 수 없습니다.";
     }
+    res.notices = notices(found.docs);
     return res;
+  }
+
+  // 알림성 글(5차 G17): 대화상자·토스트·오류 문구처럼 동작 뒤에 떠서 결과를 알려 주는 짧은 글. 워커가 동작 전후를 견줘 새로 생긴 것만 알린다.
+  // 빠르게: shadow DOM 안은 보지 않는다. 긴 글(큰 대화상자)은 앞부분만. 입력칸의 값은 innerText에 들지 않는다(비밀번호 칸 값도)
+  const NOTICE_SEL = "[role=alert],[role=status],[role=alertdialog],[role=dialog],dialog[open],[aria-live=assertive],[aria-live=polite]," +
+    "[class*=toast],[class*=Toast],[class*=snackbar],[class*=Snackbar],[class*=notification],[class*=alert],[class*=error-message],[class*=errorMessage]";
+  function notices(docs) {
+    const out = [];
+    for (const { doc } of docs) {
+      for (const el of doc.querySelectorAll(NOTICE_SEL)) {
+        if (out.length >= 8) return out;
+        if (el.parentElement && el.parentElement.closest(NOTICE_SEL)) continue; // 바깥 것만(안쪽 글은 바깥 글에 들어 있다)
+        if (!visible(el)) continue;
+        const t = trim(el.innerText || el.textContent || "", 120);
+        if (t && !out.includes(t)) out.push(t);
+      }
+    }
+    return out;
   }
 
   function text(args = {}) {
@@ -2554,5 +2573,5 @@
 
   globalThis.__eww = { snapshot, text, fill, select, check, click, press, insert_rich, focus_info, type_sim, mouse_sim, view_info,
     blocks, delete_block, paste_image, replace_text, outline, read_blocks, file_info, node, fetch_file, pic_original, pic_prepare, pic_restore,
-    edit_backup, edit_restore, insert_check, insert_keys, version: 16 };
+    edit_backup, edit_restore, insert_check, insert_keys, version: 17 };
 })();

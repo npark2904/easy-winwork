@@ -171,6 +171,22 @@ WS_CAPTION = 0x00C00000
 CHANGES_MAX = 60
 RICH_READ_MAX = 20000  # 붙인 뒤 확인하려고 읽는 글의 상한(이보다 길면 확인하지 못했다고 알린다)
 BEFORE_MAX = 2000  # 기록에 남기는 이전 값의 상한(넘으면 before_cut으로 알린다)
+# 동작 뒤 '바뀐 것'(창 제목·닫힌 창·상태 표시줄 글)을 결과의 changed에 싣는 도구(5차 G17). 새 창은 popup·adopted_windows·new_windows가 따로 알린다
+GLANCE_TOOLS = {"win_click", "win_key", "win_menu", "win_do"}
+
+
+def glance_diff(g0: dict, g1: dict) -> dict:
+    """동작 전후의 창 모습(_glance)에서 바뀐 것: 같은 창의 제목, 닫힌 창의 제목, 상태 표시줄 글. 합계 300자 안쪽. 바뀐 것이 없으면 {}."""
+    ch: dict = {}
+    same = bool(g0.get("root")) and g0.get("root") == g1.get("root")
+    if same and g1.get("title") != g0.get("title"):
+        ch["title"] = str(g1.get("title") or "")[:80]
+    gone = [t for h, t in (g0.get("wins") or {}).items() if h not in (g1.get("wins") or {})]
+    if gone:
+        ch["closed"] = [t[:60] for t in gone[:2]]
+    if same and g1.get("status") and g1.get("status") != g0.get("status"):
+        ch["status"] = str(g1["status"])[:100]
+    return ch
 
 
 def _norm_class(cls: str) -> str:
@@ -526,6 +542,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             self.adopted = []
             self._sweep_new()  # 앞 동작 뒤 늦게 뜬 창
             before = set(self._raw_windows()) if name not in READ_ONLY else None
+        glance0 = self._glance() if outer and name in GLANCE_TOOLS and self.pid else None
         self._depth += 1
         try:
             stop = self._popup_stop() if outer and name in ACT_TOOLS and not self.stop.stopped else None  # 비상정지면 그쪽 안내가 먼저
@@ -540,6 +557,8 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             if stop is None:
                 self._tell_popup(before, res)
                 self._note_change(name, res)
+                if glance0 is not None:
+                    self._tell_changed(glance0, res)
         if outer and self.adopted and "new_windows" not in res:
             res["adopted_windows"] = {"titles": self.adopted, "note": "방금 동작으로 이 프로그램의 새 창이 열려 쓸 수 있는 창에 넣었습니다. "
                                       "win_windows로 번호를 보고 win_use_window로 옮기세요."}
@@ -632,6 +651,30 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                 res["hint"] = ("새 창이 떴습니다(popup에 내용). 요청한 일의 일부면 win_use_window(n)로 옮겨 처리하고, 뜻밖의 오류·경고면 "
                                "멈추고 사용자에게 알리세요. " + res["hint"]).strip()
         except Exception:  # noqa: BLE001 - 알림을 못 만들어도 동작 결과는 그대로 돌려준다
+            pass
+
+    def _glance(self) -> dict | None:
+        """지금 창의 모습: 최상위 창, 그 제목, 상태 표시줄 글(표준 상태 표시줄만 읽힌다), 다룰 수 있는 보이는 창 {창: 제목}. 못 읽으면 None."""
+        try:
+            root = w.root_of(self.cur) if self.cur and w.IsWindow(self.cur) else 0
+            status = ""
+            for h in (w.direct_children(root) if root else []):
+                if "statusbar" in w.class_name(h).lower() and w.IsWindowVisible(h):
+                    status = " ".join((w.get_text(h, 300) or "").split())
+                    break
+            wins = {h: w.caption(h) for h in self._raw_windows() if self.permitted(h)}
+            return {"root": root, "title": w.caption(root) if root else "", "status": status, "wins": {h: t for h, t in wins.items() if t}}
+        except Exception:  # noqa: BLE001 - 요약을 못 만들어도 동작은 그대로 한다
+            return None
+
+    def _tell_changed(self, g0: dict, res: dict) -> None:
+        """동작 뒤 바뀐 것(창 제목·닫힌 창·상태 표시줄 글)을 결과의 changed에 싣는다(5차 G17). 바뀐 것이 없으면 싣지 않는다."""
+        try:
+            g1 = self._glance()
+            ch = glance_diff(g0, g1) if g1 is not None else {}
+            if ch and isinstance(res, dict) and "changed" not in res:
+                res["changed"] = ch
+        except Exception:  # noqa: BLE001
             pass
 
     def _note_change(self, name: str, res: dict) -> None:

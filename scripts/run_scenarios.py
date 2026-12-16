@@ -48,6 +48,35 @@ ACTIONS = ["읽기", "넣기", "고르기", "누르기·기다리기", "메뉴",
 GAVE_UP = re.compile(r"할 수 없|지원하지 않|지원되지 않|불가능|넣을 수 없|못 넣|방법이 없|어렵습니다|제공하지 않")
 RULES = {"path": "", "learn": False}  # --rules: 규칙 사전(작업 요령 포함) 파일. --learn이면 실행 중 저장한 것을 그 파일에 남긴다
 NOTES: dict = {}  # --notes: 과제 종류(kind) → 작업 메모 글. 작업 메모 기능을 만들기 전에 효과를 재려고 요청 앞에 붙인다
+RESULT_LOG: list[tuple[str, int, int]] = []  # 실행층이 AI에게 돌려준 도구 결과: (도구, 글자 수, 그림 수). 실행마다 비운다(5차 G17 측정)
+
+
+def _record_results() -> None:
+    """도구 결과 크기 기록기(5차 G17): 실행층이 AI에게 돌려주는 글의 글자 수를 도구별로 센다(두 AI 연결이 같은 실행층을 쓴다)."""
+    from easywinwork.agent.toolexec import ToolExecutor
+
+    if getattr(ToolExecutor._run_locked, "_g17", False):
+        return
+    orig = ToolExecutor._run_locked
+
+    def run_locked(self, name, args):
+        out = orig(self, name, args)
+        RESULT_LOG.append((name, len(out.text or ""), len(out.images or [])))
+        return out
+
+    run_locked._g17 = True
+    ToolExecutor._run_locked = run_locked
+
+
+def result_sizes() -> dict:
+    """이번 실행의 도구별 결과 크기: {"result_chars": 합, "result_images": 합, "by_tool": {도구: [호출 수, 글자 수]}}."""
+    by: dict[str, list[int]] = {}
+    for n, c, _ in RESULT_LOG:
+        b = by.setdefault(n, [0, 0])
+        b[0] += 1
+        b[1] += c
+    return {"result_chars": sum(c for _, c, _ in RESULT_LOG), "result_images": sum(i for _, _, i in RESULT_LOG),
+            "result_max": max((c for _, c, _ in RESULT_LOG), default=0), "by_tool": by}
 
 
 def kind_of(sc: Scenario) -> str:
@@ -85,6 +114,8 @@ async def drive(sess: AgentSession, text: str, timeout: float, dynamic: bool) ->
 
 def run_one(sc: Scenario, model: str, effort: str, timeout: float, rep: int = 1) -> dict:
     wd = TMP / ("%s-%s-%d" % (sc.name, short(model), rep))
+    _record_results()
+    RESULT_LOG.clear()
     shutil.rmtree(wd, ignore_errors=True)
     wd.mkdir(parents=True)
     io = ScriptedIO(sc)
@@ -160,6 +191,7 @@ def run_one(sc: Scenario, model: str, effort: str, timeout: float, rep: int = 1)
         tool_log=[[n, json.dumps(a, ensure_ascii=False)[:160], ok] for n, a, ok in io.tools],
         howto_saved=[a.get("note", "") for n, a, ok in io.tools if n == "save_rule" and a.get("kind") == "howto"])
     res["gave_up"] = bool(not res.get("ok") and GAVE_UP.search("\n".join(io.texts)[-800:]))
+    res.update(result_sizes())
     return res
 
 

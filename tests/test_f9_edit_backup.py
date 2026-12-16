@@ -64,7 +64,7 @@ def page(site, tmp_path):
 
 
 def refs(ex):
-    sn = j(ex.run("web_snapshot", {"limit": 100}))
+    sn = j(ex.run("web_snapshot", {"limit": 100, "full": True}))  # 번호 목록 전체(두 번째부터는 바뀐 것만 오므로, 5차 G17)
     return {e["label"]: e["ref"] for e in sn["elements"]}
 
 

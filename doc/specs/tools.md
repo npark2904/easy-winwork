@@ -104,7 +104,7 @@
 
 | 도구 | 인자 | 결과 | 설명 |
 |---|---|---|---|
-| `run_python` | `code, timeout_s?`(기본 60초, 최대 180) | `ok, exit_code, seconds, stdout, stderr, new_files[], error?` | 제한 실행기(`agent/pyrun.py`)에서 파이썬 실행. 작업 폴더에 첨부 사본(att1.xlsx 등)과 `out/`. 허용 라이브러리 openpyxl·pypdf. 네트워크·자식 프로세스·창 조작 불가. 설정 `allow_attachment_code`가 꺼져 있으면 `blocked` |
+| `run_python` | `code, timeout_s?`(기본 60초, 최대 180) | `ok, exit_code, seconds, stdout, stderr, new_files[], error?`, 길면 `has_more, total_chars, saved` | 제한 실행기(`agent/pyrun.py`)에서 파이썬 실행. 작업 폴더에 첨부 사본(att1.xlsx 등)과 `out/`. 허용 라이브러리 openpyxl·pypdf. 네트워크·자식 프로세스·창 조작 불가. 설정 `allow_attachment_code`가 꺼져 있으면 `blocked` |
 | `view_attachment` | `att, pages?` | 그림 | 이미지·스캔 PDF 쪽을 그림으로 본다(PDF는 한 번에 최대 5쪽, 긴 변 1568px) |
 
 | `export_file` | `file`(out/ 아래), `name?` | `saved, path?` | out/ 결과 파일을 사용자가 저장하게 한다: 확인 카드 → 저장 창(사용자가 위치 선택) → 복사. 사용자가 취소하면 `saved: false` |
@@ -112,7 +112,7 @@
 - 오류 코드: `no_attachment`(첨부 없음), `blocked`(설정으로 꺼짐), `bad_args`, `unsupported`(저장 창 없는 화면), `save_failed`.
 - **`propose_batch`(일괄 승인)**: `summary, file(out/*.json 행 목록, 각 행 {화면 칸 이름: 값}), final_action(건마다 누를 위험 버튼), program?`. 카드에 건수·칸·빈 값·중복 행·수치 칸 범위와 앞 8건·뒤 2건을 보여 주고 사용자가 한 번 승인하면, 승인 당시 행 사본에 대해서만 승인이 유효하다. 이후 건마다 `set_fields`(ref `[행 순번, 칸 이름]`)로 입력하고 `click`(final_action)하면 **같은 행에서 온 값만 입력됐고, 값이 승인 사본·화면 값과 같고, 아직 쓰지 않은 행**일 때만 묻지 않고 승인 토큰을 받는다(아니면 이유를 적은 일반 승인 카드). 팝업 버튼(`answer_dialog`)은 대상이 아니다. 최대 500건, 마지막 사용 뒤 30분 지나거나 사용자 중지·대화 전환이면 취소. 실행층 코드가 검사한다(프롬프트 의존 아님).
 - **값 참조 `ref`(2단계)**: `set_field`·`set_fields`·`set_dialog_field`·`propose_plan`의 값은 `value` 대신 `ref: {file: "out/rows.json", path: [3, "수량"]}`로 줄 수 있다(둘 중 하나). 실행층(`agent/refs.py`)이 작업 폴더의 .json/.txt 파일에서 값을 읽어 `value`로 바꿔 워커에 넘긴다(순번은 0부터, 작업 폴더 밖·절대경로·빈 값·객체·목록은 거부, `ref_failed`). 값이 AI를 거치지 않는다. 입력에 성공한 ref 칸은 출처와 함께 기록되어, 계획 승인 카드에 `〔원문: 파일[순번].키〕`가 붙고 위험 버튼 승인 카드에는 "첨부 원문 대조(N칸): 모두 일치 / M칸이 다릅니다"와 칸별 원문·화면 값이 나온다. 등록·저장이 끝나면 기록을 비운다.
-- 읽기 도구처럼 취급되어 계획 승인(`_pre`)을 무효로 만들지 않는다. 출력은 stdout 8,000자·stderr 2,500자로 자른다.
+- 읽기 도구처럼 취급되어 계획 승인(`_pre`)을 무효로 만들지 않는다. 출력이 2,000자를 넘으면 앞부분만 주고 전체는 자료로 보관한다(아래 '결과 줄이기'). 실행기가 읽어 두는 출력은 200KB까지다.
 
 ### 진행 장부와 읽은 자료 (5차 G22·G15, 실행층이 직접 처리, `program` 인자 없음, 두 AI 연결 공통)
 
@@ -148,6 +148,17 @@
 - **서식째 옮기기**: `web_read_blocks(..., as_file=true)`는 고른 블록의 서식(제목·문단·목록·표·인용·코드·링크, 허용한 태그만)을 읽는다. 실행층이 그것을 **결과에서 빼서** `m7q-4.html`처럼 보관하고 AI에게는 `saved_html`과 안내(`how`)만 준다. 다 담지 못하면 `next`에 `as_file: true`가 들어 있어 그대로 이어 읽어도 서식으로 온다. 이 이름을 `win_paste_rich`·`web_insert_rich`의 `file`에 주면 실행층이 서식 글을 꺼내 `html`로 넘긴다(옮기는 내용이 AI를 거치지 않는다. `html`과 함께 주면 `file`이 이긴다). 서식 글 자료가 아니거나 없는 이름이면 `bad_file`. 보관하지 못하면 `keep_failed`(서식을 AI에게 그대로 주지 않음). 서식 글 자료는 `read_material`로 읽지 않는다(`wrong_kind`). 그림 블록은 그림 대신 자리(`<img data-pic="n">`)만 남기고 결과 `pictures`에 `{pic, block}`을 준다(안내 `how`도 그림 순서를 알림). 그 블록들을 `web_grab_image`로 받아 `web_insert_rich(file=…, pictures=[받은 file들, 같은 순서])`로 주면 실행층이 작업 폴더 안의 그 그림 파일을 읽어 자리마다 넣게 한다(5차 G25, [WEB_BROWSER.md](../WEB_BROWSER.md) '서식 있는 글쓰기'). `win_paste_rich`에는 그림 자리가 빠진다. 붙이기 도구의 승인·다시 읽어 확인은 그대로다.
 - **다시 알리기**: 새 AI 연결·CLI 자동 정리·사용자 중지 뒤 첫 요청 앞에 남은 일이 있는 장부(이름과 건수)와 보관한 자료 목록을 한 번 붙인다. 자동 정리가 **요청 도중**에 일어나면 그 뒤 첫 도구 결과에도 `work_reminder`로 한 번 붙인다. 이 글은 '사용자 요청 글'에 들어가지 않는다([agent.md](agent.md) 4-1).
 - 오류 코드: `no_attachment`(작업 폴더 없음), `no_ledger`, `ledger_unreadable`, `not_allowed`, `bad_args`, `too_many`, `not_found`(자료 없음, 있는 자료 이름을 알림), `wrong_kind`, `keep_failed`, `bad_file`, `user_declined`(지우기 거절).
+
+### 결과 줄이기 (5차 G17, 실행층 `agent/toolexec.py`·워커, 두 AI 연결 공통)
+
+대화에 한 번 들어간 도구 결과는 그 뒤 모든 호출에서 다시 읽히므로, 결과를 작게 하고 **확인만을 위한 추가 호출**(구조 다시 읽기·화면 찍기)을 줄인다. 원칙: **줄인 결과에도 전체를 다시 받는 방법을 늘 싣는다**(`full=true`, `saved` → `read_material`). 오류·승인 필요·검증 결과(`verified`·`structure`·`missing`)·새 창 알림(`popup`·`new_windows`·`adopted_windows`)은 줄이지 않는다.
+
+- **동작 뒤 '바뀐 것'(`changed`)**: 바뀐 것이 있을 때만 싣는다.
+  - 웹(`web_click`·`web_press`·`web_type`·`web_mouse`·`web_run`·`web_fill`·`web_select`·`web_check`, `web_do`는 목록 끝에 한 번 — 목록을 시작할 때와 견줌): 동작 뒤 0.1~0.2초 기다렸다가(페이지가 바뀌는 중이라 읽지 못하면 0.5초 더) 페이지를 다시 훑어 견준다. `notices`(새로 보이게 된 알림성 글: `role=alert·status·alertdialog·dialog`, 열린 `dialog`, `aria-live`, 토스트·스낵바·알림·오류 문구로 보이는 요소. 글 하나 120자, 합계 200자, 원래 떠 있던 글은 다시 알리지 않음), `title`(탭 제목이 바뀜), `added`·`removed`(새로 생기거나 사라진 요소, 예전부터 있던 것), 다른 문서가 됐으면 `page_changed`·`refs_stale: true`·`url`·`hint`(다음에 `web_snapshot`). 넣기·고르기·체크는 이전과 같게 `value`·`verified`를 주고 바뀐 것이 있을 때만 `changed`가 붙는다. 페이지 부품이 준 누르기 전 주소(`url_before`)는 견주는 데만 쓰고 AI에게 보내지 않는다.
+  - 일반 창(`win_click`·`win_key`·`win_menu`·`win_do`): 동작 전후의 지금 창 제목(`title`), 다룰 수 있는 창 가운데 닫힌 창의 제목(`closed`, 2개까지), 표준 상태 표시줄(`msctls_statusbar32`)의 글(`status`, 읽을 수 있을 때만. WinForms StatusStrip·WPF·Qt의 상태 표시줄은 읽지 않음). 새로 뜬 창은 지금처럼 `popup`·`adopted_windows`·`new_windows`가 알리므로 겹쳐 싣지 않는다. 합계 300자 안쪽.
+- **페이지 구조 다시 읽기(`web_snapshot`)**: 같은 창·같은 탭·같은 문서·같은 주소·같은 `query`·`limit`으로 다시 부르면, 그 AI 연결에 앞서 준 목록과 견줘 `diff`("앞서 준 목록에서 바뀐 것만입니다(나머지 번호는 그대로 유효). 전체는 full=true"), `unchanged`(그대로인 요소 수), `added`(새 요소), `updated`(값·상태·이름이 바뀐 요소, 요소 전체), `removed`(사라진 번호. 목록이 `limit`에서 잘렸으면 밀려난 것도 들 수 있다고 `removed_note`), `url`·`title`·`total`·`truncated`만 준다. 번호는 페이지 부품의 번호 그대로다(번호 체계는 바꾸지 않음). **전체를 주는 때**: 처음, `full=true`, 주소·문서·탭·범위가 다름, 바뀐 요소가 절반 이상, 차이가 전체보다 큼, 마지막 전체 목록 뒤 10분, 새 AI 연결·CLI 자동 정리·대화 바뀜·곁일 시작과 끝 뒤(AI가 앞의 목록을 모를 수 있다). 한 번에 받을 크기가 정해진 연결(Antigravity, 7,600바이트)에서 쪽을 나눠야 할 만큼 큰 전체 목록은 기억하지 않는다(AI가 뒤쪽 쪽을 읽지 않았을 수 있어서, 다음에도 전체). `win_find`·`win_controls`는 바꾸지 않았다(찾는 말로 걸러 결과가 이미 작다).
+- **코드 실행 출력**(`run_python`·`web_run`·`xl_run`·`com_run`·`xl_plan`·`com_plan`의 `stdout`·`output`·`result`·`stderr`): 2,000자를 넘으면 앞 2,000자(가능하면 줄 끝에서)만 주고, **오류 출력**(`stderr`, 실패한 실행의 출력)은 앞 500자 + 끝 1,500자(트레이스백은 끝이 중요)를 준다. 자른 칸에는 "…(뒤 N자 생략: 전체는 saved)"를 붙이고 결과에 `has_more`·`total_chars`·`saved`(자료 이름)를 더한다. 전체는 작업 폴더의 자료(`<표식>-<번호>.txt`, 외부 내용 표시)로 두어 `read_material(name, offset·limit 최대 2만 자 또는 query)`로 더 읽는다(코드 도구에 `max` 같은 인자를 따로 두지 않았다: 이미 있는 도구로 더 받고 도구 설명이 늘지 않게). 줄 끝 `\r\n`은 `\n`으로 맞춘다. 작업 폴더가 없거나 보관하지 못하면 줄이지 않는다. 워커가 원래 자르던 한도(엑셀·COM·웹 코드 8,000자)는 그대로라 그보다 긴 출력은 자료에도 그 한도까지만 남는다(`run_python`은 실행기가 읽어 둔 200KB까지).
+- **읽기 도구의 한 번 크기**(`web_text` 약 4,000자, `web_read_blocks` 6,000자)는 바꾸지 않았다. 잰 결과 읽기 결과는 전체 결과 글자의 작은 몫이었다([SCENARIOS.md](../SCENARIOS.md) '5차 G17').
 
 ### 승인(안전)
 - 승인 토큰은 **에이전트 도구가 아니다**. GUI/콘솔이 사용자 승인 후 워커의 특권 메서드 `issue_approval(action)`으로 받는다.

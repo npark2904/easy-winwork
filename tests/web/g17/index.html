@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>가상 주문</title>
+<style>
+  body { font: 14px "Malgun Gothic", sans-serif; margin: 16px; }
+  .row { margin: 6px 0; }
+  label { display: inline-block; width: 80px; }
+  .toast { position: fixed; right: 12px; bottom: 12px; background: #333; color: #fff; padding: 6px 10px; }
+</style>
+</head>
+<body>
+<!-- 5차 G17 시험용 가상 주문 화면: 동작 뒤 '바뀐 것 요약'(알림 글·제목·주소)과 web_snapshot 차이만 주기를 본다. -->
+<h1>주문 입력 (가상)</h1>
+<div class="row"><label for="cust">거래처</label><input id="cust" value=""></div>
+<div class="row"><label for="qty">수량</label><input id="qty" value="1"></div>
+<div class="row"><label for="pw">암호</label><input id="pw" type="password" value=""></div>
+<div class="row">
+  <button id="save" type="button">보관</button>
+  <button id="noop" type="button">아무 일 없음</button>
+  <button id="add" type="button">줄 더하기</button>
+  <button id="retitle" type="button">제목 바꾸기</button>
+  <button id="toast" type="button">토스트</button>
+  <a id="next" href="next.html">다음 쪽</a>
+</div>
+<div id="lines"></div>
+<div id="msg" role="status"></div>
+<div id="err" role="alert"></div>
+<div class="alert">늘 떠 있는 안내: 가상 화면입니다</div>
+<script>
+let n = 0;
+document.getElementById("save").addEventListener("click", () => {
+  setTimeout(() => { document.getElementById("msg").textContent = "보관했습니다: 가상상사 " + qty.value + "건"; }, 80);
+});
+document.getElementById("add").addEventListener("click", () => {
+  n++;
+  const d = document.createElement("div");
+  d.className = "row";
+  d.innerHTML = '<label for="line' + n + '">품목' + n + '</label><input id="line' + n + '" value="">';
+  document.getElementById("lines").appendChild(d);
+});
+document.getElementById("retitle").addEventListener("click", () => { document.title = "가상 주문 — 고침"; });
+document.getElementById("toast").addEventListener("click", () => {
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.textContent = "임시 알림: 가상 처리 끝";
+  document.body.appendChild(t);
+});
+document.getElementById("qty").addEventListener("input", () => {
+  document.getElementById("err").textContent = /^\d*$/.test(qty.value) ? "" : "수량은 숫자만 넣으세요";
+});
+</script>
+</body>
+</html>

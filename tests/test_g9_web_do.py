@@ -236,7 +236,7 @@ def test_web_do_backs_up_the_editor_after_the_list_approval(site, tmp_path):  # 
         ex.end_request()
         # 검토 9: 먼저 바꾸는 것이 단추(본문 편집기를 바꿈)이고 키를 보내는 칸은 다른 편집기여도, 바뀌는 영역마다 백업한다
         ex.begin_request()
-        rf = {e["label"]: e["ref"] for e in json.loads(ex.run("web_snapshot", {"limit": 100}).text)["elements"]}
+        rf = {e["label"]: e["ref"] for e in json.loads(ex.run("web_snapshot", {"limit": 100, "full": True}).text)["elements"]}  # 같은 페이지를 다시 읽으면 바뀐 것만 오므로 전체(5차 G17)
         out = json.loads(ex.run("web_do", {"steps": [{"do": "click", "ref": rf["표시 단추"], "label": "표시"},
                                                       {"do": "press", "ref": rf["빈 편집기"], "key": "End"}]}).text)
         assert out["ok"] and isinstance(out["backup"], str), out

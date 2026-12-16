@@ -178,7 +178,7 @@ ATTACH_SPECS = [
     ToolSpec("run_python",
              "첨부 파일을 읽고 변환·계산하려고 파이썬 코드를 실행한다(제한 실행기: 작업 폴더 안에서 att1.xlsx 같은 첨부 파일을 읽고 결과는 out/ 아래에 쓴다). "
              "openpyxl·pypdf·표준 라이브러리만 쓸 수 있고 네트워크·다른 프로그램 실행·창 조작은 막혀 있다. 시간 제한 60초(최대 180초), "
-             "출력은 8,000자까지만 돌아오므로 많은 값은 print하지 말고 out/ 파일에 쓴다. 업무 프로그램 창은 이 도구로 조작할 수 없다.",
+             "출력은 앞 2,000자만 온다(전체는 saved). 많은 값은 print 말고 out/ 파일에 쓴다. 업무 프로그램 창은 이 도구로 조작할 수 없다.",
              {"type": "object", "properties": {
                  "code": {"type": "string", "description": "실행할 파이썬 코드(전체)"},
                  "timeout_s": {"type": "integer", "description": "시간 제한(초), 기본 60"}},
@@ -219,6 +219,15 @@ WORK_SPECS = [
 WORK_TOOLS = {"work_ledger", "read_material"}
 MATERIAL_TOOLS = {"web_text", "web_read_blocks", "win_uia_text"}  # 결과의 긴 글을 읽는 순간 작업 폴더에 보관하는 도구
 MATERIAL_MIN = 2000  # 이만큼(글자) 넘는 결과만 새 자료로 둔다(이어 읽는 조각은 짧아도 덧붙인다)
+# 코드 실행 결과 줄이기(5차 G17): 출력이 길면 앞 CODE_OUT_MAX자(오류 출력은 앞 500자 + 끝 1,500자: 끝이 중요)만 주고 전체는 자료로 보관한다
+CODE_OUT_TOOLS = {"run_python", "web_run", "xl_run", "com_run", "xl_plan", "com_plan"}
+CODE_OUT_FIELDS = ("stdout", "output", "result", "stderr")  # 줄이는 칸(검증·승인에 쓰는 칸 summary·risks·verified·changes는 건드리지 않는다)
+CODE_OUT_MAX = 2000
+CODE_ERR_HEAD, CODE_ERR_TAIL = 500, 1500
+# 페이지 구조 다시 읽기(5차 G17): 같은 탭·문서·주소·범위를 다시 부르면 그 AI 연결에 준 목록과 견줘 바뀐 요소만 준다
+VIEW_TTL = 600.0  # 마지막 전체 목록 뒤 이 시간이 지나면 다시 전체
+VIEW_KEEP = 40  # 기억하는 목록 수
+VIEW_NOTE = "앞서 준 목록에서 바뀐 것만입니다(나머지 번호는 그대로 유효). 전체는 full=true"
 RICH_FILE_TOOLS = ("win_paste_rich", "web_insert_rich")  # html 대신 보관한 서식 글 이름(file)을 받는 붙이기 도구
 DATA_PIC = re.compile(r"""<img\b[^>]*?\bdata-pic\s*=\s*["']?(\d+)["']?[^>]*>""", re.I)  # web_insert_rich html 속 그림 자리(pictures의 몇 번째)
 DATA_PIC_P = re.compile(r"""<p\b[^>]*>\s*(<img\b[^>]*?\bdata-pic\s*=\s*["']?\d+["']?[^>]*>)\s*</p>""", re.I)  # 그림 자리만 든 문단
@@ -373,6 +382,9 @@ class ToolExecutor:
         self._material_stores: dict[str, Any] = {}  # 작업 폴더 → MaterialStore
         self._work_retell = True  # 다음 요청 앞에 장부·자료 목록을 다시 알린다(새 AI 연결·자동 정리·중지 뒤)
         self._trim_note = False  # 요청 도중에 자동 정리가 일어났다: 그 뒤 첫 도구 결과에 장부·자료 목록을 붙인다
+        # 이 AI 연결에 준 페이지 구조 목록(5차 G17): (창, 탭:문서, 주소, query, limit) → {"at": 마지막 전체 목록 시각, "els": {번호: 준 요소}}.
+        # 새 연결·자동 정리·대화 바뀜·곁일 시작과 끝에 비운다(AI가 앞의 목록을 모를 수 있다)
+        self._views: dict[tuple, dict] = {}
         self.conversation = ""  # 규칙 출처에 남길 대화 이름
         # 대상마다 워커가 주는 도구가 다르다(화면 지도 방식은 get_state 등, 일반 모드는 win_*). 합쳐서 AI에게 보여 준다.
         self.target_tools: dict[str, set[str]] = {}
@@ -711,6 +723,7 @@ class ToolExecutor:
         곁일이 본 그림으로 주 대화가 확인 없이 붙이거나 그 반대가 되지 않게. 연결의 이벤트 루프에서 불리므로 잠금을 잡지 않고 새 값으로 바꾼다."""
         self._repeat = ("", 0)
         self._previewed = {}
+        self._views = {}  # 주 대화와 곁일이 서로 받은 페이지 구조 목록과 견주지 않게(5차 G17)
 
     def begin_request(self, precise: bool = False) -> None:
         """사용자 요청 하나가 시작될 때 Runner가 부른다. 어려움 신호 세기를 0으로 되돌린다(정밀 모델로 시작했으면 신호를 세지 않는다)."""
@@ -934,6 +947,7 @@ class ToolExecutor:
         if acting:
             self._scan_opened(target, None)  # 앞 동작 뒤 늦게 뜬 창부터
             before, tick0 = self._probe(), self._tick()
+        full_view = bool(args.pop("full", False)) if name == "web_snapshot" else False  # 차이만 줄지는 실행층이 정한다(5차 G17)
         self._send_hints(target, name)
         res = target.client.call_tool(name, **args)
         self._learn_channels(target, name, res)
@@ -978,6 +992,10 @@ class ToolExecutor:
             res.update(backed)
         if name in MATERIAL_TOOLS:  # 읽은 긴 글은 작업 폴더에 보관하고 이름을 알린다(결과의 글은 줄이지 않는다, G15)
             res = self._keep_material(name, target, args, res)
+        if name == "web_snapshot":
+            res = self._snapshot_view(target, args, res, full_view)
+        if name in CODE_OUT_TOOLS:
+            res = self._trim_code(name, target.description or target.name, res)
         if not self.allow_screenshots and res.pop("png_base64", None) and res.get("verified") is None:
             res["hint"] = "입력칸을 읽을 수 없는 대상이라 확인하지 못했습니다. win_uia_text로 확인하거나 사용자에게 확인을 부탁하세요."
         if target.browser and name in ("win_click", "win_type", "win_key") and target.name not in self._web_hinted:
@@ -1322,6 +1340,7 @@ class ToolExecutor:
         """AI 연결이 대화 앞부분을 스스로 정리했다(CLI 자동 정리): 다음 요청 앞에 장부·자료 목록을 다시 알린다.
         요청 도중이면 그 뒤 첫 도구 결과에도 한 번 붙인다(그 요청 안에서 기억을 잃은 AI가 같은 건을 다시 넣자고 하지 않게)."""
         self._work_retell = True
+        self.forget_views()
         if self._in_request:
             self._trim_note = True
 
@@ -1341,6 +1360,11 @@ class ToolExecutor:
         self._work_retell = True
         self._trim_note = False
         self._edit_note = []  # 편집 전 백업도 작업 폴더째 지워졌다(F9)
+        self.forget_views()
+
+    def forget_views(self) -> None:
+        """AI가 앞서 받은 페이지 구조 목록을 모를 수 있다(새 연결·자동 정리·대화 바뀜): 다음 web_snapshot은 전체를 준다(5차 G17)."""
+        self._views = {}
 
     def drop_ledgers(self, root=None) -> None:
         """장부 폴더를 지웠다(대화 삭제): 기억해 둔 그 장부를 버린다. root가 없으면 모두."""
@@ -1554,6 +1578,89 @@ class ToolExecutor:
         if html is None:
             raise ValueError("서식 글 자료를 읽지 못했습니다: %s" % m.file)
         return html
+
+    def _trim_code(self, name: str, source: str, res: dict, full: dict | None = None, failed: bool | None = None) -> dict:
+        """코드 실행 결과의 긴 출력(5차 G17): 앞 CODE_OUT_MAX자(오류 출력은 앞 500자 + 끝 1,500자)만 남기고 전체는 작업 폴더에 자료로 두어
+        has_more·total_chars·saved(read_material로 다시 읽을 이름)를 붙인다. 보관하지 못하면 줄이지 않는다(전체를 다시 받을 길이 없어지므로).
+        full: 워커·실행기가 자르기 전 글(칸 이름 → 글). failed: 실패한 실행인가(없으면 결과의 ok로 본다)."""
+        if not isinstance(res, dict):
+            return res
+        failed = res.get("ok") is False if failed is None else failed
+        cut: dict[str, tuple[str, bool]] = {}
+        for f in CODE_OUT_FIELDS:
+            if f not in res or res[f] in (None, ""):
+                continue
+            v = res[f]
+            text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
+            whole = str((full or {}).get(f) or text).replace("\r\n", "\n")  # 윈도의 print 줄 끝(자료를 다시 읽을 때의 자리와 맞게)
+            if len(whole) > CODE_OUT_MAX:
+                cut[f] = (whole, f == "stderr" or failed)
+        ms = self._materials() if cut else None
+        if ms is None:
+            return res
+        body = next(iter(cut.values()))[0] if len(cut) == 1 else "\n\n".join("[%s]\n%s" % (f, t) for f, (t, _) in cut.items())
+        try:
+            m = ms.add_text(source, body, "%s 출력" % name, external=True)
+        except Exception:  # noqa: BLE001 - 보관하지 못하면 줄이지 않는다
+            m = None
+        if m is None:
+            return res
+        for f, (whole, tail) in cut.items():
+            if tail:
+                res[f] = "%s\n…(가운데 %d자 생략: 전체는 saved)…\n%s" % (whole[:CODE_ERR_HEAD], len(whole) - CODE_ERR_HEAD - CODE_ERR_TAIL,
+                                                              whole[-CODE_ERR_TAIL:])
+            else:
+                end = whole.rfind("\n", CODE_OUT_MAX * 3 // 4, CODE_OUT_MAX)  # 가능하면 줄 끝에서
+                end = end + 1 if end > 0 else CODE_OUT_MAX
+                res[f] = "%s…(뒤 %d자 생략: 전체는 saved)" % (whole[:end], len(whole) - end)
+        res.update(has_more=True, total_chars=len(body), saved=m.file)
+        return res
+
+    def _snapshot_view(self, target: Target, args: dict, res: dict, full: bool) -> dict:
+        """web_snapshot을 같은 탭·문서·주소·범위로 다시 부르면 이 AI 연결에 앞서 준 목록과 견줘 새로 생긴 요소(added)·값이나 상태가
+        바뀐 요소(updated)·사라진 번호(removed)만 주고 나머지 수(unchanged)를 알린다(5차 G17). 번호는 바꾸지 않는다(페이지 부품의 번호 그대로).
+        전체를 주는 때: 처음, full=true, 주소·문서가 바뀜(열쇠가 달라짐), 절반 이상이 바뀜, 마지막 전체 목록 뒤 VIEW_TTL, 새 연결·자동 정리 뒤(forget_views).
+        한 번에 받을 크기가 정해진 연결(Antigravity)에서 쪽을 나눠야 할 만큼 큰 전체 목록은 기억하지 않는다(AI가 뒤쪽을 안 읽었을 수 있다)."""
+        if not isinstance(res, dict) or res.get("ok") is False:
+            return res
+        page = res.pop("_page", None)
+        els = res.get("elements")
+        if page is None or not isinstance(els, list):
+            return res
+        key = (target.name, str(page), str(res.get("url") or ""), str(args.get("query") or ""), str(args.get("limit") or ""))
+        cur = {e["ref"]: e for e in els if isinstance(e, dict) and "ref" in e}
+        now, prev, out = time.time(), self._views.get(key), None
+        if prev is not None and not full and now - prev["at"] < VIEW_TTL:
+            old = prev["els"]
+            added = [e for r, e in cur.items() if r not in old]
+            updated = [e for r, e in cur.items() if r in old and old[r] != e]
+            removed = [r for r in old if r not in cur]
+            if (len(added) + len(updated) + len(removed)) * 2 < max(len(old), len(cur), 1):
+                out = {"ok": True, "diff": VIEW_NOTE, "url": res.get("url"), "title": res.get("title"),
+                       "unchanged": len(cur) - len(added) - len(updated)}
+                if added:
+                    out["added"] = added
+                if updated:
+                    out["updated"] = updated
+                if removed:
+                    out["removed"] = removed
+                    if res.get("truncated"):
+                        out["removed_note"] = "목록이 limit에서 잘려 limit 밖으로 밀린 요소도 removed에 들 수 있습니다."
+                for k in ("total", "truncated", "blocked_frames"):
+                    if res.get(k):
+                        out[k] = res[k]
+                if len(json.dumps(out, ensure_ascii=False)) >= len(json.dumps(res, ensure_ascii=False)):
+                    out = None  # 차이가 전체보다 크면 전체를 준다
+        if out is not None:
+            self._views[key] = {"at": prev["at"], "els": cur}
+            return out
+        fits = not self.result_budget or len(json.dumps(res, ensure_ascii=False).encode("utf-8")) <= self.result_budget
+        self._views.pop(key, None)
+        if fits:
+            self._views[key] = {"at": now, "els": cur}
+            while len(self._views) > VIEW_KEEP:
+                self._views.pop(next(iter(self._views)))
+        return res
 
     def _keep_material(self, name: str, target: Target, args: dict, res: dict) -> dict:
         """읽기 도구의 긴 글을 작업 폴더에 보관하고 결과에 이름(saved)만 더한다. 이어 읽은 조각은 같은 자료에 덧붙인다.
@@ -2014,6 +2121,9 @@ class ToolExecutor:
             d["error"] = "시간 제한(%d초)을 넘어 중단했습니다. 처리 범위를 줄이거나 read_only 모드·필요한 열만 읽으세요." % int(tmo)
         if res.cancelled:
             d["error"] = "사용자가 중지했습니다. 계속하지 마세요."
+        # 긴 출력은 앞부분만 주고 전체(자르기 전 출력)는 자료로(5차 G17). 실패는 오류 출력의 끝이 남게
+        d = self._trim_code(name, "run_python(첨부 코드)", d, {"stdout": getattr(res, "full_stdout", "") or res.stdout,
+                                                             "stderr": getattr(res, "full_stderr", "") or res.stderr}, failed=not res.ok)
         return ToolOutput(json.dumps(d, ensure_ascii=False), is_error=not res.ok)
 
     def _export_file(self, args: dict) -> ToolOutput:

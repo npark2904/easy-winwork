@@ -99,6 +99,8 @@ class PyResult:
     seconds: float = 0.0
     new_files: list[dict] = field(default_factory=list)
     error: str = ""  # 실행기 자체 오류(프로세스를 못 띄움 등)
+    full_stdout: str = ""  # 자르기 전 출력(읽어 둔 한계 CAPTURE_BYTES까지). 실행층이 길면 자료로 보관한다(5차 G17)
+    full_stderr: str = ""
 
 
 def interpreter() -> str:
@@ -533,6 +535,7 @@ class PythonRunner:
         self._proc = None
         out = bytes(bufs["out"]).decode("utf-8", "replace")
         err = bytes(bufs["err"]).decode("utf-8", "replace")
+        full_out, full_err = out, err
         truncated = over["out"] or len(out) > MAX_STDOUT
         if len(out) > MAX_STDOUT:
             out = out[:MAX_STDOUT] + "\n…(출력이 길어 잘림: 많은 값은 print 대신 out/ 파일에 저장하세요)"
@@ -544,4 +547,4 @@ class PythonRunner:
         new = [{"path": k, "size": v[0]} for k, v in sorted(after.items()) if before.get(k) != v][:30]
         return PyResult(ok=(code_ == 0 and not timed_out and not cancelled), exit_code=code_, stdout=out, stderr=err,
                         timed_out=timed_out, cancelled=cancelled, truncated=truncated, seconds=round(time.time() - t0, 2),
-                        new_files=new)
+                        new_files=new, full_stdout=full_out, full_stderr=full_err)
