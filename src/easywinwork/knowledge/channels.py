@@ -4,10 +4,13 @@
   실행층(agent/toolexec.py)이 그 결과로 여기에 적고, 다음에 그 프로그램 창을 쓸 때 힌트(hints)를 워커에 보낸다. 힌트는 **순서만** 바꾼다.
 - 넣기·고르기는 다시 읽어 확인됐을 때(verified)만 성공, 넣기 전 값 그대로(unchanged)·보내지도 못함(failed)은 실패로 센다.
   누르기는 전달이 안 된 것(failed)만 실패로 센다(효과가 보였는지는 세지 않는다: 효과를 핑계로 다시 누르지 않게).
-- 한 번이라도 통한 통로는 뒤로 미루지 않는다. 한 번도 통하지 않고 연달아 LEARN_STREAK번 실패한 통로만 뒤로 보낸다.
+- 한 번이라도 통한 통로는 뒤로 미루지 않는다. 한 번도 통하지 않고 연달아 LEARN_STREAK번 실패한 통로만 뒤로 보낸다(워커는 맨 앞에 오는
+  통로가 그 종류에서 통한 적이 있을 때만 순서를 바꾼다: 실패만으로 기본 순서를 뒤집지 않음). 값 쓰기는 표준 입력칸의 사다리에 없어 앞으로 오지 않는다.
   실제 입력을 앞당기는 것은 사용자가 설정에서 실제 입력을 켜 두었고, 실제 입력이 통한 적이 있고, 앞의 통로들이 모두 연달아 LEARN_STREAK번
   실패했을 때만이다(허락을 대신 켜지 않는다).
-- 주 버전이 다르면(프로그램이 크게 바뀜) 기억을 쓰지 않고, 그 프로그램을 다시 적기 시작할 때 비운다.
+- 주 버전이 다르면(프로그램이 크게 바뀜) 기억을 쓰지 않고, 그 프로그램을 다시 적기 시작할 때 비운다(한계: 주 버전이 다른 두 설치본을
+  번갈아 쓰면 서로의 기억을 비운다).
+- 파일을 읽지 못하면(잠김) 그동안 쓰지 않는다(빈 기억으로 덮어쓰지 않게). 깨진 파일은 .bad로 옆에 두고, 모양이 틀린 항목은 고쳐 쓴다.
 - 저장: `data/channels.json`(규칙 사전과 같은 폴더·같은 쓰기 방식, 커밋되지 않음). 넣는 것은 실행 파일 이름·컨트롤 종류·통로 이름·횟수·
   마지막 성공 시각·주 버전뿐이다. 창 제목·칸의 값·사용자 이름·경로는 넣지 않는다.
 - 웹 편집기 넣기(5차 G25): 열쇠는 '웹:호스트 이름'(주소의 경로·글은 넣지 않음), 종류는 insert, 컨트롤 종류 자리에 편집기 종류
@@ -83,6 +86,21 @@ def outcomes(kind: str, res: dict) -> tuple[str, list[tuple[str, bool]]]:
     return ctl, out
 
 
+def _n(v) -> int:
+    """기억 파일의 횟수·시각: 숫자가 아니면(사람이 고친 파일 등) 0."""
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+def _counts(st: dict, ch: str) -> dict:
+    """통로 하나의 횟수 칸. 모양이 틀렸으면 고쳐 둔다(한 칸이 틀렸다고 그 프로그램의 기억이 멈추지 않게)."""
+    c = st.get(ch)
+    if not isinstance(c, dict):
+        c = st[ch] = {}
+    for k in ("ok", "fail", "streak"):
+        c[k] = _n(c.get(k))
+    return c
+
+
 def insert_outcomes(tried) -> list[tuple[str, bool]]:
     """웹 넣기 결과의 tried(["paste:none", "command:ok"])에서 [(방법, 성공?)]. 확인까지 된 것(ok)만 성공이다."""
     out: list[tuple[str, bool]] = []
@@ -104,15 +122,25 @@ class ChannelStore:
         if self._data is None:
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8")) if self.path.is_file() else {}
-            except (OSError, ValueError):
+            except OSError:
+                return {}  # 잠겨 읽지 못함(백신·다른 프로그램): 기억해 두지 않고 다음에 다시 읽는다. 이 빈 사전은 저장하지 않는다(_save)
+            except ValueError:
+                raw = None
+            if not isinstance(raw, dict):  # 깨진 파일: 옆에 .bad로 남기고 새로 시작한다(덮어써 잃지 않게)
+                try:
+                    os.replace(self.path, self.path.with_suffix(".bad"))
+                except OSError:
+                    pass
                 raw = {}
-            self._data = raw if isinstance(raw, dict) else {}
+            self._data = raw
         return self._data
 
     def _save(self) -> None:
-        data = self._load()
+        if self._data is None:
+            return  # 파일을 읽지 못한 채로는 쓰지 않는다(있던 기억 전체를 덮어쓰지 않게)
+        data = self._data
         if len(data) > MAX_PROGRAMS:  # 오래 안 쓴 프로그램부터 버린다
-            for k in sorted(data, key=lambda k: data[k].get("used", 0))[:len(data) - MAX_PROGRAMS]:
+            for k in sorted(data, key=lambda k: _n(data[k].get("used")) if isinstance(data[k], dict) else 0)[:len(data) - MAX_PROGRAMS]:
                 data.pop(k, None)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
@@ -136,10 +164,14 @@ class ChannelStore:
                 prog["version"] = mj
             now = int(time.time())
             prog["used"] = now
-            per = prog.setdefault(kind, {})
-            st = per.setdefault(ctl, {})
+            per = prog.get(kind)
+            if not isinstance(per, dict):
+                per = prog[kind] = {}
+            st = per.get(ctl)
+            if not isinstance(st, dict):
+                st = per[ctl] = {}
             for ch, ok in results:
-                c = st.setdefault(ch, {"ok": 0, "fail": 0, "streak": 0})
+                c = _counts(st, ch)
                 if ok:
                     c["ok"] += 1
                     c["streak"] = 0
@@ -149,7 +181,7 @@ class ChannelStore:
                     c["streak"] += 1
             st["used"] = now
             if len(per) > MAX_CTLS:
-                for k in sorted(per, key=lambda k: per[k].get("used", 0))[:len(per) - MAX_CTLS]:
+                for k in sorted(per, key=lambda k: _n(per[k].get("used")) if isinstance(per[k], dict) else 0)[:len(per) - MAX_CTLS]:
                     per.pop(k, None)
             self._save()
             return True
@@ -222,17 +254,19 @@ class ChannelStore:
         with self._lock:
             prog = self._usable(program, version)
             for kind in KINDS:
-                for ctl, st in (prog.get(kind) or {}).items():
+                per = prog.get(kind)
+                for ctl, st in per.items() if isinstance(per, dict) else ():
                     if not isinstance(st, dict):
                         continue
-                    stats = {ch: st[ch] for ch in CHANNELS if isinstance(st.get(ch), dict)}
-                    known = [ch for ch, c in stats.items() if c.get("ok", 0) > 0]
-                    last = [ch for ch, c in stats.items() if ch != "real" and c.get("ok", 0) == 0 and c.get("streak", 0) >= LEARN_STREAK]
+                    stats = {ch: {k: _n(st[ch].get(k)) for k in ("ok", "streak")} for ch in CHANNELS if isinstance(st.get(ch), dict)}
+                    known = [ch for ch, c in stats.items() if c["ok"] > 0]
+                    last = [ch for ch, c in stats.items() if ch != "real" and c["ok"] == 0 and c["streak"] >= LEARN_STREAK]
                     first = []
                     real = stats.get("real") or {}
                     soft = [ch for ch in stats if ch != "real"]
+                    # 실제 입력을 앞당기는 것은 사용자 설정이 켜져 있고, 실제 입력이 통했고, 앞 통로가 모두 연달아 그대로였을 때만
                     if (allow_real and kind == "type" and real.get("ok", 0) > 0 and real.get("streak", 0) == 0 and soft
-                            and all(stats[ch].get("streak", 0) >= LEARN_STREAK for ch in soft)):
+                            and all(stats[ch]["streak"] >= LEARN_STREAK for ch in soft)):
                         first = ["real"]
                     if known or last or first:
                         out.setdefault(kind, {})[ctl] = {"first": first, "last": last, "known": known}
@@ -245,11 +279,12 @@ class ChannelStore:
             prog = self._usable(program, version)
             for kind in KINDS:
                 best: dict[str, int] = {}
-                for st in (prog.get(kind) or {}).values():
+                per = prog.get(kind)
+                for st in per.values() if isinstance(per, dict) else ():
                     for ch in CHANNELS:
                         c = st.get(ch) if isinstance(st, dict) else None
-                        if isinstance(c, dict) and c.get("ok", 0) > 0:
-                            best[ch] = best.get(ch, 0) + c["ok"]
+                        if isinstance(c, dict) and _n(c.get("ok")) > 0:
+                            best[ch] = best.get(ch, 0) + _n(c.get("ok"))
                 if best:
                     ranked = sorted(best, key=lambda ch: -best[ch])
                     parts.append("%s %s" % (KIND_NAME[kind], "·".join(CHANNEL_NAME[ch] for ch in ranked[:2])))

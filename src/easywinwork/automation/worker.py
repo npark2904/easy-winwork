@@ -440,13 +440,17 @@ class Worker:
                 screen = ""
         return {"token": self.tools.approvals.issue(action, screen), "ttl": self.tools.approvals.ttl}
 
-    def m_set_allow_foreground(self, allow: bool):
+    def m_set_allow_foreground(self, allow: bool, once: bool = False):
         """사용자 설정: 메시지 방식이 안 통할 때 대상 창을 맨 앞으로 가져와 실제 키 입력을 써도 되는지.
 
         GUI/콘솔만 부르는 특권 메서드(에이전트 도구 목록에는 없음). 기본은 금지.
+        once=True는 실행층이 요청 동안 한 번 켠 것이다: real=true로 다시 부른 호출과 예전부터 허용을 보던 길에만 쓰이고, 워커가 스스로 실제
+        입력으로 넘어가는 통로 사다리(5차 G10)는 사용자 설정(once 없이 준 값)만 본다.
         """
         self.tools.allow_foreground = bool(allow)
         self.generic.allow_real = bool(allow)
+        if not once:
+            self.generic.real_setting = bool(allow)
         return {"allow_foreground": self.tools.allow_foreground}
 
     def m_set_allow_paste(self, allow: bool):

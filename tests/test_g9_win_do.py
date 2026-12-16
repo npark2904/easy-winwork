@@ -425,7 +425,8 @@ def test_real_input_resume_continues_from_the_stop_without_typing_again():
     assert [c[0] for c in tb.calls] == ["win_type", "win_key"]
     r = ST.run(tb, steps, real=True)  # 실행층이 같은 인자 + real=true로 다시 부른다
     assert r["ok"] and r["done"] == 3 and [x["i"] for x in r["steps"]] == [1, 2, 3]
-    assert [(c[0], c[1].get("real")) for c in tb.calls[2:]] == [("win_key", True), ("win_type", True)]  # 1번은 다시 하지 않는다
+    # 1번은 다시 하지 않고, 실제 입력은 멈춘 단계에만(뒤 단계는 평소 통로로)
+    assert [(c[0], c[1].get("real")) for c in tb.calls[2:]] == [("win_key", True), ("win_type", None)]
     assert tb._steps_resume is None
 
 
@@ -699,7 +700,7 @@ def test_approved_list_that_needs_real_input_is_resumed_by_the_executor():
     out = ex.run("win_do", dict(STEPS))
     assert not out.is_error, out.text
     assert [("real" in a, "approval" in a) for _, a in c.calls] == [(False, False), (False, True), (True, False)]
-    assert ("set_allow_foreground", {"allow": True}) in c.requests
+    assert ("set_allow_foreground", {"allow": True, "once": True}) in c.requests  # 사용자 설정과 구별되는 한 번 허용
 
 
 def test_howto_hint_points_at_the_right_generic_rule():

@@ -41,7 +41,8 @@ from .adapters import detect_adapter, exe_name as adapter_exe_name, is_std_class
 from .filedialog import FileDialogMixin
 from .safety import ActionLog, Approvals, StopSwitch
 from .finder import TYPE_KINDS, norm
-from .generic_actions import DANGER_HIT_KINDS, KNOWN_NOTE, SWITCH_NOTE, UIA_PRESS_KINDS, class_key, put_tried
+from .generic_actions import (DANGER_HIT_KINDS, KNOWN_NOTE, UIA_PRESS_KINDS, UNCHANGED_NOTE, WINDOW_NOTE, class_key,
+                              put_tried)
 from .screenmap import is_danger_text
 
 GRANT_TTL = 600.0  # 클릭·입력 시작 승인의 유효 시간(초)
@@ -394,12 +395,12 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         self._last_point_win = 0  # 그 클릭을 한 창(다른 창으로 옮긴 뒤에는 쓰지 않는다)
         self._reset_items()
         self._adapter: dict | None = None
-        self.allow_real = False  # 실제 키보드·마우스(SendInput) 허용(사용자 설정, 기본 금지)
+        self.allow_real = False  # 실제 키보드·마우스(SendInput) 허용(사용자 설정 또는 실행층이 요청 동안 한 번 켠 것, 기본 금지)
+        self.real_setting = False  # 사용자 설정만(요청 동안 한 번 켠 것은 넣지 않는다): 워커가 스스로 실제 입력으로 넘어가는 사다리는 이것만 본다
         self.allow_paste = True  # 긴 글의 실제 입력에 클립보드 붙여넣기를 써도 되는가(사용자 설정)
         # 통로 기억(5차 G10): 실행층이 준 이 프로그램의 힌트 {종류: {컨트롤 종류: {"first", "last", "known"}}}. 순서만 바꾼다
         self.channel_hints: dict = {}
         self._worked: dict = {}  # 이번 실행에서 통한 통로 {(종류, 컨트롤 종류): {통로}}: 기억이 아직 없을 때도 '통한 통로'로 본다
-        self._value_sent = False
         self.defer_when_user_active = True  # 사용자가 입력 중이면 새 창을 띄울 수 있는 동작을 미룸
         self.user_wait = 3.0  # 미루기 전에 사용자가 쉬기를 기다리는 시간(초)
         self._real_used = False
@@ -426,7 +427,8 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             raise ValueError("창을 찾지 못했습니다.")
         self.frame = self.cur = hwnd
         if w.pid_of(hwnd) != getattr(self, "pid", None):
-            self._worked = {}  # 다른 프로그램에 붙으면 이번 실행에서 통한 통로도 버린다
+            self._worked = {}  # 다른 프로그램에 붙으면 이번 실행에서 통한 통로와 앞 프로그램의 힌트를 버린다
+            self.channel_hints = {}
         self.pid = w.pid_of(hwnd)
         self.allowed = {int(hwnd)}
         self._known = set(self._raw_windows())
@@ -1463,32 +1465,34 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         ctl = class_key(cls)
         tried: list[str] = []
         known: set[str] = set()
+        note = ""
+        wins0: set[int] | None = set()
         via = "real" if real else "message"
         if not real:
-            # 통로 사다리(5차 G10): 표준 입력칸이면 창 메시지 → 접근성 값 쓰기 → 실제 입력. 넣기 전 값 그대로일 때만 다음 통로로 간다
+            # 통로 사다리(5차 G10, 검토 반영): 표준 입력칸이면 창 메시지 → (사용자 설정이 켜져 있을 때만) 실제 입력. 값 쓰기로는 넘어가지
+            # 않는다: '값이 그대로'는 전달 실패의 증거가 아니다(글자 수 제한·자동 형식·입력 검사로 되돌림). 실제 입력은 사람이 치는 것과
+            # 같아 프로그램의 검사를 그대로 지난다
             order, known = self._ladder("type", ctl, self._type_ways(h, cls, before, text, std_edit))
-            for way in order:
-                if way == "real":
-                    if not self.allow_real:
-                        return _err("needs_foreground", "창 메시지·접근성으로 넣어도 값이 바뀌지 않습니다. 실제 키보드 입력이 필요합니다.",
-                                    setting="allow_real_input", retry_real=True, ctl=ctl, tried=tried,
-                                    **({"target": into} if into else {}))
-                    real, via = True, "real"
-                    break
-                if way == "message":
-                    self._type_by_message(h, text, bool(replace), multi, std_edit)
-                else:
-                    self._type_by_value(h, text, bool(replace), before)
-                via = way
-                if len(order) == 1:
-                    break  # 사다리가 없는 칸: 예전처럼 한 번 넣고 아래에서 확인한다
-                out = self._typed_outcome(h, text, bool(replace), before)
-                if way == "uia" and out == "unchanged" and not self._value_sent:
-                    out = "failed"  # 값 쓰기를 받지 않는 칸(지원 안 함·읽기 전용): 아무것도 보내지 않았다
-                tried.append("%s:%s" % (way, out))
-                if out == "failed" or (out == "unchanged" and way not in known):
-                    continue
-                break
+            if order[0] == "real":  # 기억: 이 칸 종류는 창 메시지가 연달아 그대로였고 실제 입력이 통했다(설정이 켜져 있을 때만 앞당김)
+                real, via = True, "real"
+            else:
+                if len(order) > 1:
+                    wins0 = self._wins_now()
+                self._type_by_message(h, text, bool(replace), multi, std_edit)
+                if len(order) > 1:  # 사다리가 없는 칸은 예전처럼 한 번 넣고 아래에서 확인한다
+                    out = self._typed_outcome(h, text, bool(replace), before)
+                    if out == "unchanged":
+                        if "message" in known:
+                            note = KNOWN_NOTE  # 이 칸 종류에 통한 통로인데 그대로: 프로그램이 받지 않았거나 같은 값으로 고친 것일 수 있다
+                        elif not self._real_auto():
+                            note = UNCHANGED_NOTE
+                        else:
+                            out = self._recheck(h, text, bool(replace), before, wins0)
+                            if out == "unchanged":
+                                real, via = True, "real"
+                            elif out == "window":
+                                note = WINDOW_NOTE
+                    tried.append("message:" + out)
         saved = None
         if real and paste and self.allow_paste and (multi or len(text) >= PASTE_MIN) and not self._paste_blocked_here():
             saved = w.clipboard_snapshot()  # 그림·파일 등이 있으면 None → 타자로
@@ -1517,11 +1521,11 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                                         "unchanged" if got == before else "partial"))
             if res.get("verified") is True:
                 self._worked.setdefault(("type", ctl), set()).add(via)
-            if tried and tried[-1].endswith(":unchanged") and via in known:
-                res["channel_note"] = KNOWN_NOTE
-            elif via == "uia" and "message:unchanged" in tried:
-                res["channel_note"] = SWITCH_NOTE
+            elif note:
+                res["channel_note"] = note
             put_tried(res, tried)
+            if note == WINDOW_NOTE and wins0 is not None:
+                self._after_click(wins0, res)  # 넣은 뒤 뜬 창(new_windows): 다른 통로로 더 넣지 않고 알린다
         else:
             res["verified"] = None
             png = self._around_point()
@@ -1533,15 +1537,29 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         return res
 
     def _type_ways(self, h, cls: str, before, text: str, std_edit: bool) -> list[str]:
-        """이 칸에 쓸 수 있는 통로(5차 G10). 사다리는 창 클래스로 표준 입력칸임이 확실하고(다시 읽은 값이 믿을 만함) 넣기 전 값을 읽었을 때만.
-        읽기 전용·꺼진 칸, 숫자만 받는 칸에 숫자 아닌 글은 사다리를 타지 않는다(프로그램이 막은 것을 다른 통로로 비켜 가지 않게).
-        서식 편집 영역(RichEdit)에는 값 쓰기를 쓰지 않는다(서식이 사라짐)."""
+        """이 칸의 통로 사다리(5차 G10): 창 메시지 → 실제 입력. 창 클래스로 표준 입력칸임이 확실하고(다시 읽은 값이 믿을 만함) 넣기 전
+        값을 읽었을 때만 사다리를 탄다. 읽기 전용·꺼진 칸, 숫자만 받는 칸에 숫자 아닌 글은 사다리를 타지 않는다. 값 쓰기(접근성·창 글자
+        통째로 바꾸기)는 프로그램의 입력 검사를 건너뛸 수 있어 넣지 않는다. 실제 입력 단계는 사용자 설정이 켜져 있을 때만 쓴다(t_type)."""
         if not std_edit or before is None or _kind(cls, h, True) != "edit" or not w.IsWindowEnabled(h):
             return ["message"]
         st = w.style(h)
-        if st & ES_READONLY or (st & ES_NUMBER and not text.isdigit()):
+        rich = _norm_class(cls).upper().startswith("RICHEDIT")  # RichEdit에서 0x2000은 ES_NUMBER가 아니라 ES_DISABLENOSCROLL이다
+        if st & ES_READONLY or (not rich and st & ES_NUMBER and not (text.isascii() and text.isdigit())):
             return ["message"]
-        return ["message", "real"] if _norm_class(cls).upper().startswith("RICHEDIT") else ["message", "uia", "real"]
+        return ["message", "real"]
+
+    def _real_auto(self) -> bool:
+        """워커가 스스로(AI가 real=true를 주지 않았는데) 실제 입력으로 넘어가도 되는가: 사용자가 설정에서 켜 두었을 때만.
+        실행층이 요청 동안 한 번 켠 것(allow_real만 켜짐)은 그것을 필요로 한 호출(real=true로 다시 부름)에만 쓴다."""
+        return bool(getattr(self, "real_setting", False) and self.allow_real)
+
+    def _recheck(self, h, text: str, replace: bool, before, wins0: set | None) -> str:
+        """다른 통로로 가기 직전에 한 번 더 본다(5차 G10 검토 2·4): 넣은 뒤 새 창이 떴거나 이 창이 입력을 받지 않으면 'window'(더 넣지
+        않는다), 늦게라도 값이 바뀌었으면 그 판정(ok·partial: 더 넣지 않는다), 여전히 그대로면 'unchanged'."""
+        time.sleep(0.4)
+        if self._blocked_since(wins0):
+            return "window"
+        return self._typed_outcome(h, text, replace, before, reads=2)
 
     def _type_by_message(self, h, text: str, replace: bool, multi: bool, std_edit: bool) -> None:
         if multi and std_edit:
@@ -1563,21 +1581,11 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                     w.post(h, 0x0102, unit, 1)  # WM_CHAR
         time.sleep(0.3 + 0.01 * len(text))
 
-    def _type_by_value(self, h, text: str, replace: bool, before) -> None:
-        """창이 있는 입력칸에 접근성 값 쓰기. 보냈는지는 self._value_sent에 둔다(받지 않는 칸이면 False)."""
-        self._value_sent = False
-        try:
-            e = self.uia.from_handle(h)
-            want = text if replace else (before or "") + text
-            self._value_sent = e is not None and self.uia.set_value(e, want.replace("\n", "\r\n") if "\n" in want else want) is not None
-        except Exception:  # noqa: BLE001 - 보내다 오류: 바뀌었는지는 다시 읽어 판단한다
-            self._value_sent = True
-        time.sleep(0.1)
-
-    def _typed_outcome(self, h, text: str, replace: bool, before: str) -> str:
+    def _typed_outcome(self, h, text: str, replace: bool, before: str, reads: int = 4) -> str:
         """넣은 뒤 다시 읽은 결과: ok(기대대로) / unchanged(넣기 전 그대로) / partial(일부·다른 값) / unreadable(읽지 못함).
-        그대로이면 늦게 반영하는 프로그램일 수 있어 잠깐 더 본다(창 메시지로 보낸 글자가 아직 큐에 남았을 수 있다)."""
-        for i in range(4):
+        그대로이면 늦게 반영하는 프로그램일 수 있어 잠깐 더 본다(창 메시지로 보낸 글자가 아직 큐에 남았을 수 있다).
+        '그대로'는 '전달되지 않았다'의 증거가 아니다(프로그램이 받아 처리한 결과가 이전 값과 같을 수 있다)."""
+        for i in range(reads):
             if i:
                 time.sleep(0.2)
             got = self._edit_lines(h)

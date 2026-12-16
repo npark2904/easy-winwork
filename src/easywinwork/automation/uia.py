@@ -603,6 +603,13 @@ class UiaSession:
             return False
         return True
 
+    def parent(self, e):
+        """요소의 부모(보이는 컨트롤 기준). 없거나 읽지 못하면 None."""
+        try:
+            return self._ui.ControlViewWalker.GetParentElement(e)
+        except Exception:  # noqa: BLE001
+            return None
+
     def value_owner(self, e):
         """값을 쓸 요소: 묶음 컨트롤(날짜 고르개·글 치는 콤보·숫자 칸) 안의 입력칸이면 그 묶음을 돌려준다.
 

@@ -332,7 +332,7 @@ class ToolExecutor:
         self.rules = None  # RuleStore(규칙 사전). 있으면 find_rules·save_rule 도구와 요청 앞 주입을 쓴다
         # 통로 기억(5차 G10): ChannelStore. 있으면 넣기·고르기·누르기 결과의 통로를 프로그램별로 적고 워커에 순서 힌트를 보낸다
         self.channels = None
-        self._hints_sent: dict[str, dict] = {}  # 창 이름 → 마지막으로 보낸 힌트(바뀔 때만 다시 보낸다)
+        self._hints_sent: dict[str, tuple] = {}  # 창 이름 → 마지막으로 보낸 (워커, 창, 힌트)(바뀔 때만 다시 보낸다)
         self.store = None  # AttachmentStore(대화 단위 첨부 작업 폴더). run_python·view_attachment가 쓴다
         self.runner = None  # PythonRunner(제한 실행기)
         self.allow_code = True  # 설정: 첨부 코드 실행 허용
@@ -390,6 +390,7 @@ class ToolExecutor:
 
     def add_target(self, t: Target) -> None:
         self.target_tools[t.name] = self._family_tools(t)
+        self._hints_sent.pop(t.name, None)  # 같은 이름으로 다른 창·새 워커가 들어와도 통로 힌트를 다시 보낸다
         self.targets = {**self.targets, t.name: t}  # 통째로 바꿔 끼운다(실행 중인 도구 호출과 겹쳐도 안전)
         if not self.default or self.default not in self.targets:
             self.default = t.name
@@ -951,6 +952,8 @@ class ToolExecutor:
         hint = self._howto_hint(target)
         if hint and isinstance(res, dict):
             res["save_howto"] = hint
+        if name in CHANNEL_TOOLS and isinstance(res, dict):
+            _drop_ctl(res)  # 컨트롤 종류(ctl)는 통로 기억용이라 배운 뒤에는 AI에게 보내지 않는다(결과를 불리지 않게)
         return _to_output(res)
 
     # ------------------------------------------------------------ 편집 전 백업(4차 F9)
@@ -1565,7 +1568,7 @@ class ToolExecutor:
         self.io.event(Event("notice", {"text": "'%s' 창에 실제 키보드 입력을 씁니다. 창이 잠깐 맨 앞으로 나오니 입력이 끝날 때까지 "
                                                "키보드·마우스를 쓰지 마세요(이번 요청 동안만)." % self.label_of(target)}))
         try:
-            target.client.request("set_allow_foreground", allow=True)
+            target.client.request("set_allow_foreground", allow=True, once=True)  # 사용자 설정과 구별: 워커의 통로 사다리는 이것을 보지 않는다
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": {"code": "internal", "message": "실제 입력을 켜지 못했습니다: %s" % e}}
         self._real_granted.add(target.name)
@@ -1585,9 +1588,10 @@ class ToolExecutor:
             return
         try:
             hints = self.channels.hints(target.program, self._version_of(target), allow_real=bool(self.real_input_setting))
-            if self._hints_sent.get(target.name) != hints:
+            sent = (id(target.client), target.hwnd, hints)  # 워커가 다시 떴거나 다른 창에 붙었으면 다시 보낸다
+            if self._hints_sent.get(target.name) != sent:
                 target.client.request("set_channel_hints", hints=hints)
-                self._hints_sent[target.name] = hints
+                self._hints_sent[target.name] = sent
         except Exception:  # noqa: BLE001 - 힌트는 덤이다
             pass
 
@@ -2921,6 +2925,15 @@ def _preview_output(window: str, png: str) -> ToolOutput:
 def _err_out(code: str, message: str) -> ToolOutput:
     return ToolOutput(json.dumps({"ok": False, "error": {"code": code, "message": message}}, ensure_ascii=False),
                       is_error=True)
+
+
+def _drop_ctl(res: dict) -> None:
+    res.pop("ctl", None)
+    if isinstance(res.get("error"), dict):
+        res["error"].pop("ctl", None)
+    for r in res.get("steps") or ():
+        if isinstance(r, dict):
+            r.pop("ctl", None)
 
 
 def _to_output(res: dict) -> ToolOutput:

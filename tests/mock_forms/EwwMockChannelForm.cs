@@ -1,6 +1,7 @@
 // 통로 모의 폼(5차 G10): 넣는 통로(창 메시지·접근성 값 쓰기·실제 입력)마다 받는 것이 다른 칸. 모든 데이터는 가상이다.
 //   EwwMockChannelForm.exe <상태.json> [wpf]
 // 윈폼 쪽: 실제 키를 누르지 않고 온 글자 메시지를 버리는 칸(값 쓰기는 받음), 값 쓰기까지 버리는 칸, 세 글자까지만 받는 칸, 보통 칸,
+//          대문자로 바꾸는 칸, 숫자 아닌 글을 이전 값으로 되돌리는 칸, 글자를 받으면 조회 창을 띄우고 칸은 그대로 두는 칸,
 //          도구 모음의 '도장' 단추(창이 없는 접근성 항목: 접근성 누르기와 창 메시지 클릭이 모두 통한다).
 // WPF 쪽(wpf): 보통 단추, 값 쓰기를 받는 척만 하는 칸, 보통 칸.
 using System;
@@ -64,7 +65,7 @@ public class ChannelForm : Form
     public ChannelForm()
     {
         Text = "통로 폼 (윈폼)";
-        StartPosition = FormStartPosition.Manual; SetBounds(140, 100, 420, 320);
+        StartPosition = FormStartPosition.Manual; SetBounds(140, 100, 420, 420);
 
         Caption("막힌칸", 10);
         KeyOnlyBox keyOnly = new KeyOnlyBox(); keyOnly.SetBounds(100, 10, 200, 22); Controls.Add(keyOnly);
@@ -83,6 +84,35 @@ public class ChannelForm : Form
         Caption("보통칸", 100);
         TextBox plain = new TextBox(); plain.SetBounds(100, 100, 200, 22); Controls.Add(plain);
         State.Value("보통칸", delegate { return plain.Text; });
+
+        Caption("대문자칸", 130);
+        TextBox upper = new TextBox(); upper.SetBounds(100, 130, 200, 22); upper.CharacterCasing = CharacterCasing.Upper; upper.Text = "ABC";
+        Controls.Add(upper);
+        State.Value("대문자칸", delegate { return upper.Text; });
+
+        Caption("숫자칸", 160);
+        TextBox digits = new TextBox(); digits.SetBounds(100, 160, 200, 22); digits.Text = "100"; Controls.Add(digits);
+        string good = "100";
+        digits.TextChanged += delegate {
+            foreach (char ch in digits.Text) if (ch < '0' || ch > '9') { digits.Text = good; digits.SelectionStart = good.Length; return; }
+            good = digits.Text;
+        };
+        State.Value("숫자칸", delegate { return digits.Text; });
+
+        Caption("조회칸", 190);
+        TextBox lookup = new TextBox(); lookup.SetBounds(100, 190, 200, 22); lookup.Text = "처음"; Controls.Add(lookup);
+        bool asked = false;
+        lookup.KeyPress += delegate(object o, KeyPressEventArgs e) {
+            e.Handled = true;  // 칸에는 넣지 않고 조회 창에서 고르게 한다(창은 한 번만 띄운다)
+            if (asked) return;
+            asked = true;
+            State.Bump("조회 창");
+            BeginInvoke((MethodInvoker)delegate {
+                Form pop = new Form(); pop.Text = "조회 창"; pop.StartPosition = FormStartPosition.Manual; pop.SetBounds(200, 160, 260, 160);
+                pop.Show(this);
+            });
+        };
+        State.Value("조회칸", delegate { return lookup.Text; });
 
         ToolStrip bar = new ToolStrip(); bar.Dock = DockStyle.Bottom;
         ToolStripButton stamp = new ToolStripButton("도장"); stamp.Click += delegate { State.Bump("도장"); };

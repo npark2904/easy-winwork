@@ -207,7 +207,7 @@ def _row(p: Plan, res: dict) -> dict:
             r[k] = v
     if "verified" in res and res["verified"] is None:
         r["unverified"] = True
-    for k in ("note", "warning", "new_windows", "busy", "uncertain"):
+    for k in ("note", "warning", "channel_note", "new_windows", "busy", "uncertain"):
         if res.get(k):
             r[k] = res[k] if k != "note" else clip(res[k], 200)
     return r
@@ -306,8 +306,8 @@ def run(tb, steps, approval=None, real=False, hold=None) -> dict:
                 more = {k: v for k, v in e.items() if k not in ("code", "message")}
                 return _stop(tb, plans, rows, p, chk, e.get("code", "failed"), e.get("message", ""), False, **more)
             args = dict(p.args)
-            if real and p.tool in tb.STEP_REAL:
-                args["real"] = True
+            if real and p.tool in tb.STEP_REAL and (not resume or p.i == start):
+                args["real"] = True  # 이어 하기의 실제 입력은 멈춘 그 단계에만: 뒤 단계는 평소 통로로(또 필요하면 거기서 다시 멈춘다)
             ctx.cur, ctx.refused = p.i, []
             try:
                 res = tb._step_call(p.tool, args)
