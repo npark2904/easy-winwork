@@ -7,7 +7,7 @@
  * 모든 함수는 JSON으로 보낼 수 있는 값만 돌려준다: { ok: true, ... } 또는 { ok: false, error: { code, message } }.
  */
 (() => {
-  if (globalThis.__eww && globalThis.__eww.version >= 10) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
+  if (globalThis.__eww && globalThis.__eww.version >= 11) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
   const refOf = new WeakMap(); // 요소 → 번호(같은 요소는 다시 훑어도 같은 번호)
   const byRef = new Map(); // 번호 → WeakRef(요소)
   let nextRef = 1;
@@ -1399,6 +1399,44 @@
     if (res.has_more) res.next_start = rest[page.length].n;
     return res;
   }
+  // 서식째 옮기기(5차 G15): 블록의 보이는 부분만 복제해 HTML로 준다. 허용할 태그만 남기는 일은 워커가 한다(richclip).
+  // 숨긴 것·단추·비밀번호 칸은 빼고, 링크와 그림 주소는 절대 주소로 바꾼다(다른 페이지에 붙여도 통하게)
+  function shownClone(el) {
+    const copy = el.cloneNode(true), drop = [];
+    (function walk(o, k) {
+      const oc = o.childNodes, kc = k.childNodes;
+      for (let i = 0; i < oc.length && i < kc.length; i++) {
+        const a = oc[i], b = kc[i];
+        if (a.nodeType !== 1) continue;
+        const tag = a.tagName.toUpperCase();
+        if (tag === "BR" || tag === "WBR") continue;
+        if (isSecret(a) || dropped(a, tag) || !shown(a, styleOf(a))) { drop.push(b); continue; }
+        if (tag === "A" && a.href) b.setAttribute("href", a.href);
+        if (tag === "IMG" && (a.currentSrc || a.src)) b.setAttribute("src", a.currentSrc || a.src);
+        walk(a, b);
+      }
+    })(el, copy);
+    for (const n of drop) n.remove();
+    if (el.tagName === "A" && el.href) copy.setAttribute("href", el.href);
+    return copy;
+  }
+  function htmlOf(b) {
+    if (b.kind === "img" || b.kind === "embed") return ""; // 그림은 web_grab_image로 따로 옮긴다
+    const d = b.el.ownerDocument || document, tag = b.el.tagName.toUpperCase();
+    const wrap = (name, nodes) => { const w = d.createElement(name); for (const n of nodes) w.appendChild(n); return w; };
+    if (b.kind === "p") { // 블록 사이의 글: 그 마디들을 복제해 문단으로
+      let inner = b.nodes.map((n) => (n.nodeType === 1 ? shownClone(n) : n.cloneNode(true)));
+      const link = b.el.closest("a[href]");
+      if (link) { const a = wrap("a", inner); a.setAttribute("href", link.href); inner = [a]; }
+      if (isBold(styleOf(b.el))) inner = [wrap("strong", inner)];
+      return wrap("p", inner).outerHTML;
+    }
+    const copy = shownClone(b.el);
+    if (b.level && !/^H[1-6]$/.test(tag)) return wrap("h" + b.level, Array.from(copy.childNodes)).outerHTML; // 제목 구실만 하는 요소
+    if (b.kind === "code" && tag !== "PRE") return wrap("pre", Array.from(copy.childNodes)).outerHTML;
+    if (b.kind === "quote" && tag !== "BLOCKQUOTE") return wrap("blockquote", Array.from(copy.childNodes)).outerHTML;
+    return copy.outerHTML;
+  }
   // 범위로 읽기: 블록 start~end의 글. end가 없으면 제목은 그 구역 끝까지, 그 밖에는 그 블록만.
   // 본문과 본문 밖이 섞인 범위에서는 본문 밖 블록을 건너뛴다(outside=true면 함께 읽는다). 자르기(한 번에 줄 양)는 워커가 한다
   function read_blocks(args = {}) {
@@ -1426,9 +1464,10 @@
         continue;
       }
       if (size > cap) { next = i + 1; break; }
-      const t = blockText(b, i + 1);
-      parts.push({ n: i + 1, kind: b.kind, text: t, lost: b.lost });
-      size += Math.max(0, t.length - (parts.length === 1 ? offset : 0));
+      const t = blockText(b, i + 1), part = { n: i + 1, kind: b.kind, text: t, lost: b.lost };
+      if (args.html) part.html = htmlOf(b); // 서식째 옮기기: 한 번에 줄 양은 서식 길이로 센다
+      parts.push(part);
+      size += args.html ? part.html.length : Math.max(0, t.length - (parts.length === 1 ? offset : 0));
     }
     return { ok: true, url: location.href, total, start, end, mode, parts, next, skipped, sigs: list.map(sigOf), ends: list.map((b) => b.end || 0) };
   }
@@ -1681,5 +1720,5 @@
 
   globalThis.__eww = { snapshot, text, fill, select, check, click, press, insert_rich, focus_info, type_sim, mouse_sim, view_info,
     blocks, delete_block, paste_image, replace_text, outline, read_blocks, file_info, node, fetch_file, pic_original, pic_prepare, pic_restore,
-    version: 10 };
+    version: 11 };
 })();

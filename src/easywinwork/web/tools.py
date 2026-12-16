@@ -56,8 +56,8 @@ TOOL_SPECS = [
      "has_more면 start=next_start.", _obj({"ref": I, "start": I, "outside": B})),
     ("web_read_blocks", "web_outline의 블록 start~end를 줄바꿈·표시(# 제목, - 목록, **굵게**, [글](주소), [그림 n: 크기, 대체 글])가 살아 있는 글로 읽는다. "
      "end가 없으면 제목은 그 구역 끝까지, 아니면 그 블록만. 범위 안의 outside 블록은 건너뛴다(outside=true면 포함). omitted는 글로 싣지 못한 단추·링크 주소의 수. "
-     "has_more면 next 인자로 잇고, page_changed면 web_outline부터 다시.",
-     _obj({"start": I, "end": I, "ref": I, "offset": I, "outside": B}, ["start"])),
+     "has_more면 next 인자로 잇고, page_changed면 web_outline부터 다시. as_file=true면 서식째 보관하고 이름(saved_html)만 준다.",
+     _obj({"start": I, "end": I, "ref": I, "offset": I, "outside": B, "as_file": B}, ["start"])),
     ("web_screenshot", "현재 탭의 보이는 부분 그림을 찍는다(화면 캡처 전송이 허용된 경우). 글자로 부족할 때만 쓴다.", _obj({})),
     ("web_fill", "입력칸(ref)에 글자를 넣는다. 처음 조작할 때는 사용자 승인이 필요하다. 줄바꿈은 넣을 수 없다(web_press Enter). "
      "넣은 뒤 읽어서 확인한 값(verified)을 돌려준다. 비밀번호 칸은 거절된다.", _obj({"ref": I, "text": S, "approval": S}, ["ref", "text"])),
@@ -518,8 +518,12 @@ class WebToolbox:
         """그 순간의 구조를 나타내는 지문: 블록마다의 지문(sigs)과 제목마다의 구역 끝 번호(ends)."""
         return {"sigs": [str(x) for x in res.get("sigs") or []], "ends": [int(x or 0) for x in res.get("ends") or []]}
 
-    def t_read_blocks(self, start, end=None, ref=None, offset=0, outside=False, max=READ_BLOCKS_MAX, max_bytes=None):  # noqa: A002
-        """블록 범위를 글로. max·max_bytes는 AI 인자가 아니다(한 번에 줄 양). 번호는 직전 web_outline과 같은 블록일 때만 믿는다."""
+    def t_read_blocks(self, start, end=None, ref=None, offset=0, outside=False, max=READ_BLOCKS_MAX, max_bytes=None, as_file=False):  # noqa: A002
+        """블록 범위를 글로. max·max_bytes는 AI 인자가 아니다(한 번에 줄 양). 번호는 직전 web_outline과 같은 블록일 때만 믿는다.
+        as_file이면 글 대신 서식(허용한 태그만 남긴 HTML, 한 번에 MAX_RICH_CHARS까지)을 돌려준다. 실행층이 그것을 결과에서 빼서
+        대화 작업 폴더에 보관하고 AI에게는 이름만 준다(5차 G15: 옮길 내용이 AI를 거치지 않는다)."""
+        if as_file and int(offset or 0):
+            return _err("bad_args", "as_file은 블록 경계에서만 읽습니다. offset 없이 start·end로 주세요.")
         extra: dict = {}
         kref = None
         if ref is not None:
@@ -543,6 +547,9 @@ class WebToolbox:
         if going and not outside:
             extra["mode"] = book["cont"][2]
         moved = _err("page_changed", "web_outline으로 본 뒤 페이지가 바뀌어 블록 번호가 달라졌습니다. web_outline을 다시 부르고 새 번호로 읽으세요.")
+        if as_file:
+            cap = MAX_RICH_CHARS  # 페이지는 서식(HTML) 길이로 센다
+            extra["html"] = True
         try:
             res = self._ext("read_blocks", start=start, offset=off, outside=bool(outside), cap=cap, **extra)
         except _Bad as x:
@@ -557,6 +564,8 @@ class WebToolbox:
         parts = res.get("parts") or []
         if parts and off >= len(parts[0]["text"]) and off:
             return _err("bad_args", "offset이 블록 %d의 글자 수(%d)를 넘습니다." % (parts[0]["n"], len(parts[0]["text"])))
+        if as_file:
+            return self._blocks_html(book, res, parts, s, e, want, kref, outside)
 
         def fits(t: str) -> bool:
             return len(t) <= cap and (not max_bytes or _size(t, True) <= int(max_bytes))
@@ -594,6 +603,42 @@ class WebToolbox:
         if nxt:
             book["cont"] = (nxt["start"], e, res.get("mode"))
             book["seen"][nxt["start"]] = want or book["last"]  # 이어 읽을 자리는 방금 대조한 구조의 번호다
+            if kref is not None:
+                nxt["ref"] = kref
+            if outside:
+                nxt["outside"] = True
+            out.update(has_more=True, next=nxt)
+        return out
+
+    @staticmethod
+    def _blocks_html(book: dict, res: dict, parts: list, s: int, e: int, want, kref, outside) -> dict:
+        """as_file: 고른 블록들의 서식(HTML)을 허용한 태그만 남겨 잇는다. 한 번에 MAX_RICH_CHARS를 넘지 않게 블록 경계에서 끊고 next를 준다.
+        그림·삽입물 블록은 서식이 없다(그림은 web_grab_image로 따로 옮긴다)."""
+        from ..automation import richclip as R
+
+        html, used, images, nxt = "", [], 0, None
+        for p in parts:
+            piece = R.clean_html(str(p.get("html") or ""))[0] if p.get("html") else ""
+            if len(piece) > MAX_RICH_CHARS and not used:
+                return _err("too_long", "블록 %d 하나의 서식이 너무 깁니다(약 %d자 넘음). as_file 없이 글로 읽으세요." % (p["n"], MAX_RICH_CHARS))
+            if len(html) + len(piece) > MAX_RICH_CHARS:
+                nxt = {"start": p["n"], "end": e}
+                break
+            html += piece
+            used.append(p["n"])
+            images += p.get("kind") == "img"
+        if nxt is None and res.get("next"):
+            nxt = {"start": int(res["next"]), "end": e}
+        out: dict = {"start": used[0] if used else s, "end": used[-1] if used else e, "blocks": len(used), "images": images,
+                     "html": html, "chars": len(R.to_text(html)) if html else 0}
+        skipped = ["%d~%d(%s)" % (x["n"], x["to"], x["why"]) if x["to"] > x["n"] else "%d(%s)" % (x["n"], x["why"])
+                   for x in res.get("skipped") or [] if not nxt or x["n"] < nxt["start"]]
+        if skipped:
+            out["skipped_outside"] = ", ".join(skipped)
+        book["cont"] = None
+        if nxt:
+            book["cont"] = (nxt["start"], e, res.get("mode"))
+            book["seen"][nxt["start"]] = want or book["last"]
             if kref is not None:
                 nxt["ref"] = kref
             if outside:

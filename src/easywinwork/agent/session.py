@@ -160,9 +160,41 @@ class AgentSession:
             self.attach_store.clear()
         if self.execu is not None:
             self.execu._announced = 0
+            self.execu.forget_work()  # 읽은 자료(작업 폴더)는 비워졌다. 장부는 대화별 폴더에 남고 다음 요청 앞에 다시 알린다(G15·G22)
             self.execu.reset_approvals()
             self.execu.external_seen = False  # 외부 내용 기억(T5)도 대화마다
             self.execu._ext_urls.clear()
+
+    # ------------------------------------------------------------ 진행 장부(G22)
+    ledgers_dir: Path | None = None  # 대화별 장부 폴더가 생기는 곳(None이면 data/ledgers). 시험은 바꿔 끼운다
+
+    def _ledgers_base(self) -> Path:
+        if self.ledgers_dir is not None:
+            return Path(self.ledgers_dir)
+        from .attach_store import DEFAULT_ROOT
+
+        return DEFAULT_ROOT.parent / "ledgers"
+
+    def _ledger_root(self, cid: str | None = None) -> Path | None:
+        """이 대화의 장부 폴더. 저장된 대화(번호가 있음)만: 앱을 다시 켜도 남는다. 기록을 끈 대화·아직 번호가 없는 대화는 None(작업 폴더에 둔다)."""
+        cid = self.conv.cid if cid is None else cid
+        if not cid or cid == "memory":
+            return None
+        import re
+
+        safe = re.sub(r"[^0-9A-Za-z_-]", "", str(cid))[:80]
+        return self._ledgers_base() / safe if safe else None
+
+    def forget_ledgers(self, cid: str | None = None) -> None:
+        """대화를 지웠다: 그 대화의 장부 폴더도 지운다. cid가 없으면 모든 대화의 장부를 지운다(기록 모두 지우기)."""
+        import shutil
+
+        root = self._ledger_root(cid) if cid else self._ledgers_base()
+        if root is None:
+            return
+        shutil.rmtree(root, ignore_errors=True)
+        if self.execu is not None:
+            self.execu.drop_ledgers(root if cid else None)
 
     # ------------------------------------------------------------ 여러 창(GUI)
     @staticmethod
@@ -959,6 +991,8 @@ class AgentSession:
         execu.plan_first = self.settings.plan_first
         execu.real_input_setting = bool(self.settings.allow_real_input)
         execu._announced = 0  # 새 AI 연결은 앞선 첨부를 모르므로 목록을 다시 알린다
+        execu._work_retell = True  # 하던 일의 장부와 보관한 자료도 다시 알린다(G15·G22)
+        execu.ledger_root = self._ledger_root
         execu.rules = self.rules
         execu.conversation = self.conversation_name
         return providers.make_runner(execu, self.settings, stream, resume=resume)

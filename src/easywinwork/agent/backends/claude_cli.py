@@ -454,6 +454,7 @@ class ClaudeCliRunner:
                     if msg.subtype == "compact_boundary":  # CLI가 스스로 앞부분을 요약해 문맥을 줄였다
                         self.io.event(Event("notice", {"text": "대화가 길어져 AI가 앞부분을 자동으로 정리했습니다(이어서 작업합니다).",
                                                        "level": "info"}))
+                        getattr(self.execu, "memory_trimmed", lambda: None)()  # 다음 요청 앞에 하던 일의 장부·보관한 자료를 다시 알린다(G15·G22)
                     sid = (msg.data or {}).get("session_id") if isinstance(msg.data, dict) else None
                     if sid:
                         self.session_ref = str(sid)

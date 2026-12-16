@@ -58,6 +58,7 @@ TOOL_LABEL = {
     # 엑셀·첨부·기타
     "xl_state": "엑셀 상태 보기", "xl_read": "셀 읽기", "xl_write": "셀 쓰기", "xl_run": "엑셀 작업 실행",
     "run_python": "첨부 읽기·계산", "view_attachment": "첨부 그림 보기", "export_file": "파일 저장", "request_window": "창 요청",
+    "work_ledger": "진행 장부", "read_material": "보관한 자료 읽기",
     "find_rules": "규칙 찾기", "propose_batch": "일괄 승인 요청", "get_request_images": "붙인 그림 보기",
     "get_state": "화면 읽기", "read_field": "칸 읽기", "set_field": "칸 입력", "set_fields": "칸 입력",
     "select_option": "목록 선택", "list_options": "목록 보기", "toggle": "체크 바꾸기", "set_date": "날짜 입력",
@@ -2395,6 +2396,7 @@ class ChatController(QObject):
             return
         self._forget_cli([self._store.cli_session(cid)])
         self._store.delete(cid)
+        self.session.forget_ledgers(cid)  # 그 대화의 진행 장부도 지운다(G22)
         if cid == self._conv_id:
             self.newChat()
         self._refresh_convs()
@@ -2410,6 +2412,7 @@ class ChatController(QObject):
         if self._store is not None:
             self._forget_cli(self._store.cli_sessions())
             self._store.delete_all()
+            self.session.forget_ledgers()  # 모든 대화의 진행 장부도 지운다(G22)
         if self._conv_id not in (None, "memory"):
             self.newChat()
         self._refresh_convs()
