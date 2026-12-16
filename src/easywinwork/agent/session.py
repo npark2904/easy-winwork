@@ -1016,6 +1016,7 @@ class AgentSession:
         execu.rules = self.rules
         execu.channels = self.channels
         execu.conversation = self.conversation_name
+        execu.side_gate.disable()  # 곁일(G16)은 새 연결이 켤 때만 켜진다(Claude 연결에서 설정이 켜졌을 때). 다른 연결로 바꾸면 꺼진 채
         return providers.make_runner(execu, self.settings, stream, resume=resume)
 
     # ------------------------------------------------------------ 중지

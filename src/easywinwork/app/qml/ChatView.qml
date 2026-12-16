@@ -59,7 +59,7 @@ Item {
             Component { id: userC; UserBubble { text: model.text || ""; attachments: model.attachments || [] } }
             Component { id: aiC; AiMessage { blocksModel: model.blocks; fullText: model.text || ""; streaming: !!model.streaming
                                 isLast: list.count >= 0 && !controller.busy && controller.isLastAi(model.index) } }
-            Component { id: progC; ProgressRow { steps: model.steps || [] } }
+            Component { id: progC; ProgressRow { steps: model.steps || []; title: model.text || ""; phase: model.state || ""; note: model.summary || "" } }
             Component { id: askC; AskCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }
             Component { id: apprC; ApproveCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }
             Component { id: winAskC; WindowAskCard { cardId: model.cardId || ""; state: model.state || "active"; summary: model.summary || ""; payload: model.payload || ({}) } }

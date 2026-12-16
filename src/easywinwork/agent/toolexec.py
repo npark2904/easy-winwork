@@ -23,11 +23,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import sideagents as SA
 from .escalate import EscalationMonitor, model_label
 from .refs import RefError, resolve_ref
 from .types import Event, PickRequest, ToolOutput, ToolSpec, UserIO
 
 MAX_TEXT = 30_000  # 도구 결과 글자 상한(토큰 절약). 넘으면 잘라서 알린다.
+SIDE_VIEW_MAX = 800  # 그림 옮기기 곁일에게 보여 주는 '요소만 찍은 그림'의 긴 변(px)
 PREAPPROVAL_TTL = 600.0
 BATCH_IDLE_TTL = 1800.0  # 일괄 승인은 마지막 사용 뒤 이 시간이 지나면 만료(건마다 갱신)
 BATCH_MAX_ROWS = 500
@@ -331,6 +333,8 @@ class ToolExecutor:
         # web_grab_image로 받아 둔 그림: 전체 경로 → 내용의 sha256(5차 G25 검토 7). 이것과 같은 그림만 묻지 않고 편집기에 넣는다.
         # 그 밖의 작업 폴더 파일(첨부·받은 파일·코드가 만든 파일)은 파일 올리기처럼 넣을 때마다 승인받는다(이름만 pictures/로 옮겨도 마찬가지)
         self._grabbed: dict[str, str] = {}
+        # 곁일 에이전트(G16): 지금 도는 곁일과 한 번에 하나 규칙. Claude 연결이 곁일을 켤 때 프로필을 넣고 훅이 부른다(없으면 늘 꺼짐)
+        self.side_gate = SA.SideGate(emit=lambda kind, data: self.io.event(Event(kind, data)), on_change=self._side_changed)
         self._versions: dict[str, str] = {}  # 창 이름 → 프로그램 제품 버전
         self._batch: dict | None = None  # 일괄 승인: {target, action, file, rows(승인 당시 사본), fields, consumed, until}
         self.result_budget = 0  # 도구 결과를 한 번에 받을 수 있는 바이트 수(0이면 제한 없음). AI 방식이 정한다
@@ -697,8 +701,20 @@ class ToolExecutor:
             return out
 
     # ------------------------------------------------------------ 모델 계층화(N3)
+    @property
+    def side(self) -> str:
+        """지금 도는 곁일의 프로필 이름("" = 주 대화). 곁일이 도는 동안 들어오는 우리 도구 호출은 곁일의 것이다(주 대화의 호출은 훅이 막는다)."""
+        return self.side_gate.name
+
+    def _side_changed(self, started: bool) -> None:
+        """곁일이 시작·끝날 때: 섞이면 위험한 실행층 상태를 비운다(반복 감지 기록, 붙이기 전에 보여 준 캡처).
+        곁일이 본 그림으로 주 대화가 확인 없이 붙이거나 그 반대가 되지 않게. 연결의 이벤트 루프에서 불리므로 잠금을 잡지 않고 새 값으로 바꾼다."""
+        self._repeat = ("", 0)
+        self._previewed = {}
+
     def begin_request(self, precise: bool = False) -> None:
         """사용자 요청 하나가 시작될 때 Runner가 부른다. 어려움 신호 세기를 0으로 되돌린다(정밀 모델로 시작했으면 신호를 세지 않는다)."""
+        self.side_gate.clear("이전 요청에서 끝나지 않음")
         self.escalation.begin(precise)
         self._in_request = True
         self._edit_mem.clear()
@@ -740,7 +756,9 @@ class ToolExecutor:
         return "\n".join(lines)
 
     def end_request(self) -> None:
-        """사용자 요청 하나가 끝날 때(중지·오류 포함) Runner가 부른다. 그 요청 동안만 허용한 실제 입력을 되돌린다."""
+        """사용자 요청 하나가 끝날 때(중지·오류 포함) Runner가 부른다. 그 요청 동안만 허용한 실제 입력을 되돌린다.
+        곁일이 아직 돌고 있으면(중지하면 CLI가 끝 소식을 주지 않는다) 여기서 끈다."""
+        self.side_gate.clear("중지됨")
         self._in_request = False
         with self._lock:
             self._revoke_real()
@@ -791,6 +809,10 @@ class ToolExecutor:
     def _run(self, name: str, args: dict) -> ToolOutput:
         if self.halted:
             return _err_out("stopped", "사용자가 작업을 중단했습니다. 도구를 더 부르지 말고 끝내세요.")
+        if self.side:  # 곁일 안: 묻는 도구·메일 보내기·저장은 프로필에서 뺀 것에 더해 실행층이 한 번 더 거절한다(G16)
+            why = SA.refusal(name)
+            if why:
+                return _err_out("side_refused", why)
         if name == "ask_user":
             ans = self.io.ask(str(args.get("question", "")), [str(o) for o in args.get("options") or []])
             return _ok_out({"answer": ans})
@@ -930,7 +952,9 @@ class ToolExecutor:
             if res.get("error", {}).get("code") == "user_declined":
                 break
         if name == "web_grab_image" and isinstance(res, dict) and res.get("ok", True) is not False and res.get("file"):
-            self._note_grabbed(str(res["file"]))
+            self._note_grabbed(str(res["file"]))  # 곁일이 받은 그림도 같은 기록에(같은 규칙으로 승인 없이 넣는다)
+            if res.get("how") == "capture" and self.side_gate.views_captures():
+                self._side_view(res)
         if name == "web_insert_rich" and isinstance(res, dict):
             self._learn_insert(res)
             if pic_notes:
@@ -2449,6 +2473,8 @@ class ToolExecutor:
             self._remember("자동 진행: 첫 조작(%s)" % self.label_of(target))
             return True
         detail = [str(x) for x in (res.get("error") or {}).get("detail", [])]
+        if self.side:  # 판단 AI에게도 곁일이 낸 요청임을 알린다(규칙은 같다: 느슨해지지 않는다)
+            detail = ["이 동작은 주 AI가 맡긴 곁일 에이전트('%s')가 요청했습니다." % self.side_gate.label] + detail
         what = label
         if subs:  # 판단 AI 글에 위험 동작 전부를 싣는다(단계 줄보다 앞에: 줄 수 상한에 잘리지 않게)
             detail = ["위험 동작: %s" % a for a in subs] + detail
@@ -2465,12 +2491,44 @@ class ToolExecutor:
                            else "자동 판단을 받지 못해 확인합니다.")
         return False
 
+    def _side_lines(self, lines: list[str]) -> list[str]:
+        """곁일이 낸 승인 카드면 '곁일: …이(가) 요청' 한 줄을 대상 줄 다음에 넣는다(G16)."""
+        if not self.side:
+            return lines
+        lines = [str(x) for x in lines]
+        i = 1 if lines and lines[0].startswith("대상:") else 0
+        return lines[:i] + ["곁일: %s이(가) 요청" % self.side_gate.label] + lines[i:]
+
+    def _side_view(self, res: dict) -> None:
+        """그림 옮기기 곁일(결정 2): 원본을 못 가져와 요소만 찍은 그림을 곁일에게 한 번 보여 준다(덮인 것이 없는지 확인).
+        그림은 곁일의 대화에만 실리고 주 대화에는 가지 않는다. 화면 캡처 전송이 꺼져 있으면 보내지 않는다."""
+        if not self.allow_screenshots or self.store is None:
+            return
+        try:
+            from ..imgutil import png_shrink
+
+            root = Path(self.store.root).resolve()
+            f = (root / str(res["file"])).resolve()
+            if root not in f.parents:
+                return
+            data = f.read_bytes()
+            if not data.startswith(b"\x89PNG"):
+                return
+            small, _, _ = png_shrink(data, SIDE_VIEW_MAX)
+        except Exception:  # noqa: BLE001 - 보여 주지 못해도 받기는 끝났다
+            return
+        import base64
+
+        res["png_base64"] = base64.b64encode(small).decode("ascii")
+        res["view_note"] = "요소만 찍은 그림을 한 번 보여 줍니다. 광고 띠·떠 있는 단추·워터마크처럼 덮인 것이 있으면 붙이지 말고 돌려주는 글에 적으세요."
+
     def _remember(self, text: str) -> None:
         self._done_log.append(text[:160])
         del self._done_log[:-30]
 
     def _approve(self, title: str, lines: list[str], reject: str = "action", changes: dict | None = None) -> tuple[bool, str]:
         """승인 카드. changes(코드 요약)는 받는 화면 구현에만 넘긴다(시험용·콘솔용 IO는 인자가 다를 수 있다)."""
+        lines = self._side_lines(lines)
         if changes:
             try:
                 takes = "changes" in inspect.signature(self.io.approve).parameters
@@ -2520,9 +2578,9 @@ class ToolExecutor:
             self._confirmed.add(target.name)
             self._remember("자동 진행: '%s'에 입력" % self.label_of(target))
             return None
-        ok, feedback = self.io.approve("이 창에 입력해도 될까요?",
+        ok, feedback = self.io.approve("이 창에 입력해도 될까요?", self._side_lines(
                                        ["대상: %s" % self.label_of(target),
-                                        "조작할 수 있는 창이 여러 개라, 이번 요청에서 이 창에 처음 입력하기 전에 확인합니다."])
+                                        "조작할 수 있는 창이 여러 개라, 이번 요청에서 이 창에 처음 입력하기 전에 확인합니다."]))
         if ok:
             self._confirmed.add(target.name)
             return None

@@ -2754,6 +2754,84 @@ def s_edit_backup(tmp):
     ctl.shutdown()
 
 
+def s_side_progress(tmp):
+    """G16: 곁일의 시작·끝 사이의 도구 호출이 '곁일: …' 제목의 진행 묶음으로 보이고, 끝나면 결과 한 줄이 붙는다.
+    곁일 도중 승인 카드가 떠도 같은 제목으로 잇고, 곁일 뒤의 도구는 보통 묶음으로. 기록을 다시 열어도 제목이 남는다."""
+    gui, ctl = make_gui(tmp)
+
+    def tool(io, name):
+        io.event(E.make(E.TOOL_START, name=name, args={}))
+        io.event(E.make(E.TOOL_END, name=name, ok=True, elapsed=0.1, summary="ok"))
+
+    async def script(r, text, images):
+        io = ctl.io
+        tool(io, "web_outline")
+        io.event(E.make(E.SIDE_START, name="editor-filler", label="편집기에 넣기", goal="본문을 편집기에 넣기"))
+        tool(io, "web_insert_rich")
+        await asyncio.to_thread(io.approve, "'게시' — 지금 진행할까요?", ["대상: 시험", "곁일: 편집기에 넣기이(가) 요청"])
+        tool(io, "web_blocks")
+        io.event(E.make(E.SIDE_END, name="editor-filler", label="편집기에 넣기", ok=True, result="결과: 성공"))
+        tool(io, "web_snapshot")
+
+    runner = FakeRunner(script)
+    install(ctl, runner)
+    ctl.send("넣어 줘")
+    pump(lambda: any(it["kind"] == "approve" for it in ctl.chat.items), what="승인 카드")
+    prog = [it for it in ctl.chat.items if it["kind"] == "progress"]
+    assert prog[-1].get("text") == "곁일: 편집기에 넣기" and prog[-1].get("state") == "running", prog[-1]
+    assert prog[-1].get("summary") == "본문을 편집기에 넣기"
+    for _ in range(20):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    heads = []
+
+    def walk(item):
+        if item.objectName() == "progressHead":
+            heads.append(item.property("text"))
+        for ch in item.childItems():
+            walk(ch)
+    walk(gui.window.contentItem())
+    assert any(h.startswith("곁일: 편집기에 넣기") for h in heads), heads
+    card = next(it for it in ctl.chat.items if it["kind"] == "approve")
+    ctl.decide(card["cardId"], True, "")
+    pump(lambda: not ctl.busy, what="요청 끝")
+    prog = [it for it in ctl.chat.items if it["kind"] == "progress"]
+    got = [(it.get("text") or "", [s["name"] for s in it["steps"]], it.get("state") or "", it.get("summary") or "") for it in prog]
+    assert got == [("", ["web_outline"], "", ""),
+                   ("곁일: 편집기에 넣기", ["web_insert_rich"], "done", "결과: 성공"),
+                   ("곁일: 편집기에 넣기", ["web_blocks"], "done", "결과: 성공"),
+                   ("", ["web_snapshot"], "", "")], got
+    # 기록: 곁일 묶음의 이름·맡긴 일·결과 한 줄만 남고, 다시 열면 같은 제목으로 묶인다
+    cid = ctl.convs.items[0]["id"]
+    ks = [i["kind"] for i in ctl._store.load(cid)]
+    assert ks.count("side") == 1 and ks.count("side_end") == 1, ks
+    ctl.newChat()
+    ctl.openConversation(cid)
+    prog = [it for it in ctl.chat.items if it["kind"] == "progress"]
+    assert any(it.get("text") == "곁일: 편집기에 넣기" and [s["name"] for s in it["steps"]] == ["web_insert_rich"]
+               and it.get("summary") == "결과: 성공" for it in prog), prog
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_side_stopped(tmp):
+    """G16: 곁일 도중 요청이 끝나 끝 소식을 받지 못하면 그 묶음은 '중단'으로 끝난다(도는 표시가 남지 않음)."""
+    gui, ctl = make_gui(tmp)
+
+    async def script(r, text, images):
+        io = ctl.io
+        io.event(E.make(E.SIDE_START, name="picture-mover", label="그림 옮기기", goal="그림 3개 옮기기"))
+        io.event(E.make(E.TOOL_START, name="web_grab_image", args={}))
+
+    install(ctl, FakeRunner(script))
+    ctl.send("옮겨 줘")
+    pump(lambda: not ctl.busy, what="요청 끝")
+    prog = [it for it in ctl.chat.items if it["kind"] == "progress"]
+    assert len(prog) == 1 and prog[0].get("state") == "stopped" and prog[0]["steps"][0].get("stopped"), prog
+    assert ctl._side is None
+    check_qml(gui)
+    ctl.shutdown()
+
+
 if __name__ == "__main__":
     tmp = Path(tempfile.mkdtemp(prefix="eww-ui-"))
     globals()["s_" + SCEN](tmp)

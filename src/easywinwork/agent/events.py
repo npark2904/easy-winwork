@@ -33,6 +33,8 @@ DONE = "done"
 PROGRESS = "progress"  # 일괄 처리 진행: done/total/label (총 개수를 알 때만 막대 길이가 정해진다)
 ERROR = "error"
 CARD_STATE = "card_state"  # 카드가 닫힘: answered | cancelled | expired
+SIDE_START = "side_start"  # 곁일 에이전트가 시작됨(G16): name(프로필), label(보일 이름), goal(맡긴 일 한 줄)
+SIDE_END = "side_end"  # 곁일이 끝남: name, label, ok, result(돌려준 글의 '결과' 한 줄 또는 '중지됨')
 
 CARD_KINDS = (ASK, APPROVE, PICK, WINDOW_ASK)
 

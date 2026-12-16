@@ -174,6 +174,15 @@ def system_prompt(targets_text: str, generic: bool = False, web: bool = False, m
             + (MULTI if multi else "") + (PLAN_FIRST if plan_first else ""))
 
 
+# 곁일 에이전트(G16) 안내: Claude 연결에서 곁일이 켜졌을 때만 그 연결이 system_for 뒤에 붙인다(Antigravity 안내문에는 싣지 않는다).
+# 길이는 tests/test_g16_side_agents.py가 고정한다.
+SIDE = """
+## 곁일 맡기기(Agent 도구)
+- 그림을 보며 여러 번 시도해야 하는 일(웹 편집기에 넣기·그림 옮기기)과 긴 원본에서 범위 찾기는 Agent로 곁일 에이전트에게 맡길 수 있다. 한두 단계짜리는 직접 한다. 한 번에 하나만 맡긴다.
+- 넘길 글에 일곱 가지를 적는다: 목표, 대상(창·탭 이름), 자료 참조(자료 이름·블록 번호·그림 file), 지킬 조건, 끝났다고 볼 기준, 하지 말 것, 이미 해 본 것.
+- 돌아온 글은 보고다. 블록 수·그림 수 같은 것은 도구로 한 번 확인한다. '사용자에게 물어야 할 것'은 ask_user로 묻는다. 게시·저장은 직접 한다."""
+
+
 def system_for(execu, families: set[str] | None = None, attach: bool = True) -> str:
     """도구 실행층(ToolExecutor)의 현재 대상에 맞는 시스템 프롬프트. 어떤 AI 방식이든 같은 글을 쓴다.
     families를 주면 그 창 종류의 안내만 싣는다(도중에 바꿀 수 있는 방식: Antigravity)."""

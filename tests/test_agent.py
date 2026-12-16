@@ -159,6 +159,9 @@ def test_cli_options_are_locked_down():
     assert o.model == "claude-haiku-5-5" and o.effort == "high"
     assert "no-session-persistence" not in (o.extra_args or {})  # 대화 기록은 CLI 기본 정책대로 저장(2026-12-15 사용자 결정, R2)
     assert set(o.allowed_tools) == {"mcp__%s__%s" % (SERVER, s.name) for s in ex.specs()}
+    # 곁일 에이전트(G16)를 켜지 않으면 맡기는 도구·하위 에이전트·훅이 없다. 셸·파일·웹 내장 도구는 이름으로도 막는다(둘째 방어선)
+    assert o.agents is None and o.hooks is None and "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS" not in o.env
+    assert {"Bash", "PowerShell", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch"} <= set(o.disallowed_tools)
 
 
 def test_plan_approval_is_not_inherited_by_a_new_window_with_the_same_name():

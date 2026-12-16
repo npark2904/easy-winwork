@@ -232,6 +232,10 @@ class HistoryRecorder:
                 self._write("ai", {"text": text})
         elif k == E.TOOL_END:
             self._write("tool", {"name": d.get("name", ""), "ok": bool(d.get("ok", True))})  # 인자·결과는 저장 안 함
+        elif k == E.SIDE_START:  # 곁일 묶음(G16): 이름과 맡긴 일 한 줄만
+            self._write("side", {"label": d.get("label", ""), "goal": str(d.get("goal", ""))[:120]})
+        elif k == E.SIDE_END:
+            self._write("side_end", {"result": str(d.get("result", ""))[:120], "ok": bool(d.get("ok", True))})
         elif k in E.CARD_KINDS:
             # 카드 질문 내용만 기억해 두었다가 닫힐 때 답과 함께 한 줄로 남긴다(지정 카드의 캡처는 버린다).
             keep = {x: d[x] for x in ("question", "title", "lines", "reason") if x in d}

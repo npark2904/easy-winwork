@@ -21,7 +21,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 | 폴더 | 역할 |
 |---|---|
 | `src/easywinwork/app` | 채팅 화면(QML 컴포넌트 `app/qml/`), `controller.py`(화면↔코어), 창 선택기, 강조 덮개, 화면 지도 편집기 |
-| `src/easywinwork/agent` | `session.py` 대상·창 관리, `toolexec.py` **도구 실행층**(승인·참조 전용·계획 대조·첨부·규칙), `backends/claude_cli.py`·`antigravity_cli.py`(+`mcp_http.py`) AI 연결, `backends/providers.py` 제공사 선택, `backends/install.py`·`*_install.py`·`installers.py` AI 연결 프로그램(CLI) 설치기, `prompt.py`, `pyrun.py` 제한 실행기, `attach_store.py` 첨부, `history.py` 대화 기록, `usage.py` 사용 통계, `settings.py` |
+| `src/easywinwork/agent` | `session.py` 대상·창 관리, `toolexec.py` **도구 실행층**(승인·참조 전용·계획 대조·첨부·규칙), `backends/claude_cli.py`·`antigravity_cli.py`(+`mcp_http.py`) AI 연결, `backends/providers.py` 제공사 선택, `backends/install.py`·`*_install.py`·`installers.py` AI 연결 프로그램(CLI) 설치기, `prompt.py`, `sideagents.py` 곁일 에이전트 프로필과 곁일 상태, `pyrun.py` 제한 실행기, `attach_store.py` 첨부, `history.py` 대화 기록, `usage.py` 사용 통계, `settings.py` |
 | `src/easywinwork/automation` | 워커(`worker.py`), 도구 정의(`tools.py`), 화면 지도 적용(`screenmap.py`), 일반 모드(`generic.py`, 이름 찾기 `finder.py`, 고르기·표·메뉴·기다리기 `generic_actions.py`, 열기·저장 대화상자 `filedialog.py`, UI Automation `uia.py`), 파일 이름 정리(`filenames.py`: 웹 받기와 저장 대화상자가 함께 씀), 입력(`inputs.py`), 안전(`safety.py`: 승인 토큰·비상정지·로그) |
 | `src/easywinwork/web` | "웹 열기" 전용 브라우저(CDP)·"내 브라우저에 연결"(`mybrowser.py`)과 `web_*` 도구 |
 | `src/easywinwork/knowledge` | 규칙 사전(`rules.py`), 학습한 칸 이름(`learned.py`), 통로 기억(`channels.py`) |
@@ -34,6 +34,7 @@ GUI (PySide6/QML, 64bit, 일반 권한)  app/        채팅·카드·창 선택�
 **구독 로그인 CLI 방식 둘**입니다: Claude CLI(Claude Agent SDK, 기본)와 Antigravity CLI(Google, Gemini 모델). 설정 마법사 1단계에서 고르고 설정 → AI 연결에서 로그인합니다. 구조와 규칙은 [specs/agent.md](specs/agent.md).
 - 기본 모델 `claude-haiku-5-5`, effort `high`(설정에서 변경). **모델 계층화**: 입력창 `더 똑똑하게` 단추(요청 하나만 Sonnet 5.5, 보내면 꺼짐)와 실패 신호(재검증 불일치 2회·같은 오류 3회·계획 없이 도구 40회 초과)가 나면 카드로 물어 더 똑똑한 모델로 이어가고(설정 `auto_escalate`면 묻지 않음) 요청이 끝나면 기본으로 복귀, 답변마다 모델 표시, 사용 통계는 모델별([specs/agent.md](specs/agent.md) 5-1). 도구는 같은 프로세스 MCP로 제공하고, CLI 기본 도구·사용자 설정은 끄며, 배포판에서 터미널 창을 숨깁니다. **대화 길이·기록은 CLI 기본 동작을 따릅니다**(2026-12-15): CLI가 대화를 저장하고 앱 재실행·옛 대화는 이어받기(resume), 긴 대화는 CLI 자동 정리(Claude는 약 6.7만 토큰), 보관 기간이 지난 CLI 대화는 앱이 시작할 때 지움, 요청 한 번이 모델 호출 60회를 넘으면 "계속할까요?" 카드, 같은 동작을 같은 인자로 6번 연달아 부르면 막음.
 - 안전장치는 모두 **도구 실행층·워커**에 있어 AI 방식과 무관합니다. AI 회사 SDK는 `agent/backends/` 밖에서 import하지 않습니다.
+- **곁일 에이전트**(Claude 연결만, 설정 `side_agents` 기본 켬): 주 AI가 웹 편집기에 넣기·그림 옮기기·긴 원본 범위 찾기 같은 여러 단계 곁일을 CLI의 하위 에이전트에게 맡깁니다(`agent/sideagents.py`의 프로필 넷: 원본 읽기·범위 잡기, 편집기에 넣기, 그림 옮기기, 공통). CLI 내장 도구 가운데 맡기는 도구 하나만 열고, 곁일은 우리 도구로만 움직여 같은 실행층의 승인·검증을 거칩니다. 한 번에 하나, 앞에서만, 다시 맡기기 없음, 묻는 도구·메일 보내기·저장은 곁일에게 주지 않고 실행층도 거절합니다. 곁일이 낸 승인 카드에는 "곁일: …이(가) 요청" 줄. 화면에는 "곁일: 편집기에 넣기" 제목의 진행 묶음으로 보이고 사용량에 곁일 몫이 합쳐집니다([specs/agent.md](specs/agent.md) 5-5).
 - 연결이 끊기면 다음 요청에서 자동으로 다시 연결해 같은 CLI 대화를 이어받습니다(안 되면 지금까지의 대화 글을 참고용 데이터로 다시 전달).
 - API 방식(Claude API·Gemini API)은 하지 않기로 했습니다(2026-12-13, [WORKLOG.md](WORKLOG.md) 7장). Antigravity는 요청 도중 모델을 바꾸지 못해 실패 신호에 따른 자동 전환이 없고(`더 똑똑하게` 단추만), 금액 대신 토큰 수만 셉니다("비용 알 수 없음"). 구독 사용량을 아끼려고 **지금 쓰는 창 종류의 안내와 도구만** 한 줄 표기로 지시문에 싣습니다(창 없이 약 5천 토큰). 남은 한도는 `agy usage`로 읽어 설정에 보입니다([specs/agent.md](specs/agent.md) 5-2).
 

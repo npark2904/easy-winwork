@@ -5,6 +5,9 @@
 - CLI 기본 도구(Bash, 파일 읽기·쓰기 등)는 모두 끄고(tools=[]), 사용자·프로젝트 설정 파일도 읽지 않는다
   (setting_sources=[], strict_mcp_config). 우리 MCP 도구만 허용하고 나머지는 묻지 않고 거부(dontAsk).
 - 안전장치(승인·검증·비상정지)는 ToolExecutor와 워커에 있으므로 이 방식에서도 그대로 동작한다.
+- 곁일 에이전트(G16, 설정 side_agents): 켜면 CLI 내장 도구 가운데 맡기는 도구(Agent) 하나만 열고, 하위 에이전트는 우리 프로필
+  (agent/sideagents.py)만 쓴다. 하위 에이전트의 모든 동작도 우리 MCP 도구 → ToolExecutor로 들어온다. 훅이 실행층의 곁일 상태를
+  켜고 끄며 한 번에 하나만 맡게 막는다(doc/specs/agent.md 6장).
 
 `claude_agent_sdk`는 이 파일에서만 import한다(doc/specs/agent.md 2장 규칙 1).
 """
@@ -18,9 +21,11 @@ import time
 from pathlib import Path
 
 from claude_agent_sdk import (
+    AgentDefinition,
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    HookMatcher,
     RateLimitEvent,
     ResultMessage,
     StreamEvent,
@@ -31,8 +36,9 @@ from claude_agent_sdk import (
 )
 
 from .. import events as E
+from .. import sideagents as SA
 from ..liveness import Liveness
-from ..prompt import system_for
+from ..prompt import SIDE, system_for
 from ..toolexec import ToolExecutor
 from ..types import Event, ToolOutput, ToolSpec, Usage
 
@@ -48,6 +54,17 @@ MAX_TURNS = 60  # 요청 한 번에 모델을 부르는 횟수 상한. 넘으면
 TICK = 1.0  # 소식이 없을 때 무응답 시계를 보는 간격(초)
 STOP_GRACE = 15.0  # 중지를 보냈는데도 CLI가 이 초 안에 끝내지 않으면 연결을 끊고 끝낸다(멈춘 CLI에서 화면이 '진행 중'으로 남지 않게)
 _END = object()
+# 곁일 에이전트(G16)를 켰을 때만 CLI에 주는 환경 변수(2026-12-16 공식 문서와 실험으로 확인: doc/WORKLOG.md)
+SIDE_ENV = {"CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",  # 내장 하위 에이전트(general-purpose·Explore·Plan·web-fetch 등)를 없앤다: 우리 프로필만(실험 4)
+            "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",  # 곁일 안에서 다시 맡기지 못한다(실험 5)
+            "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "1",  # 한 번에 하나(실행층 훅이 먼저 막는다, 실험 9)
+            "CLAUDE_CODE_FORK_SUBAGENT": "0",  # 대화를 통째로 복제하는 방식은 쓰지 않는다
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}  # 뒤에서 돌리기를 없앤다: 주 AI가 곁일 결과를 기다린다(실험 4 대조군)
+# 둘째 방어선: 셸·파일·웹 가져오기 등 CLI 내장 도구를 이름으로 막는다(첫째는 tools 목록에 넣지 않는 것). 곁일을 켜든 끄든 같다.
+# 'Agent(fork)'는 맡기는 도구의 복제 방식만 막는다(맡기는 도구 자체는 곁일이 켜졌을 때만 tools에 있다)
+BLOCKED_BUILTINS = ["Bash", "PowerShell", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "WebFetch",
+                    "WebSearch", "TodoWrite", "Skill", "SlashCommand", "Monitor", "Workflow", "Agent(fork)"]
+DELEGATE = ("Agent", "Task")  # 맡기는 도구의 이름(호출에는 Agent, 시작 소식의 도구 목록에는 Task로 나온다: 실험 1)
 CONTINUE = "계속"
 STOP_AND_REPORT = "멈추고 보고"
 
@@ -169,6 +186,17 @@ def start_login():
                             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
+def _quad(u: dict) -> tuple[int, int, int, int]:
+    """응답 하나의 사용량 → (새 입력, 다시 읽음, 캐시 쓰기, 출력)."""
+    return (int(u.get("input_tokens", 0)), int(u.get("cache_read_input_tokens", 0)),
+            int(u.get("cache_creation_input_tokens", 0)), int(u.get("output_tokens", 0)))
+
+
+def _usage_of(vals) -> Usage:
+    vals = list(vals)
+    return Usage(sum(v[0] for v in vals), sum(v[1] for v in vals), sum(v[2] for v in vals), sum(v[3] for v in vals))
+
+
 def _mcp_result(out: ToolOutput) -> dict:
     content = [{"type": "text", "text": out.text}]
     content += [{"type": "image", "data": b64, "mimeType": mime} for mime, b64 in out.images]
@@ -195,19 +223,105 @@ def tool_names(execu: ToolExecutor) -> list[str]:
     return ["mcp__%s__%s" % (SERVER, s.name) for s in execu.specs()]
 
 
+def side_agents(items: list[tuple[SA.Profile, list[str]]]) -> dict[str, AgentDefinition]:
+    """곁일 프로필 → CLI 하위 에이전트 정의. 도구는 우리 MCP 도구만(이름에 접두사), 앞에서 돌고(background=False), 모델은 주 대화와 같게."""
+    return {p.name: AgentDefinition(description=p.description, prompt=p.prompt(),
+                                    tools=["mcp__%s__%s" % (SERVER, t) for t in names], disallowedTools=list(BLOCKED_BUILTINS),
+                                    model="inherit", maxTurns=p.max_turns, background=False)
+            for p, names in items}
+
+
+def _deny(why: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}
+
+
+def _response_text(resp) -> str:
+    """맡긴 호출의 결과(훅의 tool_response)에서 글만 꺼낸다(형식이 바뀌어도 실패하지 않게)."""
+    if isinstance(resp, str):
+        return resp
+    if isinstance(resp, dict):
+        for key in ("content", "result", "text"):
+            if key in resp:
+                return _response_text(resp[key])
+        return ""
+    if isinstance(resp, list):
+        return "\n".join(_response_text(x) for x in resp)
+    return ""
+
+
+def side_hooks(execu: ToolExecutor) -> dict:
+    """곁일 훅: 실행층의 곁일 상태(SideGate)를 켜고 끄고, 한 번에 하나만 맡기게 하고, 주 대화·곁일의 도구 호출을 가른다.
+    도구 호출 전 훅이 실패하면 그 호출을 막는다(on_failure="block"). 훅은 기다리지 않는다(작은 잠금만)."""
+    gate = execu.side_gate
+    ours = "mcp__%s__" % SERVER
+
+    async def pre(inp, tool_use_id, ctx):
+        name, aid = str(inp.get("tool_name") or ""), str(inp.get("agent_id") or "")
+        tid = str(inp.get("tool_use_id") or tool_use_id or "")
+        if name in DELEGATE:
+            why = gate.pre_agent(tid, inp.get("tool_input") or {}, from_side=bool(aid), tools_running=int(getattr(execu, "tool_active", 0)))
+        elif name.startswith(ours):
+            why = gate.pre_tool(name[len(ours):], aid, tid)
+        else:  # 셋째 방어선: 우리 도구와 맡기는 도구 밖의 것은 부를 수 없다
+            why = "이 연결에서는 쓸 수 없는 도구입니다: %s" % name
+        return _deny(why) if why else {}
+
+    async def post(inp, tool_use_id, ctx):
+        name, tid = str(inp.get("tool_name") or ""), str(inp.get("tool_use_id") or tool_use_id or "")
+        if name in DELEGATE:
+            gate.finish(tool_use_id=tid, text=_response_text(inp.get("tool_response")), ok=True)
+        elif not inp.get("agent_id"):
+            gate.tool_done(tid)
+        return {}
+
+    async def post_fail(inp, tool_use_id, ctx):
+        name, tid = str(inp.get("tool_name") or ""), str(inp.get("tool_use_id") or tool_use_id or "")
+        if name in DELEGATE:
+            gate.finish(tool_use_id=tid, text=str(inp.get("error") or ""), ok=False)
+        elif not inp.get("agent_id"):
+            gate.tool_done(tid)
+        return {}
+
+    async def started(inp, tool_use_id, ctx):
+        gate.started(str(inp.get("agent_id") or ""), str(inp.get("agent_type") or ""))
+        return {}
+
+    async def stopped(inp, tool_use_id, ctx):
+        gate.finish(agent_id=str(inp.get("agent_id") or ""), text=str(inp.get("last_assistant_message") or ""), ok=True)
+        return {}
+
+    return {"PreToolUse": [HookMatcher(matcher=None, hooks=[pre], on_failure="block")],
+            "PostToolUse": [HookMatcher(matcher=None, hooks=[post])],
+            "PostToolUseFailure": [HookMatcher(matcher=None, hooks=[post_fail])],
+            "SubagentStart": [HookMatcher(matcher=None, hooks=[started])],
+            "SubagentStop": [HookMatcher(matcher=None, hooks=[stopped])]}
+
+
 def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
-                 max_turns: int = MAX_TURNS, stream: bool = False, resume: str = "") -> ClaudeAgentOptions:
+                 max_turns: int = MAX_TURNS, stream: bool = False, resume: str = "", side: bool = False) -> ClaudeAgentOptions:
+    """side: 곁일 에이전트(G16)를 켠다. 끄면 CLI 내장 도구는 하나도 없다(지금까지와 같은 옵션)."""
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     env = {"MCP_TOOL_TIMEOUT": "3600000",  # 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게(ms)
            "DISABLE_AUTOUPDATER": "1",  # SDK와 시험한 짝인 CLI 버전을 유지(N7: 앱이 받은 CLI가 스스로 바뀌지 않게)
            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": AUTO_COMPACT_WINDOW}
+    items = SA.profiles([s.name for s in execu.specs()]) if side else []
+    gate = getattr(execu, "side_gate", None)
+    if gate is not None:
+        gate.enable(items) if items else gate.disable()
+    system, tools, allowed, extra = system_for(execu), [], tool_names(execu), {}
+    if items:
+        system += "\n" + SIDE
+        tools, allowed = ["Agent"], allowed + ["Agent"]
+        env.update(SIDE_ENV)
+        extra = {"agents": side_agents(items), "hooks": side_hooks(execu)}
     return ClaudeAgentOptions(
         cli_path=cli_exe(),  # 인증 확인·로그인과 같은 CLI를 쓴다(SDK 자체 탐색과 어긋나지 않게)
-        system_prompt=system_for(execu),
-        tools=[],
+        system_prompt=system,
+        tools=tools,
         mcp_servers={SERVER: build_server(execu)},
         strict_mcp_config=True,
-        allowed_tools=tool_names(execu),
+        allowed_tools=allowed,
+        disallowed_tools=list(BLOCKED_BUILTINS),
         permission_mode="dontAsk",
         setting_sources=[],
         model=model,
@@ -219,6 +333,7 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
         # 앱을 다시 켜거나 옛 대화를 열면 그 번호로 이어받는다(resume). 보관 기간이 지난 파일은 앱이 지운다(purge_sessions).
         resume=resume or None,
         include_partial_messages=stream,  # True면 글자가 늘어나는 대로(text_delta) 알린다
+        **extra,
     )
 
 
@@ -268,12 +383,13 @@ def quick_call(system: str, prompt: str, timeout: float = 30.0, model: str = DEF
 
 class ClaudeCliRunner:
     def __init__(self, execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
-                 stream: bool = False, precise_model: str = DEFAULT_PRECISE_MODEL, resume: str = ""):
+                 stream: bool = False, precise_model: str = DEFAULT_PRECISE_MODEL, resume: str = "", side: bool = False):
         self.execu = execu
         self.io = execu.io
         self.stream = stream
         self._effort = effort
-        self.options = make_options(execu, model, effort, stream=stream, resume=resume)
+        self.side = side  # 곁일 에이전트(G16)
+        self.options = make_options(execu, model, effort, stream=stream, resume=resume, side=side)
         self.session_ref = resume  # CLI 대화 번호(첫 응답에서 정해진다). 앱이 저장해 두었다가 이어받기에 쓴다
         self.client: ClaudeSDKClient | None = None
         # 모델 계층화(N3): 기본 모델은 대화 내내, 정밀 모델은 요청 하나 동안만(요청이 끝나면 기본으로 되돌린다)
@@ -293,6 +409,7 @@ class ClaudeCliRunner:
         self._carry = Usage()  # 이번 요청에서 다시 연결하기 전까지 쓴 양(끊긴 연결은 합계를 주지 못한다)
         self._carry_calls = 0
         self._live_u: dict[str, tuple[int, int, int, int]] = {}  # 응답 번호 → (새 입력, 다시 읽음, 캐시 쓰기, 출력): 요청 도중 사용량(F16)
+        self._side_u: dict[str, tuple[int, int, int, int]] = {}  # 같은 꼴: 곁일(하위 에이전트)의 응답. 결과 메시지의 usage에는 빠져 있다(실험 6)
         self._sent_text = ""  # 이번 요청으로 보낸 글(대화 번호를 받기 전에 끊기면 다시 보낸다)
         self._open_block: str | None = None  # 지금 글자가 늘어나는 중인 말(블록) id
         self._streamed = 0  # 이번 AI 메시지에서 스트리밍으로 이미 보낸 글 블록 수
@@ -336,7 +453,7 @@ class ClaudeCliRunner:
         self.execu.begin_request(precise)
         self.live.begin()
         self._stop_at = 0.0
-        self._carry, self._carry_calls, self._live_u = Usage(), 0, {}
+        self._carry, self._carry_calls, self._live_u, self._side_u = Usage(), 0, {}, {}
         want = self.precise_model if precise else self.base_model
         if want != self.current:
             await self._set_model(want)
@@ -427,17 +544,17 @@ class ClaudeCliRunner:
                 self.live.beat()
                 if isinstance(msg, StreamEvent):
                     self._on_stream(msg)
+                elif isinstance(msg, AssistantMessage) and msg.parent_tool_use_id:
+                    # 곁일(하위 에이전트)의 응답: 글은 화면에 내지 않는다(돌려준 글은 주 AI가 받아 정리한다). 사용량만 센다
+                    if msg.usage:
+                        self._side_u[msg.message_id or "s%d" % len(self._side_u)] = _quad(msg.usage)
+                        self._emit_live()
                 elif isinstance(msg, AssistantMessage):
                     if msg.error:
                         self.io.event(Event("error", {"text": "AI 응답 오류: %s" % msg.error}))
-                    if msg.usage and msg.parent_tool_use_id is None:
-                        u = msg.usage
-                        live[msg.message_id or str(len(live))] = (
-                            int(u.get("input_tokens", 0)), int(u.get("cache_read_input_tokens", 0)),
-                            int(u.get("cache_creation_input_tokens", 0)), int(u.get("output_tokens", 0)))
-                        self.io.event(Event("usage_live", {"input": sum(a + b + c for a, b, c, _ in live.values()),
-                                                           "cache_read": sum(b for _, b, _, _ in live.values()),
-                                                           "output": sum(d for _, _, _, d in live.values()), "calls": len(live)}))
+                    if msg.usage:
+                        live[msg.message_id or str(len(live))] = _quad(msg.usage)
+                        self._emit_live()
                     streamed, self._streamed = self._streamed, 0
                     for b in msg.content:
                         if isinstance(b, TextBlock) and b.text.strip() and not streamed:
@@ -471,6 +588,15 @@ class ClaudeCliRunner:
                                  u.get("cache_creation_input_tokens", 0), u.get("output_tokens", 0), cost)
                     by_model = self._by_model(msg.model_usage, used)
                     calls = int(msg.num_turns or 0)
+                    side_calls = len(self._side_u)
+                    if side_calls:  # 곁일 몫을 더한다: 모델별 값(modelUsage)에는 들어 있고 usage에는 빠져 있다(실험 6)
+                        if msg.model_usage and not any(v is used for v in by_model.values()):
+                            used = Usage(sum(v.input_tokens for v in by_model.values()), sum(v.cache_read_tokens for v in by_model.values()),
+                                         sum(v.cache_write_tokens for v in by_model.values()), sum(v.output_tokens for v in by_model.values()), cost)
+                        else:
+                            used.add(_usage_of(self._side_u.values()))
+                        calls += side_calls
+                        self._side_u = {}
                     if self._carry_calls:  # 다시 연결하기 전까지 쓴 양을 더한다(끊긴 연결은 합계를 주지 못해 응답별 값으로 셈)
                         mine = by_model.setdefault(self.current, Usage())
                         if mine is not used:  # 모델별 값이 없을 때는 같은 것을 가리킨다(두 번 더하지 않게)
@@ -483,7 +609,8 @@ class ClaudeCliRunner:
                     self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": calls,
                                                   "last_context": sum(last[:3]) if last else 0,
                                                   "by_model": by_model, "models": list(by_model),
-                                                  "tool_calls": int(getattr(self.execu, "req_tools", 0)), "live": self.live.record()}))
+                                                  "tool_calls": int(getattr(self.execu, "req_tools", 0)), "live": self.live.record(),
+                                                  "side_calls": side_calls}))
                     live.clear()
                     if subtype == "error_max_turns":
                         continue  # 오류가 아니라 '계속할까요?'를 묻는다(_send)
@@ -500,13 +627,19 @@ class ClaudeCliRunner:
                     pass
         return used, subtype
 
+    def _emit_live(self) -> None:
+        """요청 도중 지금까지 쓴 양(F16). 곁일 몫도 더한다."""
+        vals = list(self._live_u.values()) + list(self._side_u.values())
+        self.io.event(Event("usage_live", {"input": sum(a + b + c for a, b, c, _ in vals), "cache_read": sum(b for _, b, _, _ in vals),
+                                           "output": sum(d for _, _, _, d in vals), "calls": len(vals)}))
+
     def _emit_partial_usage(self, used: Usage) -> None:
         """합계(결과 메시지)를 받지 못하고 끝날 때: 응답별로 받아 둔 값과 다시 연결하기 전의 값을 더해 사용량으로 알린다."""
         vals = list(self._live_u.values())
-        part = Usage(sum(v[0] for v in vals), sum(v[1] for v in vals), sum(v[2] for v in vals), sum(v[3] for v in vals))
+        part = _usage_of(vals + list(self._side_u.values()))  # 곁일 몫도
         part.add(self._carry)
-        calls = len(vals) + self._carry_calls
-        self._carry, self._carry_calls, self._live_u = Usage(), 0, {}
+        calls = len(vals) + len(self._side_u) + self._carry_calls
+        self._carry, self._carry_calls, self._live_u, self._side_u = Usage(), 0, {}, {}
         if not calls:
             return
         used.add(part)
@@ -531,6 +664,9 @@ class ClaudeCliRunner:
     async def _drop_client(self) -> None:
         c, self.client = self.client, None
         self._dropped = True
+        gate = getattr(self.execu, "side_gate", None)
+        if gate is not None:  # 끊는 연결의 곁일도 함께 끝난다: 새 연결에서 주 대화의 도구가 '곁일 도는 중'으로 막히지 않게
+            gate.clear("AI 연결을 다시 맺어 멈춤")
         if c is not None:
             try:
                 await asyncio.wait_for(c.disconnect(), 10)
@@ -539,7 +675,7 @@ class ClaudeCliRunner:
 
     async def _reopen(self) -> None:
         """끊어 둔 연결을 같은 대화 번호로 다시 연다."""
-        self.options = make_options(self.execu, self.base_model, self._effort, stream=self.stream, resume=self.session_ref)
+        self.options = make_options(self.execu, self.base_model, self._effort, stream=self.stream, resume=self.session_ref, side=self.side)
         self._prev_mu, self._prev_cost = {}, 0.0  # 새 연결은 누적 값을 0부터 준다
         self.current = self.base_model
         self._dropped = False
@@ -549,11 +685,11 @@ class ClaudeCliRunner:
         """AI 쪽 소식이 끊겼다(G2): 지금 연결을 버리고 같은 대화에 다시 붙어, 끝난 동작을 알리고 이어 가게 한다.
         다시 붙는 사이에 사용자가 중지했으면 아무것도 보내지 않고 False."""
         self.io.event(Event("ai_stall", {"provider": "claude_cli", "clues": []}))
-        if self._live_u:  # 끊긴 연결이 쓴 양: 응답별로 받은 값을 더해 둔다
-            vals = list(self._live_u.values())
-            self._carry.add(Usage(sum(v[0] for v in vals), sum(v[1] for v in vals), sum(v[2] for v in vals), sum(v[3] for v in vals)))
+        if self._live_u or self._side_u:  # 끊긴 연결이 쓴 양: 응답별로 받은 값을 더해 둔다(곁일 몫도)
+            vals = list(self._live_u.values()) + list(self._side_u.values())
+            self._carry.add(_usage_of(vals))
             self._carry_calls += len(vals)
-            self._live_u = {}
+            self._live_u, self._side_u = {}, {}
         self._close_block()
         want = self.current
         await self._drop_client()

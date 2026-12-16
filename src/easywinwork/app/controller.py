@@ -303,6 +303,7 @@ class ChatController(QObject):
         self._dirty: set[str] = set()
         self._progress_row: int | None = None
         self._open_steps: list[tuple[int, str]] = []  # (진행 줄 번호, 도구 이름): 끝남 소식을 아직 못 받은 단계
+        self._side: dict | None = None  # 도는 곁일(G16): {"title": 진행 묶음 제목, "rows": 그 곁일의 진행 줄 번호들}
         self._jobs: list[Any] = []  # 진행 중인 창 연결(session.AttachJob). 앞 대화에서 시작한 것도 끝날 때까지 들어 있다
         self._live_usage: dict | None = None  # 처리 중인 요청이 지금까지 쓴 양(F16)
         self._prepared: dict[str, A.Prepared] = {}
@@ -675,7 +676,7 @@ class ChatController(QObject):
                 "retention_days": s.retention_days, "allow_screenshots": s.allow_screenshots,
                 "preapprove_plan": s.preapprove_plan, "approval_level": s.approval_level, "allow_attachment_code": s.allow_attachment_code, "allow_excel_code": s.allow_excel_code, "allow_web_code": s.allow_web_code, "allow_com_code": s.allow_com_code, "web_home_url": s.web_home_url, "allow_real_input": s.allow_real_input, "allow_clipboard_paste": s.allow_clipboard_paste, "allow_general_browser": s.allow_general_browser, "highlight_active": s.highlight_active, "allowed_apps": ", ".join(s.allowed_apps),
                 "hide_to_tray": s.hide_to_tray, "theme": s.theme, "font_scale": s.font_scale,
-                "always_on_top": s.always_on_top, "notify": s.notify, "plan_first": s.plan_first, "usd_krw": self._rate_of(s), "usd_krw_manual": s.usd_krw_manual,
+                "always_on_top": s.always_on_top, "notify": s.notify, "plan_first": s.plan_first, "side_agents": s.side_agents, "usd_krw": self._rate_of(s), "usd_krw_manual": s.usd_krw_manual,
                 "usd_krw_auto": s.usd_krw_auto, "usd_krw_date": s.usd_krw_date}
 
     @Property(str, constant=True)
@@ -826,6 +827,10 @@ class ChatController(QObject):
         뒤에서 도는 작업은 없다: 요청이 끝났으면 도구 호출도 끝난 것이다."""
         rows = sorted({r for r, _ in self._open_steps})
         self._open_steps.clear()
+        side, self._side = self._side, None
+        for row in (side or {}).get("rows", []):  # 끝 소식을 받지 못한 곁일 묶음도 '중단'으로
+            if 0 <= row < len(self.chat.items) and self.chat.items[row].get("state") == "running":
+                self.chat.update(row, state="stopped")
         for row in rows:
             if not (0 <= row < len(self.chat.items)) or self.chat.items[row].get("kind") != "progress":
                 continue
@@ -895,6 +900,10 @@ class ChatController(QObject):
                 self.chat.update(self._msg_rows[mid], streaming=False)
                 self._msg_rows.pop(mid, None)
                 self._msg_text.pop(mid, None)
+        elif k == E.SIDE_START:
+            self._on_side_start(d)
+        elif k == E.SIDE_END:
+            self._on_side_end(d)
         elif k == E.TOOL_START:
             self._turn_tools += 1
             self._on_tool_start(d)
@@ -937,6 +946,8 @@ class ChatController(QObject):
                     format(new_in, ","), format(t.cache_read_tokens, ","), format(t.output_tokens, ","), calls)
                 if tools:
                     txt += " · 도구 %d회" % tools
+                if int(d.get("side_calls") or 0):  # 모델 호출 가운데 곁일(하위 에이전트)이 한 것(G16)
+                    txt += " (곁일 모델 호출 %d회 포함)" % int(d.get("side_calls") or 0)
                 if last:
                     txt += " · 마지막 문맥 %s" % format(last, ",")
                 lv = d.get("live") or {}
@@ -1022,13 +1033,34 @@ class ChatController(QObject):
         self.scrollToEnd.emit()
 
     # --- 도구 호출(진행 줄 + 실행 기록)
+    def _on_side_start(self, d: dict) -> None:
+        """곁일 에이전트가 시작됐다(G16): 그 사이의 도구 호출을 '곁일: …' 제목의 접힌 진행 묶음으로 모은다(맡긴 일 한 줄은 summary)."""
+        self._end_progress()
+        title = "곁일: %s" % (d.get("label") or d.get("name") or "")
+        row = self._add(kind="progress", steps=[], expanded=False, text=title, state="running", summary=str(d.get("goal") or ""))
+        self._side = {"title": title, "rows": [row]}
+        self._progress_row = row
+
+    def _on_side_end(self, d: dict) -> None:
+        """곁일이 끝났다: 묶음에 결과 한 줄을 붙이고, 다음 도구는 새 묶음으로."""
+        side, self._side = self._side, None
+        if side is None:
+            return
+        for row in side["rows"]:
+            if 0 <= row < len(self.chat.items) and self.chat.items[row].get("kind") == "progress":
+                self.chat.update(row, state="done" if d.get("ok", True) else "failed", summary=str(d.get("result") or ""))
+        self._end_progress()
+
     def _on_tool_start(self, d: dict) -> None:
         name = d.get("name", "")
         if name in ("ask_user", "propose_plan", "pick_target", "save_rule"):  # 카드가 따로 나오므로 진행 줄에는 안 넣음
             return
         self._request_focus(d.get("focus"))
         step = {"label": _label(name), "name": name, "done": False, "ok": True, "elapsed": 0.0}
-        if self._progress_row is None:
+        if self._progress_row is None and self._side is not None:  # 곁일 도중 카드 등으로 묶음이 끊겼다: 같은 제목으로 잇는다
+            self._progress_row = self._add(kind="progress", steps=[step], expanded=False, text=self._side["title"], state="running")
+            self._side["rows"].append(self._progress_row)
+        elif self._progress_row is None:
             self._progress_row = self._add(kind="progress", steps=[step], expanded=False)
         else:
             steps = list(self.chat.items[self._progress_row]["steps"]) + [step]
@@ -2170,6 +2202,7 @@ class ChatController(QObject):
         self._msg_text.clear()
         self._progress_row = None
         self._open_steps.clear()
+        self._side = None
         self._title = "새 대화"
         self.titleChanged.emit()
         self._set("_read_only", False, self.readOnlyChanged)
@@ -2200,6 +2233,7 @@ class ChatController(QObject):
         self._title = (info["title"] if info else "") or "이전 대화"
         self.titleChanged.emit()
         had_files = False
+        side = None  # 복원 중인 곁일 묶음
         for it in items:
             k, d = it["kind"], it["data"]
             if k == "user":
@@ -2213,10 +2247,23 @@ class ChatController(QObject):
                 bm.set_text(d.get("text", ""), True)
                 self.chat.append({"kind": "ai", "text": d.get("text", ""), "blocks": bm, "streaming": False})
                 self._progress_row = None
+            elif k == "side":  # 곁일 묶음(G16): 끝 기록까지의 도구 기록을 이 제목 아래로
+                side = {"title": "곁일: %s" % d.get("label", ""), "rows": []}
+                self._progress_row = self.chat.append({"kind": "progress", "steps": [], "expanded": False, "state": "done",
+                                                       "text": side["title"], "summary": d.get("goal", "")})
+                side["rows"].append(self._progress_row)
+            elif k == "side_end":
+                for row in (side or {}).get("rows", []):
+                    self.chat.update(row, summary=d.get("result", ""), state="done" if d.get("ok", True) else "failed")
+                side, self._progress_row = None, None
             elif k == "tool":
                 step = {"label": _label(d.get("name", "")), "name": d.get("name", ""), "done": True,
                         "ok": d.get("ok", True), "elapsed": 0.0}
-                if self._progress_row is None:
+                if self._progress_row is None and side is not None:  # 곁일 도중 카드로 끊긴 묶음은 같은 제목으로
+                    self._progress_row = self.chat.append({"kind": "progress", "steps": [step], "expanded": False, "state": "done",
+                                                           "text": side["title"]})
+                    side["rows"].append(self._progress_row)
+                elif self._progress_row is None:
                     self._progress_row = self.chat.append({"kind": "progress", "steps": [step], "expanded": False})
                 else:
                     steps = list(self.chat.items[self._progress_row]["steps"]) + [step]

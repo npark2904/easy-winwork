@@ -77,7 +77,9 @@ def make_runner(execu, settings, stream: bool, resume: str = ""):
                                     retention_days=getattr(settings, "retention_days", 30))
     from .claude_cli import ClaudeCliRunner
 
-    return ClaudeCliRunner(execu, model, settings.effort, stream=stream, precise_model=precise, resume=resume)
+    # 곁일 에이전트(G16)는 Claude 연결에서만(결정 3: Antigravity 쪽은 확인 전이라 그대로 둔다)
+    return ClaudeCliRunner(execu, model, settings.effort, stream=stream, precise_model=precise, resume=resume,
+                           side=bool(getattr(settings, "side_agents", False)))
 
 
 def purge_sessions(days: float) -> None:
