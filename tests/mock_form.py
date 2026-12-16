@@ -22,12 +22,13 @@ NET = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framewo
 TITLES = {"winforms": "거래 입력 - 모의 폼 (윈폼)", "wpf": "거래 입력 - 모의 폼 (WPF)", "qt": "거래 입력 - 모의 폼 (Qt)"}
 FIELDS0 = {"거래처": "", "담당자": "김가상", "품명": "", "수량": "", "구분": "내수", "창고": "", "긴급": False, "납기일": "2026-12-01", "비고": ""}
 TRAP_TITLES = {"winforms": "함정 폼 (윈폼)", "wpf": "함정 폼 (WPF)"}
+FILE_TITLE = "파일 주고받기 - 모의 폼"
 CLICKS = ("조회", "저장", "삭제", "닫기", "내보내기", "끝내기")
 
 
 def build(kind: str) -> Path:
     """윈폼·WPF 모의 폼을 만든다(원본이 바뀌었을 때만 다시). 컴파일러가 없으면 RuntimeError."""
-    name = {"winforms": "EwwMockWinForm", "wpf": "EwwMockWpfForm", "trap": "EwwMockTrapForm"}[kind]
+    name = {"winforms": "EwwMockWinForm", "wpf": "EwwMockWpfForm", "trap": "EwwMockTrapForm", "file": "EwwMockFileForm"}[kind]
     src, exe = SRC / (name + ".cs"), OUT / (name + ".exe")
     if exe.is_file() and exe.stat().st_mtime >= src.stat().st_mtime:
         return exe
@@ -37,12 +38,17 @@ def build(kind: str) -> Path:
     OUT.mkdir(parents=True, exist_ok=True)
     forms = ["System.Drawing.dll", "System.Windows.Forms.dll"]
     wpf = ["System.Xaml.dll", "WPF\\WindowsBase.dll", "WPF\\PresentationCore.dll", "WPF\\PresentationFramework.dll"]
-    refs = ["System.dll", "System.Core.dll"] + {"winforms": forms, "wpf": wpf, "trap": forms + wpf}[kind]
+    refs = ["System.dll", "System.Core.dll"] + {"winforms": forms, "wpf": wpf, "trap": forms + wpf, "file": forms}[kind]
     cmd = [str(csc), "/nologo", "/target:winexe", "/optimize+", "/out:" + str(exe)] + ["/r:" + str(NET / r) for r in refs] + [str(src)]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0 or not exe.is_file():
         raise RuntimeError("모의 폼(%s)을 만들지 못했다: %s" % (kind, (r.stdout + r.stderr)[-800:]))
     return exe
+
+
+def file_command(state: Path, style: str = "new") -> list[str]:
+    """파일 주고받기 모의 폼(5차 G19: 표준 열기·저장 대화상자)을 띄우는 명령줄. style: new(새 방식 대화상자) | old(옛 방식)"""
+    return [str(build("file")), str(state)] + (["old"] if style == "old" else [])
 
 
 def trap_command(kind: str, state: Path) -> list[str]:

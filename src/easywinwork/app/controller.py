@@ -45,7 +45,7 @@ from .wizard import SetupWizard
 TOOL_LABEL = {
     # 일반 창
     "win_state": "창 상태 보기", "win_screenshot": "화면 캡처", "win_controls": "화면 구성 보기", "win_read": "글 읽기",
-    "win_find": "이름으로 찾기", "win_table": "표 읽기", "win_paste_rich": "서식 붙여넣기", "win_changes": "바꾼 값 기록 보기",
+    "win_find": "이름으로 찾기", "win_table": "표 읽기", "win_paste_rich": "서식 붙여넣기", "win_changes": "바꾼 값 기록 보기", "win_file_dialog": "파일 열기·저장",
     "win_windows": "창 목록 보기", "win_use_window": "창 바꾸기", "win_set_text": "글 입력", "win_select": "목록 선택",
     "win_check": "체크 바꾸기", "win_click": "클릭", "win_type": "글자 치기", "win_key": "키 누르기", "win_menu": "메뉴 고르기",
     "win_scroll": "스크롤", "win_wait": "기다리는 중", "win_uia_tree": "화면 요소 보기", "win_uia_read": "글 읽기",

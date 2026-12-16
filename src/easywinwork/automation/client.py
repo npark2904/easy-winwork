@@ -82,7 +82,7 @@ class WorkerClient:
             raise WorkerError(res["error"])
         return res["result"]
 
-    def call_tool(self, name: str, **args) -> dict:
+    def call_tool(self, name: str, /, **args) -> dict:  # name은 자리로만 받는다(도구 인자 name과 겹치지 않게)
         return self.request("call_tool", name=name, args=args)
 
     def close(self, shutdown=True):
@@ -119,7 +119,7 @@ class BrowserWindowClient:
     def control(self, method: str, **params):
         return self.shared.control(method, **params)
 
-    def call_tool(self, name: str, **args) -> dict:
+    def call_tool(self, name: str, /, **args) -> dict:  # name은 자리로만 받는다(도구 인자 name과 겹치지 않게)
         return self.request("call_tool", name=name, args=args)
 
     def close(self, shutdown=True):

@@ -6,7 +6,7 @@
   판단이 `severity=low`이고 `requested=true`일 때만 실행층이 승인 토큰을 스스로 받아 진행하고 대화에 한 줄을 남긴다.
   그 밖·호출 실패·형식 오류는 지금처럼 카드로 묻는다.
 - **언제나 묻는 예외 네 가지**(판단 AI에 넘기지도 않음): ① 메일 보내기 ② 보기만 → 조작 권한 바꾸기
-  ③ 화면 지도에서 위험(danger)으로 표시한 단추 ④ 외부 내용(메일·첨부·웹)을 읽은 뒤의 전송·게시.
+  ③ 화면 지도에서 위험(danger)으로 표시한 단추 ④ 외부 내용(메일·첨부·웹)을 읽은 뒤의 전송·게시(파일 올리기·받기, 일반 창의 열기·저장 대화상자 포함).
 - 워커의 승인 토큰 검사는 그대로다(토큰을 누가 받느냐만 바뀐다). 판단 AI에게 화면 글자는 데이터로만 준다.
 """
 from __future__ import annotations
@@ -57,8 +57,9 @@ def always_ask(action: str, mapped: bool, external_seen: bool, label: str = "") 
         return "보기만 → 조작 권한 바꾸기"
     if mapped and not action.startswith(("win_session:", "web_session:")):
         return "화면 지도에서 위험으로 표시한 단추"
-    # 파일 올리기도 내보내는 일이다. 파일 받기도 주소(쿼리)에 실은 글을 그 서버로 보낸다
-    if external_seen and (SEND_WORDS.search(label or action) or action.startswith(("web_upload:", "web_download:"))):
+    # 파일 올리기도 내보내는 일이다. 파일 받기도 주소(쿼리)에 실은 글을 그 서버로 보낸다. 일반 창의 열기·저장 대화상자(5차 G19)도
+    # 같은 수준이다: 열기(가져오기)는 프로그램에 파일을 넣고, 저장(내보내기)은 프로그램의 데이터를 파일로 꺼낸다
+    if external_seen and (SEND_WORDS.search(label or action) or action.startswith(("web_upload:", "web_download:", "win_file_dialog:"))):
         return "외부 내용을 읽은 뒤의 전송·게시"
     return ""
 

@@ -57,7 +57,7 @@ PROGRAM = "program"
 class WorkerLike(Protocol):
     def request(self, method: str, **params) -> Any: ...
 
-    def call_tool(self, name: str, **args) -> dict: ...
+    def call_tool(self, name: str, /, **args) -> dict: ...  # name은 자리로만 받는다(도구 인자 name과 겹치지 않게)
 
 
 # 결과 상한이 있을 때의 기본 인자(한글 1자 3바이트). 넘치면 방식이 쪽을 나누고, 쪽을 더 읽는 호출은 대화 전체를 다시 읽혀 비싸다
@@ -831,6 +831,11 @@ class ToolExecutor:
             args = {k: v for k, v in args.items() if k != "save_to"}
             if self.store is not None:
                 args["save_to"] = str(Path(self.store.root).resolve() / ("downloads" if name == "web_download" else "pictures"))
+        if name == "win_file_dialog":  # 열·저장 대화상자의 경로도 실행층이 정한다(5차 G19): 작업 폴더 안의 파일, 저장은 exports/ 아래
+            try:
+                args = self._file_dialog_args(args)
+            except ValueError as e:
+                return _err_out("bad_file", str(e))
         if name in RICH_FILE_TOOLS:  # 보관한 서식 글(file)은 실행층이 꺼내 html로 넘긴다: 내용이 AI를 거치지 않는다(G15). file이 html보다 우선
             f = args.get("file")
             args = {k: v for k, v in args.items() if k != "file"}
@@ -1527,13 +1532,34 @@ class ToolExecutor:
             args["pictures"] = [{"marker": p["marker"], "png_base64": p["png_base64"]} for p in pics]
         return args
 
-    def _work_files(self, files) -> list[str]:
-        """첨부 번호(att1)나 작업 폴더 안의 이름을 그 파일의 전체 경로로. 작업 폴더 밖·없는 파일·너무 큰 파일은 거절한다."""
+    def _file_dialog_args(self, args: dict) -> dict:
+        """win_file_dialog 인자: AI가 준 경로 인자(path·save_dir)는 버리고, open이면 file(첨부 번호·작업 폴더 안 이름)을 그 파일의 전체 경로로,
+        save면 저장할 폴더(작업 폴더 exports/)를 실행층이 넣는다. file은 작업 폴더 기준 이름으로 바꿔 넘긴다(승인 카드·결과에 쓰임)."""
+        from ..automation.filenames import BLOCKED_EXT
+
+        out = {k: v for k, v in args.items() if k not in ("path", "save_dir")}
+        act = str(out.get("action") or "").strip().lower()
+        if act == "open":
+            f = out.get("file")
+            if (isinstance(f, (list, tuple)) and len(f) != 1) or not str(f if f is not None else "").strip():
+                raise ValueError("file에 열 파일을 하나만 적으세요(첨부 번호 att1 또는 작업 폴더 안의 이름).")
+            path = Path(self._work_files(f, "열")[0])
+            if path.suffix.lower() in BLOCKED_EXT:
+                raise ValueError("실행 파일·바로 가기·스크립트는 열지 않습니다: %s" % path.name)
+            out["path"] = str(path)
+            out["file"] = path.relative_to(Path(self.store.root).resolve()).as_posix()
+        elif act == "save" and self.store is not None:
+            out["save_dir"] = str(Path(self.store.root).resolve() / "exports")
+        return out
+
+    def _work_files(self, files, verb: str = "올릴") -> list[str]:
+        """첨부 번호(att1)나 작업 폴더 안의 이름을 그 파일의 전체 경로로. 작업 폴더 밖·없는 파일·너무 큰 파일은 거절한다.
+        verb는 알림 글의 동사(올릴·열)."""
         if self.store is None:
-            raise ValueError("이 대화에는 작업 폴더가 없습니다. 올릴 파일을 먼저 첨부하세요.")
+            raise ValueError("이 대화에는 작업 폴더가 없습니다. %s 파일을 먼저 첨부하세요." % verb)
         raw = [f for f in (files if isinstance(files, (list, tuple)) else [files]) if str(f if f is not None else "").strip()]
         if not raw or len(raw) > 10:
-            raise ValueError("files에 올릴 파일을 1~10개 적으세요(첨부 번호 att1 또는 작업 폴더 안의 이름).")
+            raise ValueError("files에 %s 파일을 1~10개 적으세요(첨부 번호 att1 또는 작업 폴더 안의 이름)." % verb)
         root, out = Path(self.store.root).resolve(), []
         for f in raw:
             name = str(f).strip()
@@ -1551,7 +1577,7 @@ class ToolExecutor:
                 raise ValueError("그 번호의 첨부가 없습니다: %s" % name)
             path = Path(item.path if item else (root / name.replace("\\", "/").lstrip("/"))).resolve()
             if root not in path.parents:
-                raise ValueError("작업 폴더 밖의 파일은 올릴 수 없습니다: %s" % name)
+                raise ValueError("작업 폴더 밖의 파일은 %s 수 없습니다: %s" % (verb, name))
             if not path.is_file():
                 raise ValueError("파일을 찾지 못했습니다: %s" % name)
             if path.stat().st_size > 50_000_000:
@@ -1850,6 +1876,8 @@ class ToolExecutor:
                 lines.append("승인하면 10분 동안은 다시 묻지 않고 진행합니다(저장·전송·삭제 같은 동작은 그때마다 확인).")
             elif action.startswith("mail_send:"):
                 title = "이 메일을 보낼까요?"
+            elif action.startswith("win_file_dialog:"):  # 이름에 이미 따옴표가 든 동작 글('창 이름' 창에서 파일 저장(exports/…))
+                title = "%s — 지금 진행할까요?" % label
             else:
                 title = "'%s' — 지금 진행할까요?" % label
             changes = self._code_changes(name, target, args) if name in CODE_TOOLS else None

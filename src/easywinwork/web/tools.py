@@ -17,6 +17,7 @@ import time
 import traceback
 from pathlib import Path
 
+from ..automation.filenames import BLOCKED_EXT, blocked, clean_name
 from ..automation.safety import ActionLog, Approvals, StopSwitch
 from ..automation.screenmap import is_danger_text
 from . import png
@@ -132,8 +133,7 @@ DIALOG_UNKNOWN = "이 연결이 붙기 전에 뜬 확인 창이라 앱이 닫을
 DIALOG_ASK = {"confirm": "확인/취소 물음", "prompt": "글자를 묻는 창", "beforeunload": "페이지 떠나기 물음(떠나면 입력한 내용을 잃을 수 있음)"}
 DOWNLOAD_MAX = 10_000_000
 DOWNLOAD_URL_MAX = 300  # 받을 주소의 길이 상한(승인 카드에 주소 전체를 보여 주므로)
-# 받지 않는 파일 종류: 실행 파일·바로 가기·스크립트(AI가 읽을 자료가 아니다)
-BLOCKED_EXT = {".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".hta", ".lnk", ".url", ".reg"}
+# 받지 않는 파일 종류(실행 파일·바로 가기·스크립트)는 automation/filenames.py의 BLOCKED_EXT(일반 창의 저장·열기 대화상자와 같게)
 BLOCKED_MSG = "실행 파일·바로 가기·스크립트(.exe·.lnk·.js 등)는 받지 않습니다(AI가 읽을 자료가 아닙니다). 필요하면 사용자가 직접 받게 안내하세요."
 PICTURE_MAX = 10_000_000  # 가져올 그림 한 장의 상한
 PICTURE_PIXELS = 40_000_000  # 요소를 찍을 때의 상한(가로×세로)
@@ -147,16 +147,9 @@ _MIME_EXT = {"text/csv": ".csv", "application/pdf": ".pdf", "application/json": 
 
 
 def _file_name(name: str, mime: str) -> str:
-    """받은 파일의 이름: 폴더 구분·제어 글자·방향 바꿈 글자·예약 이름을 걷어 낸다(이름은 서버가 준 것이라 믿지 않는다).
-    80자를 넘으면 확장자를 지키고 앞부분을 자른다. 끝의 점·공백은 Windows가 조용히 떼므로 미리 뗀다."""
-    name = re.sub("[‪-‮⁦-⁩]", "", name)  # 글자 방향 바꿈(이름 'abc‮txt.exe'가 'abcexe.txt'처럼 보이게 하는 것)
-    name = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', "_", name.strip()).strip(". ")
-    if len(name) > 80:
-        ext = Path(name).suffix if len(Path(name).suffix) <= 12 else ""
-        name = name[:80 - len(ext)].rstrip(". ") + ext
-    name = name.strip(". ")
-    if not name or re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)\s*(\..*)?", name):
-        name = "download"
+    """받은 파일의 이름: 폴더 구분·제어 글자·방향 바꿈 글자·예약 이름을 걷어 내고(automation/filenames.py, 이름은 서버가 준 것이라 믿지 않는다)
+    확장자가 없으면 종류(mime)로 붙인다."""
+    name = clean_name(name, "download")
     if not Path(name).suffix:
         name += _MIME_EXT.get(mime.lower(), ".bin")
     return name
@@ -164,7 +157,7 @@ def _file_name(name: str, mime: str) -> str:
 
 def _blocked_type(name: str) -> bool:
     """실행 파일·바로 가기·스크립트 이름인가(정리한 이름의 확장자로 본다)."""
-    return bool(name) and Path(_file_name(str(name), "")).suffix.lower() in BLOCKED_EXT
+    return blocked(name)
 
 
 def _save_new(folder: Path, fname: str, data: bytes) -> Path:

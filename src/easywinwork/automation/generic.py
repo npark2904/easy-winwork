@@ -38,6 +38,7 @@ from contextlib import contextmanager
 
 from . import win32 as w
 from .adapters import detect_adapter, exe_name as adapter_exe_name, is_std_class
+from .filedialog import FileDialogMixin
 from .safety import ActionLog, Approvals, StopSwitch
 from .finder import TYPE_KINDS
 from .generic_actions import DANGER_HIT_KINDS, UIA_PRESS_KINDS
@@ -78,8 +79,7 @@ N = {"type": "number"}
 B = {"type": "boolean"}
 
 TOOL_SPECS = [
-    ("win_state", "연결된 창의 현재 상태(제목, 크기, 조작 방식 판정 결과, 프로세스의 다른 창 목록)를 본다. 처음에 한 번 부르고, 새 창이 "
-     "열린 것 같을 때 다시 부른다.", _obj({})),
+    ("win_state", "연결된 창의 상태(제목, 크기, 조작 방식 판정, 다른 창 목록). 처음과 새 창이 열린 것 같을 때 부른다.", _obj({})),
     ("win_screenshot", "현재 창의 그림을 찍는다. 돌려준 그림 안의 좌표(x, y 픽셀)를 win_click에 쓴다. 글자가 작으면 region으로 일부만 "
      "확대해서 다시 찍어라(region의 좌표는 **직전 그림** 기준).",
      _obj({"region": {"type": "array", "items": N, "description": "[x, y, 너비, 높이] 직전 win_screenshot 그림 좌표. 생략하면 창 전체"},
@@ -90,9 +90,8 @@ TOOL_SPECS = [
      "전체와 종류별 수(counts). 번호(n)는 다른 win_* 도구의 control에 쓰며 다시 찾아도 같다. 그림을 찍기 전에 "
      "이것부터 쓴다.",
      _obj({"query": S, "kind": S, "page": I})),
-    ("win_controls", "표준 컨트롤을 번호와 함께 앞에서 80개까지 나열한다(입력칸에는 짝이 된 label). 찾는 것을 알면 win_find를 쓴다. "
-     "kind=custom(자체 그림)은 win_screenshot으로 본다. pos는 창 그림 원본 크기 기준 [x, y, 너비, "
-     "높이].",
+    ("win_controls", "표준 컨트롤을 번호와 함께 80개까지 나열한다(입력칸에는 짝이 된 label). 찾는 것을 알면 win_find. "
+     "kind=custom(자체 그림)은 win_screenshot으로 본다. pos는 창 그림 원본 기준 [x, y, 너비, 높이].",
      _obj({})),
     ("win_read", "컨트롤의 현재 내용(입력칸 글자, 체크 상태, 콤보·목록의 선택과 항목)을 읽는다. control(번호)이나 target(이름·라벨)으로 "
      "정한다. 비밀번호 칸은 읽지 않는다. truncated면 뒤가 잘린 것이다(win_uia_text로 이어 읽는다). 표는 win_table.",
@@ -115,7 +114,7 @@ TOOL_SPECS = [
      "있는 항목(items)을 돌려준다. 트리는 '상위 > 하위'. 여러 개 고르는 목록은 checked=false로 푼다.",
      _obj({"target": S, "control": I, "item": S, "checked": B, "date": S, "approval": S})),
     ("win_table", "표·목록을 줄과 칸으로 읽는다(columns, rows). control이나 target으로 정하고 표가 하나뿐이면 생략한다. "
-     "max_rows(기본 50)줄씩, has_more면 offset을 늘린다. 화면을 움직이지 않으며 참조 전용 창에서도 쓴다.",
+     "max_rows(기본 50)줄씩, has_more면 offset을 늘린다. 참조 전용 창에서도 쓴다.",
      _obj({"target": S, "control": I, "offset": I, "max_rows": I})),
     ("win_menu", "메뉴를 이름으로 실행한다. path는 '파일 > 내보내기'처럼 위에서부터. list=true면 실행하지 않고 그 단계의 항목만 본다(path 생략 시 맨 위 메뉴). "
      "오른쪽 단추로 연 메뉴도 path에 항목 이름을 주면 고른다. 실행했으면 invoked를 돌려주니 **같은 메뉴를 다시 실행하지 않는다**. "
@@ -138,24 +137,26 @@ TOOL_SPECS = [
      "cursor(커서 자리). 붙인 뒤 다시 읽은 verified·structure를 돌려준다.",
      _obj({"html": S, "target": S, "control": I, "mode": S, "approval": S}, ["html"])),
     ("win_changes", "이 창에 넣고 고른 값의 기록(칸, 이전 값, 넣은 값). 되돌릴 때 본다.", _obj({})),
-    ("win_uia_tree", "접근성(UI Automation) 요소를 이름·종류·값·가능한 동작과 함께 번호로 나열한다(win_find로 찾지 못한 것을 "
+    ("win_uia_tree", "접근성 요소를 이름·종류·값·가능한 동작과 함께 번호로 나열한다(win_find로 찾지 못한 것을 "
      "볼 때). query로 이름을 거른다. 번호는 다시 훑으면 바뀐다. 화면 밖 요소는 수만 알린다(offscreen_skipped, "
      "include_offscreen=true면 포함). 긴 글은 win_uia_text로 읽는다.",
      _obj({"query": S, "only_interactive": B, "limit": I, "include_offscreen": B})),
-    ("win_uia_text", "창(또는 win_uia_tree의 element)의 글을 스크롤해야 보이는 부분까지 이어서 읽는다. 화면을 움직이지 않으며 참조 전용 창에서도 쓴다. "
+    ("win_uia_text", "창(또는 win_uia_tree의 element)의 글을 스크롤해야 보이는 부분까지 이어서 읽는다. 참조 전용 창에서도 쓴다. "
      "한 번에 최대 max자(기본 6000)이고 has_more면 offset을 늘려 이어 읽는다. 자체 그림으로 그리는 프로그램이나 보이는 줄만 만드는 편집기·목록은 "
      "일부만 나올 수 있다.", _obj({"element": I, "offset": I, "max": I})),
     ("win_uia_read", "win_uia_tree의 번호로 요소의 현재 이름·값·토글 상태를 읽는다(비밀번호 칸 제외).", _obj({"element": I}, ["element"])),
     ("win_uia_do", "win_uia_tree의 요소에 동작을 한다. action: click, toggle, select, set(text 필요). "
-     "마우스·키보드를 쓰지 않는다. label에 무엇을 하는지 적는다. 승인은 win_click과 같다. 동작 뒤 win_uia_read로 "
-     "확인한다.",
+     "label에 무엇을 하는지 적는다. 승인은 win_click과 같다. 동작 뒤 win_uia_read로 확인한다.",
      _obj({"element": I, "action": S, "label": S, "text": S, "approval": S}, ["element", "action", "label"])),
-    ("win_scroll", "창·목록을 스크롤해 가려진 부분을 보이게 한다(내용을 바꾸지 않음, 참조 전용 창에서도 됨). direction: down, up, left, right. element(win_uia_tree 번호)나 control 안을, 없으면 가장 큰 스크롤 영역을 pages쪽(1~10) 넘긴다.",
+    ("win_scroll", "창·목록을 스크롤해 가려진 부분을 보이게 한다(참조 전용 창에서도 됨). direction: down, up, left, right. element(win_uia_tree 번호)나 control 안을, 없으면 가장 큰 스크롤 영역을 pages쪽(1~10) 넘긴다.",
      _obj({"direction": S, "element": I, "control": I, "pages": I}, ["direction"])),
     ("win_windows", "이 창에서 다룰 수 있는 창 목록(번호, 제목, 크기): 사용자가 고른 창, 그 창의 팝업, 내 동작으로 새로 열린 창. "
-     "같은 프로그램이라도 사용자가 고르지 않은 다른 창(다른 문서·대화방)은 나오지 않는다(필요하면 request_window).", _obj({})),
-    ("win_use_window", "win_windows의 번호로 조작할 창을 바꾼다. 이후 win_screenshot·win_controls·win_click이 그 창을 대상으로 한다.",
+     "사용자가 고르지 않은 같은 프로그램의 다른 창(다른 문서·대화방)은 없다(필요하면 request_window).", _obj({})),
+    ("win_use_window", "win_windows의 번호로 조작할 창을 바꾼다(이후 win_* 도구가 그 창을 다룬다).",
      _obj({"n": I}, ["n"])),
+    ("win_file_dialog", "열기·저장 대화상자에 경로를 넣고 확인(매번 승인). open: file(첨부 번호·작업 폴더 이름). "
+     "save: name(이름만, exports/에 새로). cancel: 닫기.",
+     _obj({"action": {"type": "string", "enum": ["open", "save", "cancel"]}, "file": S, "name": S, "approval": S}, ["action"])),
 ]
 TOOL_NAMES = [t[0] for t in TOOL_SPECS]
 READ_ONLY = {"win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window", "win_uia_tree",
@@ -328,7 +329,7 @@ def _sig_changed(a: list[int], b: list[int]) -> bool:
 from .generic_actions import ActionsMixin  # noqa: E402 - 위의 도우미(_err·_kind 등)를 그 모듈이 쓴다
 
 
-class GenericToolbox(ActionsMixin):
+class GenericToolbox(ActionsMixin, FileDialogMixin):
     """화면 지도 없는 프로그램용 도구 모음. Toolbox와 같은 call()/에러 형식을 쓴다."""
 
     def __init__(self, log: ActionLog | None = None, approvals: Approvals | None = None, stop: StopSwitch | None = None):
