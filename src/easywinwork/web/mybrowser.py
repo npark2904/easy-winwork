@@ -186,7 +186,21 @@ class _Sess:
     def _attach(self) -> str:
         r = self.bridge._root.call("Target.attachToTarget", {"targetId": self.tid, "flatten": True})
         self.sid = r["sessionId"]
+        try:
+            self.bridge._root.call("Page.enable", {}, 5, session=self.sid)  # 페이지 확인 창이 뜨고 닫히는 것을 알림으로 받는다
+        except BridgeError as e:
+            if e.code == "timeout":  # 이미 떠 있던 확인 창 때문일 수 있다(실측): 다음 명령 전에 살아났는지 본다
+                self.bridge._root.stuck.add(self.sid)
         return self.sid
+
+    def drain(self) -> None:
+        self.bridge._root.drain()
+
+    def dialog(self) -> dict | None:
+        return self.bridge._root.dialog(self.sid) if self.sid else None
+
+    def is_stuck(self) -> bool:
+        return bool(self.sid) and self.bridge._root.is_stuck(self.sid)
 
     def call(self, method: str, params: dict | None = None, timeout: float = 20.0) -> dict:
         for attempt in (0, 1):

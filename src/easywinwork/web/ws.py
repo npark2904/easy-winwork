@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import os
+import select
 import socket
 import struct
 import time
@@ -85,6 +86,15 @@ class WebSocket:
         b1, payload = self._buf[0], bytes(self._buf[head:head + n])
         self._buf = self._buf[head + n:]
         return b1, payload
+
+    def pending(self) -> bool:
+        """기다리지 않고 볼 때 읽을 것이 있는가(받다 만 프레임이 버퍼에 있거나 소켓에 와 있음)."""
+        if self._buf:
+            return True
+        try:
+            return bool(select.select([self.sock], [], [], 0)[0])
+        except (OSError, ValueError):
+            return True  # 소켓이 닫혔으면 recv가 그 사실을 알린다
 
     def recv(self, timeout: float | None = None) -> str | None:
         """텍스트 메시지 하나. timeout 안에 아무것도 안 오면 None(연결은 유지, 받다 만 프레임은 다음에 이어 받음)."""

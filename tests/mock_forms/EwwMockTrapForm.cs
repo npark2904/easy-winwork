@@ -82,6 +82,11 @@ public class TrapForm : Form
         Caption("거래처코드", 10, 170);
         TextBox code = new TextBox(); code.SetBounds(90, 168, 170, 22); code.Text = "A100"; Controls.Add(code);
         State.Value("거래처코드", delegate { return code.Text; });
+        // 서식을 받는 글 상자(RTF): 서식 붙여넣기를 받는지, 굵게가 남는지 본다
+        Caption("서식글", 290, 150);
+        RichTextBox rich = new RichTextBox(); rich.SetBounds(370, 148, 220, 96); rich.Text = "첫 줄"; Controls.Add(rich);
+        State.Value("서식글", delegate { return rich.Text; });
+        State.Value("서식글 굵게", delegate { return System.Text.RegularExpressions.Regex.IsMatch(rich.Rtf, @"\\b(?![a-z0-9])") ? "있음" : ""; });
         Caption("읽기값", 10, 200);
         TextBox fixedText = new TextBox(); fixedText.SetBounds(90, 198, 170, 22); fixedText.Text = "100"; fixedText.ReadOnly = true; Controls.Add(fixedText);
         State.Value("읽기값", delegate { return fixedText.Text; });

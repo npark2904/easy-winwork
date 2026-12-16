@@ -382,13 +382,13 @@ def test_real_instructions_are_compact():
     # 일반 모드 8800: 작업 요령 규칙(약 50토큰)을 더함. 요령 하나가 도구 호출을 몇 번만 줄여도 그보다 훨씬 많이 아낀다(SCENARIOS.md)
     # 2차 개선(R4~R7): 웹 도구 7개(타자·조합키·마우스·블록·그림·코드)와 창 도구 2개(조합키·그림)를 더해 설명을 줄인 뒤의 크기로 올림
     # 4차(F1·F2·F5): 원본 그대로 옮기기 공통 지침(약 100토큰), 엑셀 layout·copy_from·테두리·크기·병합·그림 도우미, 목록 항목 편집·web_replace_text를 더해 올림
-    for fam, limit in (([], 5000), (["mapped"], 8000), (["generic"], 11700), (["web"], 11400), (["excel"], 8100)):  # 5차 G24: 웹 10700→11350(web_outline·web_read_blocks 두 도구와 안내 한 문장). 5차 G5~G7: 일반 모드 9900→11600(win_find·win_select·win_table·win_menu·win_wait 다섯 도구, 이름으로 정하는 규칙. 그림·다시 읽기 호출이 줄어 그보다 많이 아낀다)
+    for fam, limit in (([], 5000), (["mapped"], 8000), (["generic"], 12300), (["web"], 12500), (["excel"], 8100)):  # 5차 G13·G14: 웹 11400→12500(web_dialog·web_upload·web_download·web_grab_image 네 도구와 안내 두 줄). 5차 G11·G12·G23: 일반 모드 11700→12300(win_paste_rich·win_changes 두 도구, 뜬 창 안내). 5차 G24: 웹 10700→11350(web_outline·web_read_blocks 두 도구와 안내 한 문장). 5차 G5~G7: 일반 모드 9900→11600(win_find·win_select·win_table·win_menu·win_wait 다섯 도구, 이름으로 정하는 규칙. 그림·다시 읽기 호출이 줄어 그보다 많이 아낀다)
         text = A._guides(ex, specs, set(fam), False)
         assert len(text) < limit, (fam, len(text))
         assert ("win_click" in text) == ("generic" in fam) and ("web_fill" in text) == ("web" in fam)
         assert ("xl_write" in text) == ("excel" in fam) and ("set_fields(" in text) == ("mapped" in fam)
     full = A._guides(ex, specs, {"mapped", "generic", "web", "excel"}, True)
-    assert len(full) < 27250  # 5차 G5~G7(일반 창 도구 다섯 개와 검토 뒤 넣기·고르기 규칙)로 25450→27250. 3차 개선(T1): 엑셀 xl_plan·xl_undo 두 도구를 더해 올림. 4차(F1·F2·F5)로 다시 올림. 5차 G24(웹 구조 읽기 두 도구)로 25000→25450
+    assert len(full) < 28950  # 5차 G13·G14(웹 도구 넷)로 27850→28950. 5차 G11·G12·G23로 27250→27850. 5차 G5~G7(일반 창 도구 다섯 개와 검토 뒤 넣기·고르기 규칙)로 25450→27250. 3차 개선(T1): 엑셀 xl_plan·xl_undo 두 도구를 더해 올림. 4차(F1·F2·F5)로 다시 올림. 5차 G24(웹 구조 읽기 두 도구)로 25000→25450
     for s in specs:  # 줄인 표기에도 모든 인자 이름이 남아 있어야 한다
         line = A.tool_line(s)
         assert all(k in line for k in (s.input_schema.get("properties") or {}) if k != "program"), line

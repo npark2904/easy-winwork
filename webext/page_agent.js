@@ -7,7 +7,7 @@
  * 모든 함수는 JSON으로 보낼 수 있는 값만 돌려준다: { ok: true, ... } 또는 { ok: false, error: { code, message } }.
  */
 (() => {
-  if (globalThis.__eww && globalThis.__eww.version >= 7) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
+  if (globalThis.__eww && globalThis.__eww.version >= 10) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
   const refOf = new WeakMap(); // 요소 → 번호(같은 요소는 다시 훑어도 같은 번호)
   const byRef = new Map(); // 번호 → WeakRef(요소)
   let nextRef = 1;
@@ -55,9 +55,34 @@
     return acc;
   }
   function allDocs() { return collectDocs(document, "", 0, 0, 0, { docs: [], blocked: 0 }); }
+  // 열린 shadow DOM 안까지 찾는다(웹 컴포넌트로 만든 화면). 닫힌 것은 브라우저가 막아 볼 수 없다
+  function deepAll(root, sel) {
+    const out = Array.from(root.querySelectorAll(sel));
+    const dig = (r, depth) => {
+      if (depth > 4) return;
+      let seen = 0;
+      for (const h of r.querySelectorAll("*")) {
+        if (++seen > 20000) break;
+        if (h.shadowRoot) { out.push(...h.shadowRoot.querySelectorAll(sel)); dig(h.shadowRoot, depth + 1); }
+      }
+    };
+    dig(root, 0);
+    return out;
+  }
+  function topAt(doc, x, y) { // 그 자리의 맨 위 요소(shadow DOM 안쪽까지)
+    let el = doc.elementFromPoint(x, y);
+    for (let i = 0; i < 5 && el && el.shadowRoot; i++) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    return el;
+  }
   function frameOffset(el) { // 맨 위 화면 기준 좌표로 바꾸는 이동량
     let ox = 0, oy = 0, w = el.ownerDocument.defaultView;
-    while (w && w.frameElement) { const r = w.frameElement.getBoundingClientRect(); ox += r.left; oy += r.top; w = w.parent; }
+    while (w && w.frameElement) { // iframe의 테두리·안쪽 여백(clientLeft/Top)만큼 안쪽에서 문서가 시작한다
+      const f = w.frameElement, r = f.getBoundingClientRect(); ox += r.left + f.clientLeft; oy += r.top + f.clientTop; w = w.parent;
+    }
     return [ox, oy];
   }
   function frameOf(el) { // 몇 번째 iframe 안인지(맨 위 문서면 빈 글자)
@@ -185,6 +210,11 @@
     if (k === "link") {
       try { const u = new URL(el.href, el.ownerDocument.location.href); d.href = trim(u.origin + u.pathname, 120); } catch (e) { /* 무시 */ }
     }
+    if (k === "file") {
+      if (el.multiple) d.multiple = true;
+      if (!visible(el)) d.hidden = true;
+      d.value = Array.from(el.files || []).slice(0, 5).map((f) => f.name).join(", ");
+    }
     return d;
   }
 
@@ -195,10 +225,11 @@
     let total = 0;
     const found = allDocs();
     for (const { doc } of found.docs) {
-      const list = Array.from(doc.querySelectorAll(SELECTOR));
+      const list = deepAll(doc, SELECTOR);
       if (doc.designMode === "on" && doc.body) list.push(doc.body); // 본문 전체가 편집 영역인 iframe 편집기
       for (const el of list) {
-        if (!visible(el)) continue;
+        // 파일 칸은 숨겨 두고 꾸민 단추로 여는 사이트가 많다: 숨겨져 있어도 목록에 넣는다(web_upload의 대상)
+        if (!visible(el) && !(el.tagName === "INPUT" && (el.type || "").toLowerCase() === "file" && !el.disabled)) continue;
         if (kindOf(el) === "hidden") continue;
         const d = describe(el);
         if (q && !(d.label + " " + (d.name || "") + " " + (d.value || "")).toLowerCase().includes(q)) continue;
@@ -208,7 +239,7 @@
     }
     const res = { ok: true, url: location.href, title: trim(document.title, 120), elements: out, total,
       truncated: total > out.length, scroll: { y: Math.round(scrollY), height: document.documentElement.scrollHeight },
-      note: "같은 출처 iframe 안의 요소는 frame 값(예: 1, 1.2)과 함께 나옵니다. shadow DOM 안은 보이지 않을 수 있습니다." };
+      note: "같은 출처 iframe 안의 요소는 frame 값(예: 1, 1.2)과 함께 나옵니다. 닫힌 shadow DOM 안은 보이지 않습니다." };
     if (found.blocked) {
       res.blocked_frames = found.blocked;
       res.note += " 다른 출처 iframe " + found.blocked + "개는 브라우저가 막아 읽을 수 없습니다.";
@@ -325,10 +356,10 @@
     const n = need(args, ["button", "link", "checkbox", "radio", "edit", "select", "file"]);
     if (n.e) return n.e;
     const el = n.el;
-    if (n.k === "file") return err("file_dialog", "파일 선택 창은 열지 않습니다.");
+    if (n.k === "file") return err("file_dialog", "파일 선택 창은 열지 않습니다. 파일은 web_upload로 고릅니다.");
     el.scrollIntoView({ block: "center", inline: "nearest" });
     const r = el.getBoundingClientRect();
-    const top = el.ownerDocument.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    const top = topAt(el.ownerDocument, r.left + r.width / 2, r.top + r.height / 2);
     if (!top || !(top === el || el.contains(top) || top.contains(el))) {
       return err("covered", "다른 요소(팝업·가림막 등)가 그 위를 덮고 있어 클릭하지 않았습니다.");
     }
@@ -434,10 +465,10 @@
   // 좌표(화면 CSS 픽셀)의 요소를 흉내 마우스 이벤트로 누른다(확장 방식). CDP 방식은 워커가 Input.dispatchMouseEvent로 보낸다
   function mouse_sim(args) {
     const x = Number(args.x), y = Number(args.y);
-    const el = document.elementFromPoint(x, y);
+    const el = topAt(document, x, y); // 열린 shadow DOM 안쪽까지(host에서 멈추면 안쪽 비밀번호 칸을 못 알아본다)
     if (!el) return err("nothing_there", "그 위치에 요소가 없습니다.");
     if (isSecret(el)) return err("secret", "비밀번호 칸은 다루지 않습니다.");
-    const base = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
+    const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window }; // composed: shadow 밖의 듣는 곳까지 간다(진짜 클릭처럼)
     const act = String(args.action || "click");
     const fireM = (t, extra) => el.dispatchEvent(new MouseEvent(t, { ...base, ...(extra || {}) }));
     if (act === "hover") { fireM("mousemove"); fireM("mouseover"); }
@@ -453,7 +484,7 @@
   function view_info(args = {}) {
     const res = { ok: true, url: location.href, sx: Math.round(scrollX), sy: Math.round(scrollY), w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1 };
     if (args.x != null) { // 그 위치의 요소(승인 판단용 이름)
-      const el = document.elementFromPoint(Number(args.x), Number(args.y));
+      const el = topAt(document, Number(args.x), Number(args.y)); // 열린 shadow DOM 안쪽까지
       if (el) {
         const c = el.closest(SELECTOR) || el;
         res.at = { tag: c.tagName.toLowerCase(), label: labelOf(c) || trim(c.textContent, 60), secret: isSecret(c),
@@ -1402,6 +1433,253 @@
     return { ok: true, url: location.href, total, start, end, mode, parts, next, skipped, sigs: list.map(sigOf), ends: list.map((b) => b.end || 0) };
   }
 
+  // ---------------------------------------------------------------- 파일 올리기·내려받기 (5차 G13)
+  // 파일 칸에 골라 둔 파일(이름·크기만). 파일을 고르는 일 자체는 브라우저 연결(CDP)이 한다: 페이지 코드로는 파일을 고를 수 없다
+  function file_info(args) {
+    const el = node(args.ref);
+    if (!el) return err("stale_ref", "그 번호의 파일 칸이 사라졌거나 번호가 틀렸습니다. web_snapshot을 다시 부르세요.");
+    return { ok: true, url: location.href, multiple: !!el.multiple, accept: trim(el.getAttribute("accept") || "", 80),
+      files: Array.from(el.files || []).slice(0, 20).map((f) => ({ name: f.name, size: f.size })) };
+  }
+  function node(ref) { // 요소 그대로(값이 아니라 손잡이로 받는다)
+    const el = lookup(ref);
+    return el && el.tagName === "INPUT" && (el.type || "").toLowerCase() === "file" && !el.disabled ? el : null;
+  }
+  // 응답을 조각으로 읽다가 상한을 넘는 순간 멈춘다(Content-Length가 없거나 틀려도 메모리가 불어나지 않게). 넘으면 null
+  async function readCapped(r, max, ctl) {
+    if (Number(r.headers.get("content-length") || 0) > max) { ctl.abort(); return null; }
+    if (!r.body || !r.body.getReader) { const b = new Uint8Array(await r.arrayBuffer()); return b.length > max ? null : b; }
+    const rd = r.body.getReader(), parts = [];
+    let n = 0;
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      n += value.length;
+      if (n > max) { try { rd.cancel(); } catch (e) { /* 이미 끝남 */ } ctl.abort(); return null; }
+      parts.push(value);
+    }
+    const out = new Uint8Array(n);
+    let at = 0;
+    for (const p of parts) { out.set(p, at); at += p.length; }
+    return out;
+  }
+  // 링크·그림의 파일을 이 페이지의 로그인 그대로 받아 온다(같은 사이트이거나 그 서버가 허락한 주소만 된다)
+  async function fetch_file(args) {
+    let url = String(args.url || "");
+    if (args.ref != null) {
+      const el = lookup(args.ref);
+      if (!el) return err("stale_ref", "그 번호의 요소가 사라졌거나 번호가 틀렸습니다. web_snapshot을 다시 부르세요.");
+      url = el.href || el.currentSrc || el.src || "";
+      if (!url) return err("no_link", "이 요소에는 받을 주소가 없습니다(링크나 그림이 아닙니다). 단추를 눌러야 내려받는 파일은 받을 수 없습니다.");
+    }
+    let u;
+    try { u = new URL(url, location.href); } catch (e) { return err("bad_url", "주소가 올바르지 않습니다."); }
+    if (!/^https?:$/.test(u.protocol)) return err("bad_url", "http·https 주소만 받을 수 있습니다.");
+    if (args.peek) return { ok: true, url: location.href, href: u.href }; // 받기 전에 승인 카드에 보일 지금 주소만
+    const max = Math.max(1000, Math.min(20000000, Number(args.max) || 10000000));
+    const ctl = new AbortController(), stop = setTimeout(() => ctl.abort(), 100000); // 워커가 기다리기를 그만둔 뒤에도 계속 받지 않게
+    let r, buf;
+    try {
+      try { r = await fetch(u.href, { credentials: "include", redirect: "follow", signal: ctl.signal }); }
+      catch (e) { return err("fetch_blocked", "받지 못했습니다(다른 사이트의 주소라 브라우저가 막았거나 연결이 안 됩니다): " + trim(String(e && e.message || e), 80)); }
+      if (!r.ok) { ctl.abort(); return err("http_error", "서버가 " + r.status + "로 답했습니다."); }
+      try { buf = await readCapped(r, max, ctl); } catch (e) { return err("fetch_blocked", "받는 도중 끊겼습니다: " + trim(String(e && e.message || e), 80)); }
+    } finally { clearTimeout(stop); }
+    if (!buf) return err("too_big", "파일이 너무 큽니다(상한 " + max + "바이트를 넘어 받기를 멈췄습니다).");
+    let name = "";
+    const cd = r.headers.get("content-disposition") || "";
+    const m1 = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(cd), m2 = /filename\s*=\s*"?([^";]+)"?/.exec(cd);
+    try { name = m1 ? decodeURIComponent(m1[1]) : m2 ? m2[1] : ""; } catch (e) { name = ""; }
+    if (!name) { try { name = decodeURIComponent(new URL(r.url || u.href).pathname.split("/").pop() || ""); } catch (e) { name = ""; } }
+    let b64 = "";
+    for (let i = 0; i < buf.length; i += 0x6000) b64 += btoa(String.fromCharCode.apply(null, buf.subarray(i, i + 0x6000)));
+    return { ok: true, url: location.href, from: (r.url || u.href).slice(0, 300), name: trim(name, 120), size: buf.length,
+      mime: trim((r.headers.get("content-type") || "").split(";")[0], 80), b64 };
+  }
+
+  // ---------------------------------------------------------------- 그림 가져오기 (5차 G14)
+  // 화면을 찍어 좌표로 자르면 그 위에 떠 있는 광고 띠·단추가 같이 찍힌다. 그래서 ① 그림 요소면 원본을 그대로 가져오고
+  // ② 못 가져오면 그 요소만 찍되, 찍기 전에 위를 덮은 것을 잠깐 안 보이게 했다가 곧바로 되돌린다.
+  const PIC_MIME = /^image\/(png|jpeg|gif|webp)$/;
+  const PIC_PROPS = [["opacity", "0"], ["transition", "none"]];
+  const PIC_AUTO_MS = 8000; // 숨긴 것을 스스로 되돌리는 시간(워커 tools.py PIC_AUTO_RESTORE와 같게)
+  let picHidden = [], picTimer = 0;
+  const b64Of = (buf) => { let s = ""; for (let i = 0; i < buf.length; i += 0x6000) s += btoa(String.fromCharCode.apply(null, buf.subarray(i, i + 0x6000))); return s; };
+  const settle = () => new Promise((ok) => { // 화면이 다시 그려질 때까지(숨은 탭에서는 그리기 알림이 오지 않아 시간으로도 끝낸다)
+    let done = false;
+    const go = () => { if (!done) { done = true; ok(); } };
+    requestAnimationFrame(() => requestAnimationFrame(go));
+    setTimeout(go, 300);
+  });
+  const nameOf = (n) => trim((n.tagName || "").toLowerCase() + (n.id ? "#" + n.id : "") + " " + (n.getAttribute("aria-label") || n.textContent || ""), 60);
+  function picTarget(args) { // web_outline의 블록 번호로 가리킨 요소
+    const r = outlineRoot(args);
+    if (r.e) return r;
+    const list = scanBlocks(r.el), b = list[Math.floor(Number(args.block)) - 1];
+    if (!b) return { e: err("bad_block", "그 번호의 블록이 없습니다. web_outline을 다시 부르세요.") };
+    return { el: b.el, b, sig: sigOf(b), total: list.length };
+  }
+  function blankCanvas(src, w, h) { // 거의 한 색뿐인 그림인가(작게 줄여서 본다). 볼 수 없으면 null
+    try {
+      const c = document.createElement("canvas");
+      c.width = 24; c.height = 24;
+      const g = c.getContext("2d");
+      g.drawImage(src, 0, 0, w, h, 0, 0, 24, 24);
+      const d = g.getImageData(0, 0, 24, 24).data;
+      for (let i = 4; i < d.length; i += 4) {
+        if (Math.abs(d[i] - d[0]) > 8 || Math.abs(d[i + 1] - d[1]) > 8 || Math.abs(d[i + 2] - d[2]) > 8 || Math.abs(d[i + 3] - d[3]) > 8) return false;
+      }
+      return true;
+    } catch (e) { return null; }
+  }
+  async function pic_original(args) {
+    const t = picTarget(args);
+    if (t.e) return t.e;
+    const el = t.el, tag = el.tagName.toUpperCase(), max = Math.max(1000, Math.min(20000000, Number(args.max) || 10000000));
+    const base = { ok: true, url: location.href, sig: t.sig, total: t.total, kind: t.b.kind, tag: tag.toLowerCase(),
+      alt: trim((t.b.pic && t.b.pic.alt) || "", 80) };
+    const no = (why) => Object.assign(base, { original: false, why });
+    const drawn = (c, how) => {
+      const u = c.toDataURL("image/png"), b64 = u.slice(u.indexOf(",") + 1);
+      if (b64.length > max * 1.4) return no("그림이 너무 큽니다");
+      return Object.assign(base, { original: true, how, mime: "image/png", b64, w: c.width, h: c.height });
+    };
+    if (tag === "IMG") {
+      if (!el.complete || !el.naturalWidth) { // 아직 불러오지 않은 그림: 화면에 들여 불러오게 한다
+        el.scrollIntoView({ block: "center" });
+        for (let i = 0; i < 30 && !(el.complete && el.naturalWidth); i++) await new Promise((ok) => setTimeout(ok, 100));
+        if (!el.naturalWidth) return no("그림을 불러오지 못했습니다");
+      }
+      const src = el.currentSrc || el.src || "";
+      let buf = null, mime = "";
+      const ctl = new AbortController(), stop = setTimeout(() => ctl.abort(), 40000);
+      try {
+        const r = await fetch(src, { credentials: /^(data|blob):/.test(src) ? "same-origin" : "include", signal: ctl.signal });
+        if (r.ok) { mime = (r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase(); buf = await readCapped(r, max, ctl); }
+        else ctl.abort();
+      } catch (e) { buf = null; } finally { clearTimeout(stop); }
+      if (buf && buf.length && buf.length <= max && PIC_MIME.test(mime)) {
+        return Object.assign(base, { original: true, how: "file", mime, b64: b64Of(buf), w: el.naturalWidth, h: el.naturalHeight });
+      }
+      try { // 형식이 다르거나(svg·avif 파일) 직접 받지 못했으면 브라우저가 이미 받은 그림을 그대로 그려 낸다(다른 사이트 그림은 브라우저가 막는다)
+        const c = document.createElement("canvas");
+        c.width = el.naturalWidth; c.height = el.naturalHeight;
+        c.getContext("2d").drawImage(el, 0, 0);
+        return drawn(c, "drawn");
+      } catch (e) { return no("다른 사이트의 그림이라 브라우저가 원본을 내주지 않습니다"); }
+    }
+    if (tag === "CANVAS") {
+      if (!el.width || !el.height) return no("빈 캔버스입니다");
+      if (blankCanvas(el, el.width, el.height) !== false) return no("캔버스가 빈 그림을 내줍니다(그리는 방식 때문일 수 있습니다)");
+      try { return drawn(el, "canvas"); } catch (e) { return no("캔버스에 다른 사이트의 그림이 섞여 브라우저가 내주지 않습니다"); }
+    }
+    return no("그림 파일이 아닌 요소입니다");
+  }
+  function picRestoreNow() { // 숨기기 전의 style 속성 글자를 그대로 되돌린다(transition-duration 같은 긴 속성만 있던 요소도 원래대로)
+    clearTimeout(picTimer);
+    let failed = 0;
+    for (const h of picHidden.splice(0)) {
+      try { // 전환 효과만 끈 채로 먼저 되돌려 화면에 반영시킨 뒤 원래 글자로(천천히 다시 나타나지 않게)
+        h.el.setAttribute("style", (h.style || "") + ";transition:none!important");
+        void styleOf(h.el).opacity;
+        if (h.style == null) h.el.removeAttribute("style"); else h.el.setAttribute("style", h.style);
+        if (h.el.getAttribute("style") !== h.style) failed++;
+      } catch (e) { failed++; }
+    }
+    return failed;
+  }
+  function pic_restore() { const n = picHidden.length, failed = picRestoreNow(); return { ok: true, restored: n, failed }; }
+  function coversAt(node, r) { // 사각형 위 여러 점에서 맨 위에 그려진 것이 그 요소가 아니면 그것들(이미 안 보이게 한 것은 건너뛴다)
+    const doc = node.ownerDocument, win = doc.defaultView, out = new Set();
+    const x0 = Math.max(r.left, 0), x1 = Math.min(r.right, win.innerWidth), y0 = Math.max(r.top, 0), y1 = Math.min(r.bottom, win.innerHeight);
+    if (x1 - x0 < 2 || y1 - y0 < 2) return out;
+    for (let i = 0; i < 6; i++) {
+      for (let j = 0; j < 6; j++) {
+        const stack = doc.elementsFromPoint(x0 + (x1 - x0) * (i + 0.5) / 6, y0 + (y1 - y0) * (j + 0.5) / 6);
+        const top = stack.find((n) => !picHidden.some((h) => h.el === n || h.el.contains(n)));
+        if (top && top !== node && !node.contains(top) && !top.contains(node)) out.add(top);
+      }
+    }
+    return out;
+  }
+  const upOf = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null; // 열린 shadow의 경계도 넘어 올라간다
+  function clipIn(node, r) { // 같은 문서 안의 조상 스크롤 상자(overflow가 visible이 아닌 것)가 잘라 내고 남은 사각형
+    const doc = node.ownerDocument;
+    let { left, top, right, bottom } = r;
+    for (let p = upOf(node); p && p.nodeType === 1 && p !== doc.body && p !== doc.documentElement; p = upOf(p)) {
+      const st = styleOf(p);
+      if ((st.overflowX === "visible" && st.overflowY === "visible") || st.display === "inline" || st.display === "contents") continue;
+      const q = p.getBoundingClientRect(), x0 = q.left + p.clientLeft, y0 = q.top + p.clientTop;
+      if (st.overflowX !== "visible") { left = Math.max(left, x0); right = Math.min(right, x0 + p.clientWidth); }
+      if (st.overflowY !== "visible") { top = Math.max(top, y0); bottom = Math.min(bottom, y0 + p.clientHeight); }
+    }
+    return { left, top, right: Math.max(left, right), bottom: Math.max(top, bottom) };
+  }
+  function visibleBox(el) { // 스크롤 상자·iframe 화면에 잘리고 남은 부분을 문서마다(마지막이 맨 위 문서의 화면 좌표). 맨 위 화면 밖은 자르지 않는다(화면 밖까지 찍는다)
+    const levels = [];
+    let node = el, r = clipIn(el, el.getBoundingClientRect());
+    for (let depth = 0; depth < 8; depth++) {
+      levels.push({ node, r });
+      const fe = node.ownerDocument.defaultView.frameElement;
+      if (!fe) break;
+      const fr = fe.getBoundingClientRect(), dx = fr.left + fe.clientLeft, dy = fr.top + fe.clientTop; // iframe 테두리 안쪽에서 문서가 시작한다
+      r = clipIn(fe, { left: Math.max(r.left + dx, dx), top: Math.max(r.top + dy, dy),
+        right: Math.max(Math.max(r.left + dx, dx), Math.min(r.right + dx, dx + fe.clientWidth)),
+        bottom: Math.max(Math.max(r.top + dy, dy), Math.min(r.bottom + dy, dy + fe.clientHeight)) });
+      node = fe;
+    }
+    return levels;
+  }
+  function allCovers(el) { // 그 요소의 문서에서, 그리고 iframe 안이면 바깥 문서에서도 본다(잘려 안 보이는 곳은 보지 않는다)
+    const out = [];
+    for (const { node, r } of visibleBox(el)) for (const top of coversAt(node, r)) out.push({ top, node });
+    return out;
+  }
+  function layerOf(top, node) { // 덮고 있는 것의 '층' 뿌리: 그림을 품지 않는 조상 가운데 가장 바깥의 떠 있는 것(fixed·sticky·absolute)
+    let layer = top, cur = top;
+    while (cur && cur.nodeType === 1 && cur !== cur.ownerDocument.documentElement && !cur.contains(node)) {
+      const p = styleOf(cur).position;
+      if (p === "fixed" || p === "sticky" || p === "absolute") layer = cur;
+      cur = cur.parentElement;
+    }
+    return layer;
+  }
+  async function pic_prepare(args) {
+    picRestoreNow();
+    const t = picTarget(args);
+    if (t.e) return t.e;
+    const el = t.el, hidden = [];
+    clearTimeout(picTimer);
+    picTimer = setTimeout(picRestoreNow, PIC_AUTO_MS); // 숨기기 전에 건다: 되돌리라는 말이 오지 않아도 스스로 되돌린다
+    try {
+      el.scrollIntoView({ block: "center", inline: "center" }); // 스크롤 상자·iframe 안이면 그 안에서도 화면 안으로
+      await settle();
+      for (let round = 0; round < 5; round++) {
+        const covers = allCovers(el);
+        if (!covers.length) break;
+        for (const c of covers) {
+          const layer = layerOf(c.top, c.node);
+          if (picHidden.some((h) => h.el === layer)) continue;
+          picHidden.push({ el: layer, style: layer.getAttribute("style") });
+          for (const [p, v] of PIC_PROPS) layer.style.setProperty(p, v, "important");
+          hidden.push(nameOf(layer));
+        }
+        await settle();
+      }
+      // 찍을 사각형: 스크롤 상자·iframe에 잘려 일부만 보이면 보이는 부분만(상자 밖의 다른 내용이 찍히지 않게)
+      const levels = visibleBox(el), v = levels[levels.length - 1].r, r = el.getBoundingClientRect(), [ox, oy] = frameOffset(el);
+      const clipped = v.left - (r.left + ox) > 1 || v.top - (r.top + oy) > 1 || (r.right + ox) - v.right > 1 || (r.bottom + oy) - v.bottom > 1;
+      return { ok: true, url: location.href, sig: t.sig, total: t.total, dpr: devicePixelRatio || 1, vw: innerWidth, vh: innerHeight,
+        rect: { x: v.left + scrollX, y: v.top + scrollY, w: v.right - v.left, h: v.bottom - v.top }, clipped,
+        inside: v.left >= 0 && v.top >= 0 && v.right <= innerWidth && v.bottom <= innerHeight,
+        hidden, covered: allCovers(el).map((c) => nameOf(c.top)) };
+    } catch (e) {
+      picRestoreNow(); // 숨긴 뒤 중간에 예외가 나도 숨긴 것이 남지 않게
+      throw e;
+    }
+  }
+
   globalThis.__eww = { snapshot, text, fill, select, check, click, press, insert_rich, focus_info, type_sim, mouse_sim, view_info,
-    blocks, delete_block, paste_image, replace_text, outline, read_blocks, version: 7 };
+    blocks, delete_block, paste_image, replace_text, outline, read_blocks, file_info, node, fetch_file, pic_original, pic_prepare, pic_restore,
+    version: 10 };
 })();

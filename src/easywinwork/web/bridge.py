@@ -27,9 +27,9 @@ def bridge_file(directory: Path | None = None) -> Path:
 
 
 class BridgeError(RuntimeError):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, **extra):
         super().__init__(message)
-        self.code, self.message = code, message
+        self.code, self.message, self.extra = code, message, extra
 
 
 class WebBridge:

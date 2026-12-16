@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>그림 옮기기 시험 페이지</title>
+<style>
+  body { font-family: sans-serif; margin: 0 16px; }
+  #top { position: sticky; top: 0; height: 50px; background: #c00000; color: #fff; }
+  #ad { position: fixed; left: 0; right: 0; top: 45%; height: 60px; background: #ff0000; color: #ffff00; transition: opacity 2s; }
+  #up { position: fixed; left: 45%; top: 38%; width: 90px; height: 90px; background: #ffff00; border: 0; }
+  .gap { height: 420px; }
+  img, canvas, svg { display: block; }
+</style>
+</head>
+<body>
+<header id="top">고정 머리글 (가상)</header>
+<main>
+<h1>그림 옮기기 시험 (가상)</h1>
+<p>이 페이지에는 그림 위를 덮는 광고 띠와 떠 있는 단추가 있습니다.</p>
+<div class="gap"></div>
+<h2>같은 사이트 그림</h2>
+<img id="own" src="chart.png" alt="매출 그림" width="300" height="200">
+<p>그림 아래의 설명 문단입니다.</p>
+<h2>다른 사이트 그림</h2>
+<img id="far" alt="다른 사이트 그림" width="240" height="160">
+<h2>캔버스</h2>
+<canvas id="cv" width="200" height="120" aria-label="캔버스 그림"></canvas>
+<h2>도형</h2>
+<svg id="sv" width="200" height="100" role="img" aria-label="도형 그림"><rect width="200" height="100" fill="#00a000"/><circle cx="100" cy="50" r="30" fill="#0000c8"/></svg>
+<h2>빈 캔버스</h2>
+<canvas id="empty" width="120" height="80" aria-label="빈 캔버스"></canvas>
+<h2>가는 선</h2>
+<svg id="thin" width="600" height="300" role="img" aria-label="가는 선 그림"><rect width="600" height="300" fill="#ffffff"/><line x1="0" y1="150.5" x2="600" y2="150.5" stroke="#c8c8c8" stroke-width="1"/></svg>
+<h2>잘린 그림</h2>
+<div id="clipbox" style="width:150px;height:90px;overflow:hidden;border:4px solid #ff00ff;background:#ff00ff"><img id="far2" alt="잘린 그림" width="240" height="160"></div>
+<div class="gap"></div>
+<p>끝 문단입니다.</p>
+</main>
+<div id="ad">광고 띠 (가상)</div>
+<button id="up">맨 위로</button>
+<script>
+  const other = new URLSearchParams(location.search).get("other") || "";
+  document.getElementById("far").src = other + "photo.png";
+  document.getElementById("far2").src = other + "photo.png";
+  const g = document.getElementById("cv").getContext("2d");
+  g.fillStyle = "#00a000"; g.fillRect(0, 0, 200, 120);
+  g.fillStyle = "#0000c8"; g.fillRect(100, 0, 100, 120);
+</script>
+</body>
+</html>

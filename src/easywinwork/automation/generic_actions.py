@@ -16,7 +16,7 @@ import time
 from . import win32 as w
 from .finder import (INPUT_KINDS, LABEL_KINDS, TABLE_KINDS, TYPE_KINDS, VALUE, Item, brief, is_same, norm, pair_labels, pick,
                      search)
-from .uia import E_NOT_ENABLED, E_NOTHING_DONE, error_code
+from .uia import CHROME, E_NOT_ENABLED, E_NOTHING_DONE, error_code
 
 FIND_PAGE = 20
 RICH_KINDS = {"edit", "combo", "button", "checkbox", "radio", "list", "tree", "tab", "date"}  # 이것이 3개 이상이면 창 메시지로 충분한 창
@@ -71,6 +71,7 @@ class ActionsMixin:
         self._items: dict[int, Item] = {}
         self._seq = 0
         self._scan_uia_done = False
+        self._chrome_of, self._chrome, self._chrome_waited, self._chrome_body = 0, False, False, False
         self.ctrls = {}
         G._asked.clear()  # 물어서 안 컨트롤 종류는 창을 새로 붙일 때 버린다(창 번호는 다시 쓰인다)
 
@@ -131,6 +132,15 @@ class ActionsMixin:
             raws, _ = self.uia.scan(self.cur, budget=4.0, leaf_hwnds=leaf)
         except Exception:  # noqa: BLE001 - 접근성을 못 쓰는 창
             return []
+        if self._chromium() and not any(d.get("fw") == CHROME and d["kind"] == "document" for d in raws) and not self._chrome_waited:
+            # 접근성을 처음 물으면 크롬 엔진이 그때부터 화면 구조를 만든다: 한 번만 잠깐 기다렸다가 다시 훑는다
+            self._chrome_waited = True
+            time.sleep(0.7)
+            try:
+                raws, _ = self.uia.scan(self.cur, budget=4.0, leaf_hwnds=leaf)
+            except Exception:  # noqa: BLE001
+                return []
+        self._chrome_body = any(d.get("fw") == CHROME and d["kind"] == "document" for d in raws)
         out: list[Item] = []
         for d in raws:
             hit = by_h.get(d["hwnd"]) if d["hwnd"] else None
@@ -142,6 +152,9 @@ class ActionsMixin:
                     hit.extra["uia_name"] = d["name"]
                 continue
             kind = d["kind"]
+            rich = False
+            if d.get("fw") == CHROME and kind in ("group", "custom", "pane") and d.get("multiline") and d.get("focusable"):
+                kind, rich = "edit", True  # 역할을 적지 않은 서식 편집 영역(contenteditable)
             if kind not in UIA_KEEP or (kind in UIA_NEED_NAME and not d["name"]):
                 continue
             if d["off"] and (kind in UIA_ROWS or kind == "text"):
@@ -167,8 +180,43 @@ class ActionsMixin:
             if d["focused"]:
                 it.extra["focused"] = True
             it.extra["has"] = d["has"]
+            if d.get("fw") == CHROME:
+                it.extra["chrome"] = True
+                if rich:
+                    it.extra["rich"] = True
+                elif kind == "edit" and d.get("multiline"):
+                    it.extra["multiline"] = True
             out.append(it)
         return out
+
+    # 크롬 엔진으로 만든 창(브라우저 앱 창·일렉트론·웹뷰, 5차 G11): 화면이 접근성 요소로만 보인다
+    def _chromium(self) -> bool:
+        if self._chrome_of != self.cur:
+            # 숨은 웹뷰 하나 품은 보통 프로그램을 크롬 엔진 창으로 보지 않게: 창 자체이거나 '보이는' 자식만 센다
+            self._chrome_root = w.class_name(w.root_of(self.cur)).startswith("Chrome_")
+            kids = [h for h in w.children(self.cur)[:300] if w.IsWindowVisible(h)]
+            self._chrome_of = self.cur
+            self._chrome = self._chrome_root or any(w.class_name(h).startswith("Chrome_") for h in kids)
+            self._chrome_waited, self._chrome_body = False, False
+        return self._chrome
+
+    def _not_shown(self) -> dict | None:
+        """크롬 엔진 창인데 본문이 접근성에 없다: 한 번도 화면에 보인 적이 없는 창이다(실측: 가려진 채 막 뜬 창은 창틀만 보인다)."""
+        if self._chromium() and self._chrome_root and self._scan_uia_done and not self._chrome_body:
+            return G._err("not_shown", "이 창은 아직 한 번도 화면에 보인 적이 없어(다른 창에 가려진 채 열림) 안의 내용을 읽을 수 없습니다. "
+                                       "사용자에게 그 창을 한 번 앞으로 가져와 달라고 하세요. 한 번 보이면 그 뒤에는 다른 창에 가려져 있어도 읽힙니다.")
+        return None
+
+    def _rich(self, it: Item, e=None):
+        """서식 편집 영역인가. True, False, 또는 None(크롬 엔진의 빈 여러 줄 칸: 접근성으로는 입력칸과 구별되지 않는다)."""
+        if it.extra.get("rich"):
+            return True
+        if it.via != "uia" or not it.extra.get("chrome") or it.kind not in ("edit", "document"):
+            return False
+        if self.uia.has_inner(e if e is not None else it.elem):  # 입력칸·여러 줄 입력칸은 글이 있어도 안쪽 요소가 없다(실측)
+            it.extra["rich"] = True
+            return True
+        return None if it.extra.get("multiline") else False  # 빈 칸: 여러 줄이면 모름, 한 줄이면 입력칸으로 보되 넣은 뒤 한 번 더 본다
 
     def _scan(self, uia=None) -> list[Item]:
         """지금 창의 항목을 모아 번호를 매긴다. uia=None이면 표준 컨트롤이 적을 때만 접근성 요소를 더한다."""
@@ -264,6 +312,8 @@ class ActionsMixin:
                 raise G._Bad(G._err("wrong_kind", "'%s'은(는) 있지만 이 동작을 할 수 있는 종류가 아닙니다. 후보를 보고 맞는 도구를 쓰세요"
                                                   "(고르기는 win_select, 누르기는 win_click)." % t, candidates=[self._b(c) for c in found]))
         num = " 번호로 정하려면 target이 아니라 control=%s로 주세요." % t if t.isdigit() else ""
+        if self._not_shown():
+            raise G._Bad(self._not_shown())
         raise G._Bad(G._err("not_found", "'%s'을(를) 이 창에서 찾지 못했습니다. win_find로 다른 말(화면에 보이는 라벨·단추 글)로 찾아보거나 "
                                          "win_screenshot으로 화면을 확인하세요.%s" % (t, num)))
 
@@ -340,8 +390,12 @@ class ActionsMixin:
                 counts[it.kind] = counts.get(it.kind, 0) + 1
             res["counts"] = counts
         if not hits:
+            if self._not_shown():
+                return self._not_shown()
             res["hint"] = ("찾지 못했습니다. 화면에 보이는 다른 말로 찾거나 query 없이 불러 전체를 보세요. 자체 그림으로 그린 화면이면 "
                            "win_screenshot으로 보고 좌표로 누릅니다.")
+        elif self._chromium() and any(it.extra.get("rich") or it.extra.get("multiline") for _, it in part):
+            res["hint"] = "서식 편집 영역에 제목·목록·표·굵게가 든 글을 넣을 때는 win_paste_rich를 씁니다(win_type은 글자만)."
         return res
 
     def t_controls(self) -> dict:
@@ -472,13 +526,22 @@ class ActionsMixin:
             h, _, _ = self._point_target(*self.last_point)
             if self._secret_at(*self.last_point, h):
                 raise refuse
-            return h, None, {"by": "last_click", "class": w.class_name(h)}
+            if not self._chromium():
+                return h, None, {"by": "last_click", "class": w.class_name(h)}
+            # 크롬 엔진 화면: 창 메시지로 보낸 글자는 창이 맨 앞이고 그 칸에 커서가 있을 때만 들어간다(실측). 누른 자리의 요소로 넣는다
+            sx, sy = self.last_point
+            under = [it for it in self._scan(uia=True) if it.via == "uia" and it.kind in TYPE_KINDS and not it.secret
+                     and it.rect[0] <= sx < it.rect[0] + it.rect[2] and it.rect[1] <= sy < it.rect[1] + it.rect[3]]
+            under = [it for it in under if it.kind != "document"] or []
+            if under:
+                best = min(under, key=lambda it: it.rect[2] * it.rect[3])
+                return 0, best, dict(self._b(best), by="last_click")
         f = 0
         try:
             f = w.focused_in(self.cur)
         except Exception:  # noqa: BLE001
             f = 0
-        if f and (f == self.cur or w.root_of(f) == w.root_of(self.cur)) and f != self.cur:
+        if f and (f == self.cur or w.root_of(f) == w.root_of(self.cur)) and f != self.cur and not w.class_name(f).startswith("Chrome_"):
             info = {"by": "focus", "class": w.class_name(f)}
             hit = next((it for it in self._scan(uia=False) if it.h == f or it.extra.get("edit") == f), None)
             if hit is None or hit.kind in TYPE_KINDS or hit.kind in ("custom", "other"):
@@ -548,14 +611,33 @@ class ActionsMixin:
             before = G._lines(st["value"]) if "value" in st else None
         except Exception:  # noqa: BLE001 - 아래에서 다시 시도하며 알린다
             pass
+        rich = self._rich(it, e)
         if replace is None:  # 정해 준 한 줄 칸에 '넣는다' = 값을 바꾼다. 문서·여러 줄 칸(높이나 줄바꿈으로 본다)에는 이어 넣는다
-            replace = explicit and it.kind != "document" and it.rect[3] < ONE_LINE_MAX and "\n" not in (before or "")
+            replace = (explicit and it.kind != "document" and it.rect[3] < ONE_LINE_MAX and "\n" not in (before or "")
+                       and rich is False)
+        if rich and not real:
+            # 서식 편집 영역에 값 쓰기를 하면 서식 없는 글로 통째로 바뀌고 프로그램은 바뀐 줄 모른다(실측): 실제 입력으로만 넣는다
+            if not self.allow_real:
+                return G._err("needs_foreground", "서식 편집 영역입니다. 서식을 지키고 프로그램이 알아채게 하려면 실제 키보드 입력이 필요합니다.",
+                              setting="allow_real_input", retry_real=True, target=self._b(it))
+            real = True
         if not real:
             try:
                 want = text if replace else (before or "") + text
                 got = self.uia.set_value(e, want.replace("\n", "\r\n") if "\n" in want else want)
             except Exception as ex:  # noqa: BLE001
                 got, res["uia_error"] = None, "%s" % type(ex).__name__
+            if got is not None and rich is not True and it.extra.get("chrome") and text and self.uia.has_inner(e):
+                # 비어 있어 입력칸인지 몰랐는데 넣고 보니 서식 편집 영역이다: 프로그램이 알아채지 못한 글을 지우고 실제 입력으로 다시 넣는다
+                it.extra["rich"] = rich = True
+                try:
+                    self.uia.set_value(e, "")
+                except Exception:  # noqa: BLE001
+                    pass
+                if not self.allow_real:
+                    return G._err("needs_foreground", "서식 편집 영역입니다. 프로그램이 알아채게 하려면 실제 키보드 입력이 필요합니다.",
+                                  setting="allow_real_input", retry_real=True, target=self._b(it))
+                got = None
             if got is not None:
                 got = G._lines(got)
                 res.update(via="uia", value=got[:G.EDIT_MAX], verified=got == want)
@@ -566,8 +648,19 @@ class ActionsMixin:
             if not self.allow_real:
                 return G._err("needs_foreground", "이 칸은 접근성으로 값을 쓸 수 없습니다. 실제 키보드 입력이 필요합니다.",
                               setting="allow_real_input", retry_real=True, target=self._b(it))
-        x, y, cw, ch = self._live_rect(it)
-        self._real_click_at(x + cw // 2, y + ch // 2, False)
+        if rich:  # 가운데를 누르면 글 한가운데에 커서가 놓인다: 요소에 커서를 두고 끝으로 보낸다(바꿀 때는 아래에서 전체 선택)
+            with self._real_input():
+                if not self.uia.focus(e):
+                    raise G._Bad(G._err("failed", "편집 영역에 커서를 두지 못했습니다. win_click으로 그 자리를 누른 뒤 대상 없이 다시 하세요.",
+                                        target=self._b(it)))
+                self._refuse_secret_focus()
+                if not replace:
+                    w.chord(w.VK_CONTROL, w.VK_END)
+                    w.hands_down()
+                time.sleep(0.1)
+        else:
+            x, y, cw, ch = self._live_rect(it)
+            self._real_click_at(x + cw // 2, y + ch // 2, False)
         saved = None
         if paste and self.allow_paste and ("\n" in text or len(text) >= G.PASTE_MIN) and not self._paste_blocked_here():
             saved = w.clipboard_snapshot()
@@ -622,6 +715,9 @@ class ActionsMixin:
 
     def _after_click(self, before: set, res: dict) -> dict:
         new = [h2 for h2 in self._raw_windows() if h2 not in before]
+        if any(not w.caption(h2) for h2 in new):  # 펼친 목록처럼 곧 사라지는 이름 없는 창
+            time.sleep(0.25)
+            new = [h2 for h2 in new if w.caption(h2) or (w.IsWindow(h2) and w.IsWindowVisible(h2))]
         self._adopt(new)
         new = [h2 for h2 in new if self.permitted(h2)]
         if new:

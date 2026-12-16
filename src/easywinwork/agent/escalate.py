@@ -13,8 +13,9 @@ from dataclasses import dataclass
 
 # 승인 절차·사용자 중지와 '검색 결과 없음'(없는 값을 물어본 것일 뿐, 모델을 바꿔도 같다)은 어려움 신호가 아니다.
 # 사용자가 PC를 쓰거나 창을 옮겨서 미뤄진 것(user_busy 등)도 마찬가지다.
-NOT_FAILURES = {"needs_approval", "user_declined", "stopped", "read_only_window", "no_result",
-                "user_busy", "user_interrupted", "needs_foreground", "covered", "window_moved"}
+NOT_FAILURES = {"needs_approval", "dialog_unknown", "user_declined", "stopped", "read_only_window", "no_result",
+                "user_busy", "user_interrupted", "needs_foreground", "covered", "window_moved",
+                "page_dialog", "popup_open"}  # 창이 떠서 멈춘 것은 프로그램이 한 일이지 AI의 실패가 아니다
 PLAN_TOOLS = {"propose_plan", "propose_batch"}
 NO_COUNT = {"ask_user", "request_window", "find_rules", "save_rule"}  # 사용자와 대화하는 도구는 호출 수에 넣지 않는다
 

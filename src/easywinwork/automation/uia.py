@@ -25,6 +25,8 @@ P_GRID, P_TABLE, P_SELECTION = 10006, 10012, 10001
 PR_RUNTIME, PR_TYPE, PR_NAME, PR_FOCUS, PR_ENABLED, PR_AUTOID, PR_CLASS, PR_PASSWORD, PR_HWND, PR_OFFSCREEN = (
     30000, 30003, 30005, 30008, 30010, 30011, 30012, 30019, 30020, 30022)
 PR_RECT, PR_VALUE, PR_EXPAND, PR_SELECTED, PR_TOGGLE = 30001, 30045, 30070, 30079, 30086
+PR_KEYFOCUS, PR_FRAMEWORK, PR_ARIAROLE, PR_ARIAPROPS = 30009, 30024, 30101, 30102
+CHROME = "Chrome"  # 크롬 엔진(브라우저·일렉트론·웹뷰)이 접근성에 알리는 프레임워크 이름
 PR_HAS = {"click": 30031, "value": 30043, "toggle": 30041, "select": 30036, "expand": 30028, "grid": 30029}
 CALL_TIMEOUT_MS = 6000  # 접근성 호출 하나가 대답을 기다리는 시간(정하지 않으면 Windows 기본값 20초)
 STATE_HASPOPUP = 0x40000000  # 옛 접근성(MSAA)의 '누르면 아래 메뉴가 열린다'
@@ -376,7 +378,8 @@ class UiaSession:
         if getattr(self, "_cr", None) is None:
             cr = self._ui.CreateCacheRequest()
             for pid in (PR_RUNTIME, PR_TYPE, PR_NAME, PR_FOCUS, PR_ENABLED, PR_AUTOID, PR_CLASS, PR_PASSWORD, PR_HWND,
-                        PR_OFFSCREEN, PR_RECT, PR_VALUE, PR_EXPAND, PR_SELECTED, PR_TOGGLE, *PR_HAS.values()):
+                        PR_OFFSCREEN, PR_RECT, PR_VALUE, PR_EXPAND, PR_SELECTED, PR_TOGGLE, PR_KEYFOCUS, PR_FRAMEWORK, PR_ARIAROLE,
+                        PR_ARIAPROPS, *PR_HAS.values()):
                 cr.AddProperty(pid)
             self._cr = cr
         return self._cr
@@ -405,6 +408,14 @@ class UiaSession:
                 d["selected"] = bool(e.GetCachedPropertyValue(PR_SELECTED))
             if "expand" in has:
                 d["expand"] = int(e.GetCachedPropertyValue(PR_EXPAND) or 0)
+            try:  # 크롬 엔진 화면: 여러 줄 편집 영역인지, 제목인지(웹 요소의 역할이 그대로 온다)
+                d["fw"] = str(e.GetCachedPropertyValue(PR_FRAMEWORK) or "")
+                if d["fw"] == CHROME:
+                    d["role"] = str(e.GetCachedPropertyValue(PR_ARIAROLE) or "")
+                    d["multiline"] = "multiline=true" in str(e.GetCachedPropertyValue(PR_ARIAPROPS) or "")
+                    d["focusable"] = bool(e.GetCachedPropertyValue(PR_KEYFOCUS))
+            except Exception:  # noqa: BLE001
+                d.setdefault("fw", "")
             return d
         except Exception:  # noqa: BLE001 - 훑는 사이 요소가 사라짐
             return None
@@ -460,6 +471,44 @@ class UiaSession:
             complete = complete and whole
             stack.extend((k, lv + 1, False) for k in reversed(kids))
         return out, complete
+
+    def has_inner(self, e) -> bool:
+        """요소 안에 다른 요소가 있는가(숨은 것 포함). 크롬 엔진의 서식 편집 영역은 문단이 안에 있고, 여러 줄 입력칸(textarea)은 없다."""
+        self._init()
+        try:
+            return bool(self._ui.RawViewWalker.GetFirstChildElement(e))  # 없으면 None이 아니라 빈 포인터가 온다
+        except Exception:  # noqa: BLE001
+            return False
+
+    def focus(self, e) -> bool:
+        """요소에 글자 커서를 둔다(키보드 포커스). 창이 맨 앞일 때만 뜻이 있다."""
+        try:
+            e.SetFocus()
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def shape(self, e, budget: float = 2.0) -> dict:
+        """요소 안의 구조를 센다(서식 붙여넣기 뒤 확인용): 목록 항목·표·링크·그림·제목 수. 알려 주는 프로그램에서만 뜻이 있다."""
+        out = {"items": 0, "tables": 0, "links": 0, "images": 0, "headings": 0}
+        try:
+            raws, whole = self.scan(e, budget=budget, max_nodes=1500)
+        except Exception:  # noqa: BLE001
+            return {"complete": False}
+        for d in raws:
+            k = d["kind"]
+            if k == "listitem":
+                out["items"] += 1
+            elif k in ("table", "datagrid"):
+                out["tables"] += 1
+            elif k == "link":
+                out["links"] += 1
+            elif k == "image":
+                out["images"] += 1
+            if d.get("role") == "heading":
+                out["headings"] += 1
+        out["complete"] = whole
+        return out
 
     def from_handle(self, hwnd: int):
         self._init()

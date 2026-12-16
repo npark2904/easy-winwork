@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>EWW빈곳 {}</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; }
+  .row { margin: 10px 0; }
+  #f1 { display: none; }
+  .pick { display: inline-block; padding: 4px 10px; border: 1px solid #888; border-radius: 4px; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>웹의 빈 곳 시험 페이지 (가상)</h1>
+<div class="row">
+  <button id="b-alert">알림 띄우기</button>
+  <button id="b-confirm">지우기</button>
+  <button id="b-prompt">이름 묻기</button>
+  <button id="b-late">늦은 알림</button>
+  <button id="b-plain">세기</button>
+</div>
+<div class="row">
+  <label class="pick" for="f1">증빙 파일 고르기</label>
+  <input type="file" id="f1" aria-label="증빙 파일">
+</div>
+<div class="row">
+  <label for="f2">첨부 여러 개</label>
+  <input type="file" id="f2" multiple>
+</div>
+<div class="row">
+  <a id="dl" href="files/report.csv">보고서 내려받기</a>
+  <a id="dl2" href="files/big.bin">큰 파일</a>
+  <a id="dl3" href="files/none.csv">없는 파일</a>
+</div>
+<div class="row"><my-box id="box"></my-box></div>
+<div class="row"><pw-box id="pwbox"></pw-box></div>
+<script>
+  const state = { alerts: 0, deleted: 0, kept: 0, name: null, count: 0, files: [], content: "", many: [], shadow: "" };
+  const show = () => { document.title = "EWW빈곳 " + JSON.stringify(state); };
+  const on = (id, fn) => document.getElementById(id).addEventListener("click", fn);
+  on("b-alert", () => { alert("저장했습니다 (가상)"); state.alerts++; show(); });
+  on("b-confirm", () => { if (confirm("정말 지울까요? (가상)")) state.deleted++; else state.kept++; show(); });
+  on("b-prompt", () => { state.name = prompt("이름을 적어 주세요", "기본값"); show(); });
+  on("b-late", () => { setTimeout(() => { alert("늦게 뜬 알림 (가상)"); state.alerts++; show(); }, 400); });
+  on("b-plain", () => { state.count++; show(); });
+  document.getElementById("f1").addEventListener("change", (e) => {
+    const f = e.target.files[0];
+    state.files = Array.from(e.target.files).map((x) => x.name + ":" + x.size);
+    if (!f) return show();
+    const r = new FileReader();
+    r.onload = () => { state.content = String(r.result).slice(0, 60); show(); };
+    r.readAsText(f);
+  });
+  document.getElementById("f2").addEventListener("change", (e) => { state.many = Array.from(e.target.files).map((x) => x.name); show(); });
+  // 열린 shadow DOM 안의 칸과 단추
+  customElements.define("my-box", class extends HTMLElement {
+    constructor() {
+      super();
+      const root = this.attachShadow({ mode: "open" });
+      root.innerHTML = '<label>안쪽 메모 <input id="inner" aria-label="안쪽 메모"></label> <button id="inbtn">안쪽 단추</button>';
+      root.getElementById("inner").addEventListener("input", (e) => { state.shadow = e.target.value; show(); });
+      root.getElementById("inbtn").addEventListener("click", () => { state.count += 10; show(); });
+    }
+  });
+  // 열린 shadow DOM 안의 비밀번호 칸(좌표로 눌러도 비밀번호 칸으로 알아봐야 한다)
+  customElements.define("pw-box", class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML = '<input id="pw" type="password" aria-label="안쪽 비밀번호" style="width:200px;height:30px">';
+      this.shadowRoot.getElementById("pw").addEventListener("mousedown", () => { state.pwtouch = (state.pwtouch || 0) + 1; show(); });
+    }
+  });
+  show();
+</script>
+</body>
+</html>

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>EWW앱창</title>
+<style>
+  body { font: 14px "Malgun Gothic", sans-serif; margin: 16px; }
+  .row { margin: 6px 0; }
+  label { display: inline-block; width: 80px; }
+  #editor { border: 1px solid #888; min-height: 120px; padding: 6px; margin-top: 8px; }
+  #far { margin-top: 1400px; }
+  #log { color: #555; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<!-- 크롬 엔진으로 만든 '앱 창'을 흉내 낸 가상 화면(가상의 거래 입력). 상태는 창 제목에 적는다(시험이 창 제목으로 읽는다). -->
+<h1>거래 입력</h1>
+<div class="row"><label for="cust">거래처</label><input id="cust" class="field cust-input" value="가상상사"></div>
+<div class="row"><label for="qty">수량</label><input id="qty" class="field" value="1"></div>
+<div class="row"><label for="pw">암호</label><input id="pw" type="password" value=""></div>
+<div class="row"><label for="grade">등급</label>
+  <select id="grade"><option>일반</option><option>우수</option><option>특별</option></select></div>
+<div class="row"><input id="urgent" type="checkbox"><label for="urgent" style="width:auto">긴급</label></div>
+<div class="row"><label for="memo">메모</label><textarea id="memo" rows="3" cols="40"></textarea></div>
+<div class="row">
+  <button id="query" class="btn btn-query">조회</button>
+  <button id="save" class="btn btn-save">저장</button>
+  <button class="icon-only" id="refresh-icon" aria-label=""></button>
+</div>
+<h2>본문</h2>
+<div id="editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="본문 편집기"><p>첫 문단입니다.</p><p>둘째 문단입니다.</p></div>
+<h2>비고</h2>
+<div id="note2" contenteditable="true" role="textbox" aria-multiline="true" aria-label="비고 편집기" style="border:1px solid #888;min-height:40px;padding:6px"></div>
+<div id="one" contenteditable="true" role="textbox" aria-multiline="false" aria-label="한 줄 서식 칸" style="border:1px solid #888;padding:4px">제목 <b>굵은</b> 글</div>
+<div id="log"></div>
+<button id="far">맨 아래 단추</button>
+<script>
+const st = { query: 0, save: 0, refresh: 0, far: 0, inputs: 0, keys: 0, pastes: 0 };
+function show() {
+  const ed = document.getElementById("editor");
+  const v = {
+    cust: cust.value, qty: qty.value, pw: pw.value.length, grade: grade.value, urgent: urgent.checked, memo: memo.value,
+    ed: ed.innerText, b: ed.querySelectorAll("b,strong").length, li: ed.querySelectorAll("li").length,
+    h: ed.querySelectorAll("h1,h2,h3").length, td: ed.querySelectorAll("td").length, p: ed.querySelectorAll("p").length,
+    ed2: document.getElementById("note2").innerText, one: document.getElementById("one").innerText,
+    oneb: document.getElementById("one").querySelectorAll("b").length, ...st };
+  document.title = "EWW앱창 " + JSON.stringify(v);
+  document.getElementById("log").textContent = "조회 " + st.query + "회, 저장 " + st.save + "회";
+}
+for (const id of ["query", "save", "far"]) document.getElementById(id).addEventListener("click", () => { st[id]++; show(); });
+document.getElementById("refresh-icon").addEventListener("click", () => { st.refresh++; show(); });
+document.addEventListener("input", () => { st.inputs++; show(); });
+document.addEventListener("change", show);
+document.addEventListener("keydown", () => { st.keys++; });
+document.addEventListener("paste", () => { st.pastes++; setTimeout(show, 50); });
+show();
+</script>
+</body>
+</html>

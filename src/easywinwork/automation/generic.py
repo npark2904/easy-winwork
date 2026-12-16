@@ -133,6 +133,11 @@ TOOL_SPECS = [
      "region은 그 창의 직전 win_screenshot·web_screenshot 그림 좌표(생략하면 전체). window로 캡처하면 처음에는 붙이지 않고 잘라낸 그림을 보여 준다: "
      "맞으면 같은 인자에 checked=true를 더해 다시 부르고(본 그림 그대로 원본 해상도로 붙음), 틀리면 region을 고쳐 다시.",
      _obj({"file": S, "window": S, "region": {"type": "array", "items": N}, "checked": B, "approval": S})),
+    ("win_paste_rich", "서식 있는 글을 편집 영역·문서에 붙인다(실제 Ctrl+V, 사용자 클립보드는 되돌림). html은 h1~h6, p, ul/ol/li, table, "
+     "strong/em/code/pre/a, br(그림은 win_paste_image). 넣을 곳은 target·control, 없으면 직전에 누른 자리. mode: append(끝, 기본)·replace(전체)·"
+     "cursor(커서 자리). 붙인 뒤 다시 읽은 verified·structure를 돌려준다.",
+     _obj({"html": S, "target": S, "control": I, "mode": S, "approval": S}, ["html"])),
+    ("win_changes", "이 창에 넣고 고른 값의 기록(칸, 이전 값, 넣은 값). 되돌릴 때 본다.", _obj({})),
     ("win_uia_tree", "접근성(UI Automation) 요소를 이름·종류·값·가능한 동작과 함께 번호로 나열한다(win_find로 찾지 못한 것을 "
      "볼 때). query로 이름을 거른다. 번호는 다시 훑으면 바뀐다. 화면 밖 요소는 수만 알린다(offscreen_skipped, "
      "include_offscreen=true면 포함). 긴 글은 win_uia_text로 읽는다.",
@@ -154,7 +159,14 @@ TOOL_SPECS = [
 ]
 TOOL_NAMES = [t[0] for t in TOOL_SPECS]
 READ_ONLY = {"win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window", "win_uia_tree",
-             "win_uia_read", "win_uia_text", "win_scroll", "win_find", "win_table", "win_wait"}
+             "win_uia_read", "win_uia_text", "win_scroll", "win_find", "win_table", "win_wait", "win_changes"}
+# 창의 내용을 바꾸는 동작: 예상하지 못한 창이 떠 있으면 하기 전에 멈춘다(5차 G23)
+ACT_TOOLS = {"win_click", "win_type", "win_key", "win_select", "win_menu", "win_paste_image", "win_paste_rich", "win_uia_do"}
+NOT_DIALOG_CLASSES = ("#32768", "ComboLBox", "tooltips", "Auto-Suggest", "DropDown", "SysShadow")
+WS_CAPTION = 0x00C00000
+CHANGES_MAX = 60
+RICH_READ_MAX = 20000  # 붙인 뒤 확인하려고 읽는 글의 상한(이보다 길면 확인하지 못했다고 알린다)
+BEFORE_MAX = 2000  # 기록에 남기는 이전 값의 상한(넘으면 before_cut으로 알린다)
 
 
 def _norm_class(cls: str) -> str:
@@ -344,6 +356,8 @@ class GenericToolbox(ActionsMixin):
         # 고르기 전부터 열려 있던 같은 프로세스의 다른 창(다른 문서·다른 대화방)은 쓰지 않는다.
         self.allowed: set[int] = set()
         self._known: set[int] = set()  # 이미 본 창(이 안에 있는데 allowed가 아니면 '원래 있던 남의 창')
+        self._told: set[int] = set()  # 내용을 AI에게 알린 새 창(대화 상자)
+        self._changes: list[dict] = []  # 넣고 고른 값의 기록(되돌리기를 제안할 수 있게)
         self._act_end = (0.0, 0)  # 마지막 조작 동작이 끝난 시각, 그때의 마지막 입력 시각(사용자 입력이 없었는지 보려고)
         self.adopted: list[str] = []  # 이번 호출에서 자동으로 넣은 창 제목(결과에 알림)
         from .uia import UiaSession
@@ -358,6 +372,11 @@ class GenericToolbox(ActionsMixin):
         self.pid = w.pid_of(hwnd)
         self.allowed = {int(hwnd)}
         self._known = set(self._raw_windows())
+        try:  # 붙을 때 이미 떠 있던 창(찾기 창·도구 창)은 '예상하지 못한 새 창'이 아니다
+            self._told = set(self._dialogs(self._known))
+        except Exception:  # noqa: BLE001
+            self._told = set()
+        self._changes = []
         self._act_end = (0.0, 0)
         self.shot, self.ctrls, self.wins, self.last_point = None, {}, {}, None
         self._reset_items()
@@ -447,7 +466,8 @@ class GenericToolbox(ActionsMixin):
             before = set(self._raw_windows()) if name not in READ_ONLY else None
         self._depth += 1
         try:
-            res = self._call_once(name, args)
+            stop = self._popup_stop() if outer and name in ACT_TOOLS and not self.stop.stopped else None  # 비상정지면 그쪽 안내가 먼저
+            res = stop if stop is not None else self._call_once(name, args)
         finally:
             self._depth -= 1
             if outer:
@@ -455,13 +475,145 @@ class GenericToolbox(ActionsMixin):
         if outer and before is not None and self.pid:
             self._adopt_after(before, tin)
             self._act_end = (time.time(), w.last_input_tick())
+            if stop is None:
+                self._tell_popup(before, res)
+                self._note_change(name, res)
         if outer and self.adopted and "new_windows" not in res:
             res["adopted_windows"] = {"titles": self.adopted, "note": "방금 동작으로 이 프로그램의 새 창이 열려 쓸 수 있는 창에 넣었습니다. "
                                       "win_windows로 번호를 보고 win_use_window로 옮기세요."}
         if outer and restored:
             res["foreground_restored"] = True
+        if outer and isinstance(res, dict):
+            res.pop("_before", None)  # 기록용 값은 결과에 싣지 않는다
         self.log.write(name, args, res, time.time() - t0)
         return res
+
+    # ------------------------------------------------------------ 예상하지 못한 창(5차 G23)
+    def _dialogs(self, hs) -> list[int]:
+        """창들 가운데 사용자가 읽고 답해야 하는 창(대화 상자·알림 창). 펼친 목록·메뉴·말풍선은 아니다."""
+        out = []
+        behind, o = {w.root_of(self.cur), self.frame}, w.owner(w.root_of(self.cur))
+        while o and len(behind) < 10:  # 지금 창의 주인들(지금 창이 그 위에 떠 있다)은 '새로 뜬 창'이 아니다
+            behind.add(o)
+            o = w.owner(o)
+        for h in hs:
+            if h in behind or not w.IsWindow(h) or not w.IsWindowVisible(h) or not self.permitted(h):
+                continue
+            cls = w.class_name(h)
+            if cls.startswith(NOT_DIALOG_CLASSES):
+                continue
+            if cls == "#32770" or (w.style(h) & WS_CAPTION == WS_CAPTION and w.caption(h)):
+                out.append(h)
+        return out
+
+    def _popup_brief(self, h: int) -> dict:
+        """새 창의 내용: 제목, 글, 단추 이름. 그 창으로 옮기지 않고 읽기만 한다."""
+        keep = (self.cur, self.ctrls, self._scan_uia_done)
+        texts, buttons = [], []
+        try:
+            self.cur = h
+            for it in self._scan():
+                if it.secret:
+                    continue
+                if it.kind in ("label", "text") and it.name.strip():
+                    texts.append(it.name.strip())
+                elif it.kind == "button" and it.name.strip():
+                    buttons.append(it.name.strip())
+        except Exception:  # noqa: BLE001 - 읽지 못해도 제목은 알린다
+            pass
+        finally:
+            self.cur, self.ctrls, self._scan_uia_done = keep
+        self.t_windows()
+        d: dict = {"title": w.caption(h)[:80], "text": "\n".join(texts[:12])[:500], "buttons": buttons[:8]}
+        n = next((n for n, h2 in self.wins.items() if h2 == h), None)
+        if n is not None:
+            d["n"] = n
+        return d
+
+    def _popup_stop(self) -> dict | None:
+        """내용을 바꾸는 동작 전에: 이 창이 다른 창 때문에 입력을 받지 않는 상태이거나, 아직 알리지 않은 새 창이 떠 있으면 하지 않고 알린다."""
+        if not self.cur or not w.IsWindow(self.cur) or not self.pid:
+            return None
+        # 숨겼다가 다시 띄우는 창(같은 창을 재사용하는 프로그램)은 다시 뜨면 다시 알린다
+        self._told = {h for h in self._told if w.IsWindow(h) and w.IsWindowVisible(h)}
+        self._told.add(w.root_of(self.cur))  # AI가 들어와 있는 창은 이미 아는 창이다
+        pops = self._dialogs(self._raw_windows())
+        if not w.IsWindowEnabled(w.root_of(self.cur)):
+            self._told.update(pops[:1])
+            if pops:
+                return _err("popup_open", "이 창은 지금 다른 창이 떠 있어 입력을 받지 않습니다. 아무것도 하지 않았습니다. 떠 있는 창의 내용(popup)을 보고, "
+                                          "요청한 일의 일부면 win_use_window(n)로 옮겨 처리하고, 예상하지 못한 창이면 멈추고 사용자에게 알리세요.",
+                            popup=self._popup_brief(pops[0]), popups=len(pops))
+            return _err("popup_open", "이 창은 지금 입력을 받지 않는 상태입니다(프로그램이 일하는 중이거나 다른 창이 떠 있음). 아무것도 하지 않았습니다. "
+                                      "win_windows로 떠 있는 창을 보거나 win_wait로 기다린 뒤 다시 하세요.")
+        new = [h for h in pops if h not in self._told]
+        if not new:
+            return None
+        self._told.add(new[0])  # 여럿이면 하나씩 알린다(알리지 않은 창은 다음 동작 전에 다시 멈춘다)
+        return _err("popup_open", "예상하지 못한 창이 떠 있어 아무것도 하지 않았습니다. 내용(popup)을 보세요. 요청한 일의 일부면 win_use_window(n)로 옮겨 "
+                                  "처리하고, 이 창과 상관없이 계속해도 되면 같은 동작을 다시 부르고, 뜻밖의 오류·경고면 멈추고 사용자에게 알리세요.",
+                    popup=self._popup_brief(new[0]), popups=len(new))
+
+    def _tell_popup(self, before: set[int], res: dict) -> None:
+        """방금 동작으로 뜬 창이 대화 상자면 그 내용을 결과에 싣는다(제목만이 아니라 글과 단추까지)."""
+        try:
+            new = [h for h in self._dialogs(self._raw_windows()) if h not in before and h not in self._told]
+            if new and isinstance(res, dict):
+                self._told.add(new[0])
+                res["popup"] = self._popup_brief(new[0])
+                if len(new) > 1:
+                    res["popups"] = len(new)
+                res.setdefault("hint", "")
+                res["hint"] = ("새 창이 떴습니다(popup에 내용). 요청한 일의 일부면 win_use_window(n)로 옮겨 처리하고, 뜻밖의 오류·경고면 "
+                               "멈추고 사용자에게 알리세요. " + res["hint"]).strip()
+        except Exception:  # noqa: BLE001 - 알림을 못 만들어도 동작 결과는 그대로 돌려준다
+            pass
+
+    def _note_change(self, name: str, res: dict) -> None:
+        """넣고 고른 값을 적어 둔다: 어느 칸, 이전 값, 넣은 값. 읽을 수 있는 칸만(비밀번호 칸은 적지 않는다).
+        결과에 실려 온 `_before`(자르지 않은 이전 값)는 여기서 꺼내 기록에만 남긴다."""
+        full = res.pop("_before", None) if isinstance(res, dict) else None
+        if name not in ("win_type", "win_select", "win_paste_rich", "win_uia_do") or not isinstance(res, dict) or not res.get("ok"):
+            return
+        if name == "win_uia_do" and "value" not in res:
+            return
+        t = res.get("target") or res.get("into") or {}
+        if not isinstance(t, dict) or t.get("secret"):
+            return
+        row: dict = {"tool": name, "window": w.caption(self.cur)[:40]}
+        for k in ("n", "kind", "label", "name"):
+            if t.get(k) not in (None, ""):
+                row[k] = t[k]
+        if name == "win_select":
+            for k in ("value", "checked"):
+                if k in t:
+                    row["before"] = t[k]
+            # 같은 칸을 이어서 고르면 화면을 훑을 때의 옛 값이 아니라 바로 앞에 고른 값이 이전 값이다
+            last = next((r for r in reversed(self._changes) if r.get("tool") == "win_select" and r.get("window") == row["window"]
+                         and "n" in row and r.get("n") == row["n"] and r.get("label") == row.get("label")), None)
+            if last is not None and last.get("after") is not None:
+                row["before"] = last["after"]
+            row["after"] = res.get("selected", res.get("checked", res.get("value")))
+        else:
+            if full is not None:
+                row["before"] = str(full)[:BEFORE_MAX]
+                if len(str(full)) > BEFORE_MAX:
+                    row["before_cut"] = True  # 이전 값이 더 길었다: 이 값으로는 끝까지 되돌릴 수 없다
+            elif "previous" in res:
+                row["before"] = res["previous"]
+            elif res.get("mode") in ("append", "cursor") or "note" in res:
+                row["appended"] = True
+            if "value" in res:
+                row["after"] = str(res["value"])[:200]
+        self._changes.append(row)
+        del self._changes[:-CHANGES_MAX]
+
+    def t_changes(self) -> dict:
+        rows = self._changes[-30:]
+        return {"changes": rows, "total": len(self._changes),
+                "note": "되돌리려면 그 칸에 before 값을 다시 넣거나 고릅니다(win_type replace=true, win_select). before가 없는 줄은 이전 값을 "
+                        "읽지 못했거나 원래 비어 있던 칸입니다. before_cut이 있으면 이전 값이 더 길어 끝까지 되돌릴 수 없으니 사용자에게 알립니다. "
+                        "되돌리기 전에 사용자에게 제안하세요."}
 
     def _restore_foreground(self, fg0: int, tin: int) -> bool:
         """호출 중 대상 프로그램이 맨 앞으로 나왔고 그 사이 사용자가 입력하지 않았으면 원래 맨 앞 창을 되돌린다."""
@@ -1053,6 +1205,9 @@ class GenericToolbox(ActionsMixin):
         if before:
             if replaced:
                 res["previous"] = before[:200]
+                res["_before"] = before  # 바꾼 값 기록(win_changes)에 길게 남긴다. 결과에는 싣지 않는다
+                if len(before) > 200:
+                    res["previous_more"] = "이전 값이 길어 앞부분만 보였습니다. 되돌릴 때는 win_changes의 before를 쓰세요."
             else:
                 res["note"] = "원래 있던 글에 이어 넣었습니다. 바꾸려던 것이면 replace=true로 다시 하세요."
 
@@ -1211,6 +1366,7 @@ class GenericToolbox(ActionsMixin):
         if saved is None:
             return _err("clipboard_in_use", "클립보드에 그림·파일 등 사용자 것이 있어 쓰지 않았습니다. 사용자에게 알려 주세요.")
         data = base64.b64decode(png_base64)
+        put = None
         try:
             with self._real_input():
                 if h and w.IsWindow(h):
@@ -1218,13 +1374,149 @@ class GenericToolbox(ActionsMixin):
                 self._refuse_secret_focus()
                 if not w.clipboard_put_image(data, str(mime)):
                     raise _Bad(_err("clipboard_busy", "클립보드를 쓸 수 없습니다(다른 프로그램이 사용 중이거나 그림 형식이 맞지 않음)."))
+                put = w.GetClipboardSequenceNumber()
                 w.chord(w.VK_CONTROL, ord("V"))
                 w.hands_down()
                 time.sleep(PASTE_WAIT)
         finally:
-            w.clipboard_put(saved)  # 사용자 클립보드를 되돌린다
+            if put is not None and w.GetClipboardSequenceNumber() == put:
+                w.clipboard_put(saved)  # 사용자 클립보드를 되돌린다(넣지 못했거나 그 사이 사용자가 다른 것을 복사했으면 건드리지 않는다)
         return {"pasted": True, "real": True, "bytes": len(data),
                 "hint": "붙은 그림은 win_screenshot으로 확인하세요(프로그램에 따라 그림을 받지 않을 수 있음)."}
+
+    def t_paste_rich(self, html: str = "", target=None, control=None, mode: str = "append", approval=None, real: bool = False,
+                     **_ignored) -> dict:
+        """서식 있는 글을 클립보드(HTML·RTF·일반 글)에 넣고 실제 Ctrl+V 한 번. 끝나면 사용자 클립보드를 되돌리고 다시 읽어 확인한다."""
+        from . import richclip as R
+
+        if mode not in ("append", "replace", "cursor"):
+            return _err("bad_args", "mode는 append, replace, cursor 중 하나입니다.")
+        if len(str(html or "")) > R.MAX_CHARS:
+            return _err("too_long", "한 번에 붙일 수 있는 내용은 약 %d자까지입니다. 나눠서 붙이세요." % R.MAX_CHARS)
+        clean, count, dropped = R.clean_html(html)
+        plain = R.to_text(clean)
+        if not plain.strip():
+            return _err("bad_args", "붙일 글이 없습니다(html에 허용한 태그와 글을 주세요).")
+        if not self.allow_paste:
+            return _err("paste_off", "설정에서 클립보드 붙여넣기가 꺼져 있습니다.")
+        if self._paste_blocked_here():
+            return _err("paste_blocked", "명령 창·원격 창에는 붙여넣지 않습니다.")
+        it = self._item_of(control, target, None if control is not None else TYPE_KINDS)
+        if it is not None:
+            if it.secret:
+                return _err("secret", "비밀번호 칸입니다.")
+            if it.kind not in TYPE_KINDS and it.kind not in ("custom", "other"):
+                return _err("wrong_kind", "글을 넣는 곳이 아닙니다(%s)." % it.kind, target=self._b(it))
+            h = it.h if it.via == "win" else 0
+        else:
+            if mode != "cursor" and not (self.last_point and self._last_point_win == self.cur):
+                return _err("no_target", "어디에 붙일지 알 수 없습니다. target(이름)이나 control(번호)을 주거나, 붙일 자리를 win_click으로 누른 뒤 "
+                                         "mode='cursor'로 다시 하세요.")
+            h, _ = self._key_target(None)
+            mode = "cursor"  # 누른 자리(지금 커서)에 붙인다
+        if self._secret_target(h) if h else False:
+            return _err("secret", "비밀번호 칸입니다.")
+        if not self.allow_real:
+            return _err("needs_foreground", "서식 붙여넣기(Ctrl+V)는 실제 키보드 입력이 필요합니다.", setting="allow_real_input", retry_real=True)
+        gate = self._session_gate(approval)
+        if gate:
+            return gate
+        before = self._rich_text(it, h)
+        saved = w.clipboard_snapshot()
+        if saved is None:
+            return _err("clipboard_in_use", "클립보드에 그림·파일 등 사용자 것이 있어 쓰지 않았습니다. 사용자에게 알려 주세요.")
+        items = [(w.RegisterClipboardFormatW("HTML Format"), R.cf_html(clean)),
+                 (w.RegisterClipboardFormatW("Rich Text Format"), R.to_rtf(clean)),
+                 (w.CF_UNICODETEXT, (plain.replace("\n", "\r\n") + "\0").encode("utf-16-le"))]
+        put = None  # 우리가 클립보드에 넣은 순번. 넣지 않았거나 그 뒤 사용자가 다른 것을 복사했으면 되돌리지 않는다
+        try:
+            with self._real_input():
+                if it is not None and it.via == "uia":
+                    if not self.uia.focus(it.elem):
+                        raise _Bad(_err("failed", "편집 영역에 커서를 두지 못했습니다. 붙일 자리를 win_click으로 누른 뒤 mode='cursor'로 다시 하세요.",
+                                        target=self._b(it)))
+                elif h and w.IsWindow(h):
+                    w.focus(h)
+                self._refuse_secret_focus()
+                watch = w.InputWatch(self.cur)
+                if mode == "replace":
+                    w.chord(w.VK_CONTROL, ord("A"))
+                elif mode == "append":
+                    w.chord(w.VK_CONTROL, w.VK_END)
+                w.hands_down()
+                watch.mark()
+                time.sleep(0.1)
+                if watch.interrupted():
+                    raise _Bad(_err("user_interrupted", "사용자가 입력을 시작해 붙이지 않았습니다."))
+                if not w.clipboard_put(items):
+                    raise _Bad(_err("clipboard_busy", "클립보드를 쓸 수 없습니다(다른 프로그램이 사용 중)."))
+                put = w.GetClipboardSequenceNumber()
+                w.chord(w.VK_CONTROL, ord("V"))
+                w.hands_down()
+                time.sleep(PASTE_WAIT)
+        finally:
+            if put is not None and w.GetClipboardSequenceNumber() == put:
+                w.clipboard_put(saved)  # 사용자 클립보드를 되돌린다
+        time.sleep(0.2)
+        res: dict = {"pasted": True, "real": True, "mode": mode, "chars": len(plain), "sent": {k: v for k, v in count.items() if v}}
+        if it is not None:
+            res["target"] = self._b(it)
+        if dropped:
+            res["dropped"] = dropped
+            if dropped.get("images"):
+                res["note"] = "바깥 주소의 그림은 넣지 않았습니다. 그림은 win_paste_image로 따로 붙이세요."
+        got = self._rich_text(it, h)
+        if got is None or len(got) >= RICH_READ_MAX - 100:
+            res["verified"] = None
+            res["hint"] = ("글이 길어 끝까지 읽지 못해 확인하지 못했습니다. " if got else "붙인 곳의 글을 읽을 수 없습니다. ") + "win_screenshot으로 확인하세요."
+            return res
+        res["value"] = got[:EDIT_MAX]
+        parts = R.chunks(clean)  # 줄·칸마다의 글(목록 기호·구분선·그림 자리는 편집기마다 달리 보여 견주지 않는다)
+        new, old = R.squash(got), R.squash(before or "")
+        there = R.in_order(new, parts)
+        stale = mode == "replace" and bool(old) and old not in "".join(parts) and old in new  # 전체 선택이 통하지 않아 이전 글이 남았다
+        if mode == "replace":
+            res["verified"] = there and not stale
+        else:
+            res["verified"] = there and (len(new) >= len(old) + sum(len(p) for p in parts) * 0.9 or not R.in_order(old, parts))
+        if mode == "replace" and before:
+            self._note_previous(res, before, True)
+        if stale:
+            res["warning"] = "전체를 바꾸려 했지만 이전 글이 남아 있습니다(이 칸은 전체 선택이 통하지 않을 수 있습니다). 내용을 확인하세요."
+            return res
+        if not res["verified"]:
+            res["warning"] = "붙인 뒤 읽은 글에 넣은 글이 그대로 있지 않습니다. 이 칸이 붙여넣기를 받지 않거나 일부만 받았을 수 있습니다. 내용을 확인하세요."
+            return res
+        if it is not None and it.via == "uia":
+            shape = self.uia.shape(it.elem)
+            if shape.get("complete") and any(shape.get(k) for k in ("items", "tables", "links", "headings")):
+                res["structure"] = {k: shape[k] for k in ("items", "tables", "links", "headings") if shape.get(k)}
+                lost = [k for k, name in (("items", "목록 항목"), ("tables", "표"), ("headings", "제목")) if count.get(k) and not shape.get(k)]
+                if lost and mode == "replace":
+                    res["format_lost"] = lost
+                    res["warning"] = "글자는 들어갔지만 일부 서식(%s)이 남지 않았습니다. 이 편집기가 그 서식을 받지 않을 수 있습니다." % ", ".join(lost)
+        if "structure" not in res:
+            res["hint"] = "글자는 확인했습니다. 서식(제목·목록·표)이 남았는지는 이 프로그램에서 읽을 수 없으니 필요하면 win_screenshot으로 확인하세요."
+        return res
+
+    def _rich_text(self, it, h: int) -> str | None:
+        """붙이는 곳의 지금 글(확인용). 읽을 수 없으면 None."""
+        try:
+            if it is not None and it.via == "uia":
+                st = self.uia.state(self.uia.value_owner(it.elem))
+                if st.get("secret"):
+                    return None
+                if "value" in st:
+                    return _lines(st["value"])
+                return _lines(self.uia.text(self.cur, element=None, max_chars=RICH_READ_MAX).get("text", "")) if it.kind == "document" else None
+            if h and h != self.cur:
+                got = self._edit_lines(h)
+                cls = _norm_class(w.class_name(h))
+                # 글을 돌려주지 않는 창(그리기 판 등)의 빈 글은 '비었다'가 아니라 '읽을 수 없다'이다
+                return got if got or cls.startswith(("Edit", "RICHEDIT", "RichEdit")) or "TextBox" in cls else None
+        except Exception:  # noqa: BLE001
+            return None
+        return None
 
     # ------------------------------------------------------------ 스크롤
     def t_scroll(self, direction: str = "down", element=None, control=None, pages: int = 1) -> dict:
@@ -1313,6 +1605,18 @@ class GenericToolbox(ActionsMixin):
             need = self._need(approval, act, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % shown)
             if need:
                 return need
+        rich_err = _err("rich_editor", "서식 편집 영역에는 값 쓰기를 하지 않습니다(서식이 사라지고 프로그램이 바뀐 줄 모릅니다). "
+                                       "win_type이나 win_paste_rich를 쓰세요.")
+        chrome = action == "set" and self._chromium()
+        old_value = None
+        if action == "set":
+            try:
+                st = self.uia.state(self.uia.value_owner(elem))
+                old_value = None if st.get("secret") else _lines(st["value"]) if "value" in st else None
+            except Exception:  # noqa: BLE001
+                old_value = None
+            if chrome and self.uia.has_inner(elem):
+                return rich_err
         before = set(self._raw_windows())
         if action in ("click", "select"):
             self._defer_if_user_active()
@@ -1320,8 +1624,25 @@ class GenericToolbox(ActionsMixin):
             res = self.uia.do(element, action, text)
         except UiaError as e:
             return _err("uia", str(e))
+        inner = False
+        for _ in range(4 if chrome and text else 0):  # 크롬 엔진은 화면 정보를 조금 늦게 고친다
+            inner = self.uia.has_inner(elem)
+            if inner:
+                break
+            time.sleep(0.1)
+        if inner:  # 비어 있어 몰랐는데 넣고 보니 서식 편집 영역이다: 넣은 글을 지우고 알린다
+            try:
+                self.uia.do(element, "set", "")
+            except UiaError:
+                pass
+            return rich_err
         time.sleep(0.3)
         res["label"] = label
+        if action == "set" and res.get("ok", True):
+            res["target"] = {"kind": "edit", "label": (real_name or label)[:60]}
+            res["value"] = str(text)[:EDIT_MAX]
+            if old_value:
+                res["previous"], res["_before"] = old_value[:200], old_value
         self._adopt(set(self._raw_windows()) - before)
         if set(self._other_windows()) - before:
             res["hint"] = "새 창이 열렸을 수 있습니다. win_windows로 확인하세요."

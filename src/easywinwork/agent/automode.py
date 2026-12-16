@@ -57,7 +57,8 @@ def always_ask(action: str, mapped: bool, external_seen: bool, label: str = "") 
         return "보기만 → 조작 권한 바꾸기"
     if mapped and not action.startswith(("win_session:", "web_session:")):
         return "화면 지도에서 위험으로 표시한 단추"
-    if external_seen and SEND_WORDS.search(label or action):
+    # 파일 올리기도 내보내는 일이다. 파일 받기도 주소(쿼리)에 실은 글을 그 서버로 보낸다
+    if external_seen and (SEND_WORDS.search(label or action) or action.startswith(("web_upload:", "web_download:"))):
         return "외부 내용을 읽은 뒤의 전송·게시"
     return ""
 
