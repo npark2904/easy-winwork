@@ -196,6 +196,8 @@ ApplicationWindow {
     }
     MapEditorDialog { id: mapEditor; objectName: "mapEditor" }
     PreviewPopup { id: preview }
+    EditBackupDialog { id: backupDlg; objectName: "editBackupDlg" }   // 요청 끝 줄의 "편집 전 백업 [보기]"(4차 F9)
+    Connections { target: controller; function onEditBackupReady(m) { backupDlg.show(m) } }
 
     Dialog {
         id: linkDlg

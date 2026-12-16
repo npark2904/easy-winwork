@@ -169,3 +169,7 @@ def test_real_window_watch_lists_open_windows():
 
 def test_convenience_features():
     run("convenience", timeout=240)
+
+
+def test_edit_backup_view_copy_and_restore_button_states():
+    run("edit_backup")

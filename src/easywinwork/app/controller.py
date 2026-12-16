@@ -186,6 +186,9 @@ class ChatController(QObject):
     authChanged = Signal()
     _authDone = Signal(object)
     previewReady = Signal("QVariantMap")
+    editBackupReady = Signal("QVariantMap")  # 편집 전 백업 보기 창(4차 F9)
+    editBackupState = Signal(str, bool, str)  # (백업 이름, 자동 되돌리기를 할 수 있나, 못 하는 이유)
+    editBackupRestored = Signal(str, "QVariantMap")  # (백업 이름, {ok, same, diffs, message})
     pickingChanged = Signal()
     quitRequested = Signal()
     systemDarkChanged = Signal()
@@ -283,6 +286,7 @@ class ChatController(QObject):
         self._need_seed = False  # 다음 요청은 새 AI 연결: CLI 이어받기로 잇고, 안 되면 이전 대화 글을 참고용으로 붙인다
         self._cli_ref: dict | None = None  # 지금 대화의 AI(CLI) 쪽 대화 번호 {"provider", "id"}: 이어받기(resume)에 쓴다(R2)
         self._turn_tools = 0  # 이번 요청에서 시작한 도구 수(이어받기가 실패했을 때 다시 보내도 되는지 판단)
+        self._turn_backups: list[dict] = []  # 이번 요청에서 만든 편집 전 백업(요청 끝 줄의 [보기], F9)
         self._started_pump = False
         self._browser_rows: list[dict] = []  # 내 브라우저 연결 상태(설정 안내·마법사가 읽는다)
         self._web_access: dict[int, str] = {}  # 연결을 기다리는 창 → 연결한 뒤의 권한(없으면 조작)
@@ -909,6 +913,8 @@ class ChatController(QObject):
                         self._store.set_cli_session(self._conv_id, ref)
                     except Exception:  # noqa: BLE001 - 저장을 못 해도 대화는 계속된다(다음에 대화 글로 잇는다)
                         pass
+        elif k == "edit_backup":  # 실행층이 편집 전 백업을 만들었다(F9): 요청 끝 줄에 [보기]로 붙인다
+            self._turn_backups.append({"id": str(d.get("id", "")), "title": " ".join(str(d.get("title") or "").split())[:40]})
         elif k == E.ERROR:
             self._end_progress()
             self._add(kind="error", text=d.get("text", ""))
@@ -937,7 +943,7 @@ class ChatController(QObject):
                 models = d.get("models") or []
                 if models:  # 답변마다 어느 모델이 처리했는지 작게 표시(정밀로 이어갔으면 둘 다)
                     txt += " · 모델 " + " → ".join(model_label(m) for m in models)
-                self._add(kind="footer", text=txt)
+                self._add(kind="footer", text=txt, backups=self._take_backups())
                 if self.usage is not None:
                     try:
                         by_model = d.get("by_model") or {providers.current_models(self.settings)[0]: t}
@@ -1165,6 +1171,7 @@ class ChatController(QObject):
             self.preciseChanged.emit()
         self._stop_turn = False  # 이 요청에 대한 중지 표시(연결 중에 눌러도 보내지 않게)
         self._turn_tools = 0
+        self._turn_backups = []
         self._turn_t0, self._req_meta, self._quiet_secs = time.time(), None, 0
         self._refresh_activity()
         self.core.put(("turn", req, imgs, seed, precise, resume))
@@ -1291,6 +1298,8 @@ class ChatController(QObject):
         self._msg_text.clear()
         self._end_progress()
         self._close_open_steps()
+        if self._turn_backups:  # 사용량 소식 없이 끝났어도(중지·오류) 편집 전 백업의 [보기]는 남긴다
+            self._add(kind="footer", text="", backups=self._take_backups())
         if self._live_usage is not None:  # 사용량 소식 없이 끝남(중지·오류): 처리 중 줄을 지운다
             self._live_usage = None
             self.usageChanged.emit()
@@ -2692,6 +2701,85 @@ class ChatController(QObject):
             if not qi.isNull():
                 out["imageId"] = self.images.put(qi)
         self.previewReady.emit(out)
+
+    # ----------------------------------------------------------------- 편집 전 백업(4차 F9)
+    def _take_backups(self) -> list[dict]:
+        out, self._turn_backups = self._turn_backups, []
+        return out
+
+    def _backup_record(self, bid: str) -> dict | None:
+        ex = self.session.execu
+        try:
+            rec = ex.edit_backup_record(bid) if ex is not None else None
+        except Exception:  # noqa: BLE001
+            rec = None
+        if rec is None:
+            self.toast.emit("편집 전 백업이 없습니다(대화를 바꾸면 지워집니다).")
+        return rec
+
+    @Slot(str)
+    def openEditBackup(self, bid: str) -> None:
+        """요청 끝 줄의 [보기]: 원래 글(걸러 낸 서식)을 보기 창에 싣고, 자동 되돌리기를 할 수 있는지 뒤에서 알아본다."""
+        from ..agent.editbackup import preview_html
+
+        rec = self._backup_record(bid)
+        if rec is None:
+            return
+        html, cut = preview_html(str(rec.get("html") or ""))
+        self.editBackupReady.emit({"id": bid, "title": str(rec.get("title") or ""), "url": str(rec.get("url") or ""),
+                                   "created": str(rec.get("created") or ""), "window": str(rec.get("window") or ""),
+                                   "html": html, "cut": cut, "chars": len(str(rec.get("text") or ""))})
+        self.checkEditBackup(bid)
+
+    @Slot(str)
+    def checkEditBackup(self, bid: str) -> None:
+        ex = self.session.execu
+
+        def work():
+            try:
+                st = ex.edit_backup_state(bid) if ex is not None else {"ready": False, "why": "백업이 없습니다."}
+            except Exception as e:  # noqa: BLE001
+                st = {"ready": False, "why": "확인하지 못했습니다: %s" % e}
+            self.editBackupState.emit(bid, bool(st.get("ready")), str(st.get("why") or ""))
+        threading.Thread(target=work, daemon=True, name="eww-backup-check").start()
+
+    @Slot(str)
+    def copyEditBackup(self, bid: str) -> None:
+        """[복사]: 걸러 낸 서식과 글을 함께 클립보드에(사용자가 직접 붙여 넣어 되돌릴 수 있게)."""
+        from PySide6.QtCore import QMimeData
+
+        from ..agent.editbackup import copy_formats
+
+        rec = self._backup_record(bid)
+        if rec is None:
+            return
+        html, text = copy_formats(str(rec.get("html") or ""), str(rec.get("text") or ""))
+        md = QMimeData()
+        md.setHtml(html)
+        md.setText(text)
+        QGuiApplication.clipboard().setMimeData(md)
+        self.toast.emit("편집 전 내용을 복사했습니다(서식과 글). 편집기에 붙여 넣으면 됩니다.")
+
+    @Slot(str)
+    def restoreEditBackup(self, bid: str) -> None:
+        """[자동 되돌리기]: 사용자가 직접 누른 명령이라 AI를 거치지 않고 승인 카드도 없다. AI가 작업 중이면 하지 않는다."""
+        ex = self.session.execu
+        if ex is None or self._busy:
+            self.editBackupRestored.emit(bid, {"ok": False, "message": "AI가 작업 중입니다. 끝난 뒤에 누르세요."})
+            return
+
+        def work():
+            try:
+                st = ex.edit_backup_state(bid)
+                if not st.get("ready"):
+                    out = {"ok": False, "message": str(st.get("why") or "되돌릴 수 없습니다.")}
+                else:
+                    self.session.resume_workers()  # 새 요청처럼: 앞서 누른 중지가 사용자의 되돌리기를 막지 않게
+                    out = ex.restore_edit_backup(bid)
+            except Exception as e:  # noqa: BLE001
+                out = {"ok": False, "message": "되돌리지 못했습니다: %s" % e}
+            self.editBackupRestored.emit(bid, out)
+        threading.Thread(target=work, daemon=True, name="eww-backup-restore").start()
 
     # ----------------------------------------------------------------- 패널·기록 내보내기
     @Slot()

@@ -119,7 +119,7 @@ class BlockModel(QAbstractListModel):
 
 
 CHAT_ROLES = ["kind", "text", "blocks", "cardId", "state", "summary", "payload", "steps", "attachments",
-              "streaming", "level", "expanded", "msgId", "imageId", "action"]
+              "streaming", "level", "expanded", "msgId", "imageId", "action", "backups"]
 
 
 class ImageStore(QQuickImageProvider):

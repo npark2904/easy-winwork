@@ -112,7 +112,7 @@ class BrowserWindowClient:
         self.shared, self.window = shared, int(window)
 
     def request(self, method: str, **params):
-        if method == "call_tool":
+        if method in ("call_tool", "web_edit"):
             params["window"] = self.window
         return self.shared.request(method, **params)
 

@@ -7,7 +7,8 @@
  * 모든 함수는 JSON으로 보낼 수 있는 값만 돌려준다: { ok: true, ... } 또는 { ok: false, error: { code, message } }.
  */
 (() => {
-  if (globalThis.__eww && globalThis.__eww.version >= 11) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
+  if (globalThis.__eww && globalThis.__eww.version >= 12) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
+  const PAGE_ID = Math.random().toString(36).slice(2, 10); // 이 부품을 올린 페이지 하나의 표(다시 불러오면 번호가 처음부터라 같은 번호가 다른 요소일 수 있다)
   const refOf = new WeakMap(); // 요소 → 번호(같은 요소는 다시 훑어도 같은 번호)
   const byRef = new Map(); // 번호 → WeakRef(요소)
   let nextRef = 1;
@@ -586,6 +587,9 @@
     if (!isRich(el)) return err("not_rich", "서식 있는 편집 영역(contenteditable)이 아닙니다. 일반 입력칸에는 web_fill을 쓰세요.");
     const html = String(args.html == null ? "" : args.html);
     if (html.length > 40000) return err("too_long", "한 번에 넣을 수 있는 내용은 약 4만 자까지입니다. 나눠서 넣으세요.");
+    return richInsert(el, html, args);
+  }
+  async function richInsert(el, html, args) { // 넣는 길 하나: AI의 web_insert_rich와 사용자의 [자동 되돌리기](edit_restore)가 같이 쓴다
     const frag = sanitize(html);
     const pics = frag.querySelectorAll("img,svg").length;
     const want = norm(frag.querySelectorAll("svg").length ? Array.from(frag.childNodes).filter((c) => !(c.tagName && c.tagName.toLowerCase() === "svg")).map((c) => c.textContent).join("") : frag.textContent);
@@ -1718,7 +1722,81 @@
     }
   }
 
+  // ---- 편집 전 백업(F9): 실행층이 AI의 첫 쓰기 직전에 부르고, 사용자의 [자동 되돌리기]가 되돌린다 ----------------
+  // AI 도구가 아니다(워커가 따로 부른다). 입력칸의 값은 담지 않는다(비밀번호 칸 포함): 구조만.
+  const BACKUP_MAX = 1000000;
+  function editRoot(el) { // 글쓰기 영역의 뿌리: 위로 올라가며 글쓰기 가능한 가장 바깥 요소(디자인 모드 문서면 본문)
+    if (!el || el.nodeType !== 1 || !isRich(el)) return null;
+    let r = el;
+    while (r.parentElement && r.parentElement.isContentEditable) r = r.parentElement;
+    if (r.tagName === "HTML") r = r.ownerDocument.body;
+    return r;
+  }
+  function editRoots() { // 보이는 글쓰기 영역 뿌리들(같은 출처 iframe 안까지)
+    const out = [];
+    for (const { doc } of allDocs().docs) {
+      const list = deepAll(doc, "[contenteditable='true'],[contenteditable='']");
+      if (doc.designMode === "on" && doc.body) list.push(doc.body);
+      for (const el of list) { const r = editRoot(el); if (r && visible(r) && !out.includes(r)) out.push(r); }
+    }
+    return out;
+  }
+  function pickEditRoot(args) {
+    if (args.ref != null) return editRoot(lookup(args.ref));
+    const a = deepActive();
+    const r = a && a.nodeType === 1 && isRich(a) ? editRoot(a) : null;
+    if (r || !args.any) return r;
+    let best = null, size = 0; // 코드 실행(web_run): 글자 커서가 편집기에 없으면 가장 큰 글쓰기 영역
+    for (const c of editRoots()) { const b = c.getBoundingClientRect(), s = b.width * b.height; if (s > size) { best = c; size = s; } }
+    return best;
+  }
+  function edit_backup(args = {}) {
+    const root = pickEditRoot(args);
+    if (!root) return { ok: true, none: true };
+    const ref = ensureRef(root), key = PAGE_ID + ":" + ref;
+    if ((args.known || []).map(String).includes(key)) return { ok: true, key, known: true };
+    if (isSecret(root)) return { ok: false, key, error: { code: "secret", message: "비밀번호 칸은 백업하지 않습니다." } };
+    const copy = root.cloneNode(true);
+    for (const f of copy.querySelectorAll("input,textarea,select,option")) { // 입력칸의 값은 빼고 구조만(비밀번호 칸 포함)
+      f.removeAttribute("value"); f.removeAttribute("checked"); f.removeAttribute("selected");
+      if (f.tagName === "TEXTAREA") f.textContent = "";
+    }
+    const base = root.ownerDocument.baseURI;
+    for (const [sel, at] of [["a[href]", "href"], ["img[src]", "src"]]) { // 상대 주소는 절대 주소로(되돌릴 때 걸러 내기가 http·https만 남긴다)
+      for (const x of copy.querySelectorAll(sel)) {
+        try { const u = new URL(x.getAttribute(at), base); if (/^https?:$/.test(u.protocol)) x.setAttribute(at, u.href); } catch (e) { /* 그대로 */ }
+      }
+    }
+    const html = copy.innerHTML;
+    if (html.length > BACKUP_MAX) return { ok: false, key, error: { code: "too_big", message: "편집 영역이 너무 커서(" + html.length + "자) 백업하지 않았습니다." } };
+    return { ok: true, key, ref, page_id: PAGE_ID, html, text: plainLines(root), structure: structureOf(root), url: location.href,
+      title: trim(document.title, 120), frame: frameOf(root), label: labelOf(root) };
+  }
+  async function edit_restore(args = {}) {
+    let root = args.page_id === PAGE_ID && args.ref != null ? editRoot(lookup(args.ref)) : null;
+    if (!root) { // 다시 불러왔거나 편집기가 다시 그려졌다: 글쓰기 영역이 하나뿐일 때만 그것으로
+      const all = editRoots();
+      if (all.length !== 1) return err("no_editor", all.length ? "편집 영역이 여럿이라 어느 것인지 확실하지 않습니다." : "편집 영역을 찾지 못했습니다(편집을 닫았을 수 있습니다).");
+      root = all[0];
+    }
+    if (!visible(root)) return err("not_visible", "편집 영역이 화면에 보이지 않습니다.");
+    const html = String(args.html == null ? "" : args.html);
+    const frag = sanitize(html);
+    if (!norm(frag.textContent) && !frag.querySelector("img,svg")) { // 편집 전이 빈 영역이었다: 비운다
+      const doc = root.ownerDocument, sel = (doc.defaultView || window).getSelection(), r = doc.createRange();
+      root.focus(); r.selectNodeContents(root); sel.removeAllRanges(); sel.addRange(r);
+      try { doc.execCommand("delete"); } catch (e) { /* 아래에서 비움 */ }
+      if (norm(root.textContent) || root.querySelector("h1,h2,h3,h4,h5,h6,li,table,img,svg,pre,blockquote")) root.replaceChildren(); // 빈 제목·목록 상자도 남기지 않는다
+      await sleep(150);
+      return { ok: true, method: "clear", text: plainLines(root), structure: structureOf(root), url: location.href };
+    }
+    const res = await richInsert(root, html, { mode: "replace", check_structure: false });
+    if (!res.ok) return res;
+    await sleep(200);
+    return { ok: true, method: res.method, text: plainLines(root), structure: structureOf(root), url: location.href };
+  }
+
   globalThis.__eww = { snapshot, text, fill, select, check, click, press, insert_rich, focus_info, type_sim, mouse_sim, view_info,
     blocks, delete_block, paste_image, replace_text, outline, read_blocks, file_info, node, fetch_file, pic_original, pic_prepare, pic_restore,
-    version: 11 };
+    edit_backup, edit_restore, version: 12 };
 })();

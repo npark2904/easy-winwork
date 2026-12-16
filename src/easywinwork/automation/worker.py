@@ -296,6 +296,17 @@ class Worker:
 
         return detect_adapter(int(hwnd))
 
+    def m_web_edit(self, op, args=None, window=None):
+        """편집 전 백업(4차 F9): 실행층의 백업과 사용자가 누른 [자동 되돌리기]. AI 도구 목록에는 없다(call_tool로는 못 부른다)."""
+        with self.lock:
+            if window is not None:
+                web = self.browser_webs.get(int(window))
+            else:
+                web = self.web if self.mode == "web" else None
+            if web is None:
+                return {"ok": False, "error": {"code": "no_window", "message": "그 브라우저 창은 더 이상 웹 모드로 연결돼 있지 않습니다."}}
+            return web.edit(str(op), args or {})
+
     def m_call_tool(self, name, args=None, window=None):
         with self.lock:
             if window is not None:  # 연결을 함께 쓰는 내 브라우저: 어느 창의 도구인지

@@ -2628,6 +2628,111 @@ def s_hidden_windows(tmp):
     ctl.shutdown()
 
 
+def s_edit_backup(tmp):
+    """4차 F9: 웹 편집기에 처음 쓰기 전에 실행층이 만든 백업이 요청 끝 줄에 '편집 전 백업 [보기]'로 한 번 붙고,
+    보기 창은 걸러 낸 미리보기·[복사]·[자동 되돌리기]를 보인다. 되돌리기 단추는 AI가 작업 중이거나 탭이 닫혔으면 꺼진다."""
+    import threading
+
+    from PySide6.QtCore import QMetaObject, QObject, Qt
+    from PySide6.QtGui import QGuiApplication
+
+    from easywinwork.agent import attach_store as S
+    from test_multi_window import CAT
+
+    gui, ctl = make_gui(tmp)
+
+    class WebClient:
+        def __init__(self):
+            self.tab_open, self.restored, self.backups = True, [], 0
+
+        def request(self, method, **p):
+            if method == "issue_approval":
+                return {"token": "t"}
+            assert method == "web_edit", method
+            a = p.get("args") or {}
+            if p["op"] == "backup":
+                if a.get("known"):
+                    return {"ok": True, "key": "pg:3", "known": True}
+                self.backups += 1
+                return {"ok": True, "key": "pg:3", "tab": 4, "ref": 3, "page_id": "pg", "url": "http://wiki.test/edit", "title": "회의 기록 - 위키",
+                        "html": '<h2>회의 기록</h2><p onclick="bad()">원래 글 <img src="https://x.test/a.png" alt="도표"></p><script>bad()</script>',
+                        "text": "회의 기록\n원래 글", "structure": {"images": 1}}
+            if p["op"] == "check":
+                return {"ok": True, "ready": self.tab_open, "why": "" if self.tab_open else "그 탭이 닫혔습니다."}
+            if p["op"] == "restore":
+                self.restored.append(a)
+                return {"ok": True, "same": True, "diffs": []}
+            raise AssertionError(p["op"])
+
+        def call_tool(self, name, **a):
+            return {"ok": True, "verified": True}
+
+    wc = WebClient()
+    t = Target("위키 — chrome", wc, "웹", generic=True, web=True)
+    ex = ToolExecutor([t], ctl.io, catalogs=CAT)
+    ex.store = S.AttachmentStore(tmp / "work")
+    ctl.session.targets = [t]
+    ctl.session.execu = ex
+    hold = threading.Event()
+
+    async def script(r, text, images):
+        ex.begin_request()
+        await asyncio.to_thread(ex.run, "web_insert_rich", {"ref": 3, "html": "<p>AI 글</p>"})
+        await asyncio.to_thread(ex.run, "web_replace_text", {"ref": 3, "block": 1, "find": "원래", "replace": "바뀐"})
+        await asyncio.to_thread(hold.wait, 20)
+        ex.end_request()
+        ctl.io.event(Event("usage", {"turn": Usage(100, 0, 0, 10), "total": Usage(), "num_turns": 1}))
+
+    runner = FakeRunner(script)
+    ctl.session.make_runner = lambda stream=True, **kw: runner
+    ctl.send("본문을 고쳐 줘")
+    pump(lambda: len(ex.edit_backups()) == 1 and ctl._turn_backups, 10, "백업 하나")
+    bid = ex.edit_backups()[0]["id"]
+    dlg = gui.window.findChild(QObject, "editBackupDlg")
+    restore = gui.window.findChild(QObject, "editBackupRestore")
+    why = gui.window.findChild(QObject, "editBackupWhy")
+    # AI가 작업 중: 보기는 되지만 자동 되돌리기는 꺼진다
+    ctl.openEditBackup(bid)
+    pump(lambda: dlg.property("opened") is True and dlg.property("checking") is False, 5, "보기 창")
+    assert restore.property("enabled") is False and "AI가 작업 중" in why.property("text"), why.property("text")
+    hold.set()
+    pump(lambda: not ctl.busy, 10, "요청 끝")
+    QMetaObject.invokeMethod(dlg, "close")
+    pump(lambda: dlg.property("visible") is False, 5, "닫힘")
+    foots = [it for it in ctl.chat.items if it["kind"] == "footer"]
+    assert len(foots) == 1 and [b["id"] for b in foots[0]["backups"]] == [bid], foots  # 두 번 고쳤어도 백업은 하나
+    assert wc.backups == 1
+    for _ in range(20):
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    btn = _find_item(gui.window.contentItem(), "backupView")
+    assert btn is not None and btn.isVisible() and btn.property("text") == "보기"
+    _click_item(gui, btn)
+    pump(lambda: dlg.property("opened") is True and restore.property("enabled") is True, 5, "되돌리기 단추 켜짐")
+    preview = gui.window.findChild(QObject, "editBackupPreview")
+    shown = preview.property("text")
+    assert "원래 글" in shown and "[그림: 도표]" in shown, shown  # 바깥 주소 그림은 불러오지 않고 글로
+    for bad in ("bad()", "x.test", "onclick", "<script"):
+        assert bad not in shown, bad
+    shot(gui, "edit_backup")
+    QMetaObject.invokeMethod(gui.window.findChild(QObject, "editBackupCopy"), "click", Qt.ConnectionType.DirectConnection)
+    md = QGuiApplication.clipboard().mimeData()
+    assert md.hasHtml() and "<h2>회의 기록</h2>" in md.html() and "script" not in md.html() and md.text() == "회의 기록\n원래 글"
+    QMetaObject.invokeMethod(restore, "click", Qt.ConnectionType.DirectConnection)
+    res = gui.window.findChild(QObject, "editBackupResult")
+    pump(lambda: res.property("visible") is True and dlg.property("restoring") is False, 10, "되돌림 결과")
+    assert len(wc.restored) == 1 and wc.restored[0]["url"] == "http://wiki.test/edit" and "<h2>회의 기록</h2>" in wc.restored[0]["html"]
+    assert ctl.chat.items[-1]["kind"] == "footer"  # 되돌리기는 AI를 거치지 않는다(새 요청·승인 카드 없음)
+    assert not any(it["kind"] == "approve" for it in ctl.chat.items) and len(runner.seen) == 1
+    # 탭이 닫혔으면 단추를 끄고 이유를 적는다(보기·복사는 그대로)
+    wc.tab_open = False
+    ctl.checkEditBackup(bid)
+    pump(lambda: restore.property("enabled") is False and "탭이 닫혔습니다" in why.property("text"), 5, "탭 닫힘")
+    assert gui.window.findChild(QObject, "editBackupCopy").property("enabled") is True
+    check_qml(gui)
+    ctl.shutdown()
+
+
 if __name__ == "__main__":
     tmp = Path(tempfile.mkdtemp(prefix="eww-ui-"))
     globals()["s_" + SCEN](tmp)

@@ -50,6 +50,11 @@ QtObject {
     readonly property int fsSmall: Math.round(12 * scale)
     readonly property int fsTitle: Math.round(16 * scale)
     readonly property string stepFamily: p.stepMono ? monoFamily : fontFamily
+    // 간격(4의 배수, DESIGN.md 3장). 새 화면은 숫자 대신 이것을 쓴다
+    readonly property int gapXs: 4
+    readonly property int gapS: 8
+    readonly property int gapM: 12
+    readonly property int gapL: 16
 
     readonly property color bg: p.bg
     readonly property color panel: p.panel

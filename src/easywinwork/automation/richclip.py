@@ -25,14 +25,16 @@ _IMPLIED = {"td": ({"td", "th"}, {"tr", "table"}), "th": ({"td", "th"}, {"tr", "
             "li": ({"li"}, {"ul", "ol"})}
 _LINK_OK = re.compile(r"^(https?://|mailto:)", re.I)
 _IMG_OK = re.compile(r"^data:image/(png|jpeg|gif);base64,[A-Za-z0-9+/=\s]+$", re.I)
+_WEB_IMG = re.compile(r"^https?://[^\s\"'<>]+$", re.I)
 MAX_CHARS = 200_000
 
 
 class _Cleaner(HTMLParser):
     """허용한 태그·속성만 남긴 HTML과, 구조를 센 숫자를 만든다."""
 
-    def __init__(self):
+    def __init__(self, web_images: bool = False):
         super().__init__(convert_charrefs=True)
+        self.web_images = web_images  # 그림의 http·https 주소도 남기나(편집 전 백업을 복사할 때: 사용자의 원래 그림 주소)
         self.out: list[str] = []
         self.skip = 0  # 버리는 태그 안에 있는 깊이
         self.open: list[str] = []
@@ -71,13 +73,13 @@ class _Cleaner(HTMLParser):
             self.count["links"] += 1
         elif tag == "img":
             src = (a.get("src") or "").strip()
-            if not _IMG_OK.match(src):
+            if not (_IMG_OK.match(src) or (self.web_images and _WEB_IMG.match(src))):
                 self.dropped["images"] += 1
                 alt = (a.get("alt") or "").strip()
                 if alt:
                     self.out.append(_html.escape("[그림: %s]" % alt[:80]))
                 return
-            keep = ' src="%s"' % re.sub(r"\s+", "", src)
+            keep = ' src="%s"' % _html.escape(re.sub(r"\s+", "", src), quote=True)
             if a.get("alt"):
                 keep += ' alt="%s"' % _html.escape(a["alt"][:200], quote=True)
             self.count["images"] += 1
@@ -132,10 +134,11 @@ class _Cleaner(HTMLParser):
         return "".join(self.out)
 
 
-def clean_html(src: str) -> tuple[str, dict, dict]:
-    """→ (허용한 것만 남긴 HTML, 구조 수, 버린 것의 수)."""
-    c = _Cleaner()
-    c.feed(str(src or "")[:MAX_CHARS])
+def clean_html(src: str, web_images: bool = False, limit: int = MAX_CHARS) -> tuple[str, dict, dict]:
+    """→ (허용한 것만 남긴 HTML, 구조 수, 버린 것의 수). web_images면 그림의 http·https 주소도 남긴다(기본은 버림).
+    limit: 읽을 원문 글자 수 상한(편집 전 백업은 더 길게)."""
+    c = _Cleaner(web_images)
+    c.feed(str(src or "")[:limit])
     c.close()
     return c.result(), c.count, {k: v for k, v in c.dropped.items() if v}
 

@@ -238,6 +238,8 @@ def _log_quick(rec: dict) -> None:
 
 
 XL_BACKUP_TOOLS = {"xl_write", "xl_run", "xl_plan", "com_run", "com_plan"}  # 실행 전에 사본을 뜨는 엑셀 도구: 사본 폴더는 실행층이 정한다(AI 인자는 무시)
+# 편집 전 백업(4차 F9): 웹 글쓰기 영역에 쓸 수 있는 도구. 한 요청에서 그 영역에 처음 쓰기 직전에 실행층이 백업을 시킨다(글쓰기 영역이 아니면 하지 않음)
+WEB_EDIT_TOOLS = {"web_type", "web_fill", "web_press", "web_insert_rich", "web_replace_text", "web_delete_block", "web_paste_image", "web_run"}
 # 값을 첨부 결과 파일에서 직접 가져와 입력하는 도구(value 대신 ref). 값이 AI를 거치지 않아 옮겨 적다 틀리지 않는다.
 REF_TOOLS = {"set_field", "set_fields", "set_dialog_field", "propose_plan"}
 # set_field 말고 칸 값을 바꾸는 도구 → 값이 든 인자. 일괄 승인 대조에 넣는다(값이 승인된 행과 같아야 통과)
@@ -309,6 +311,9 @@ class ToolExecutor:
         self.runner = None  # PythonRunner(제한 실행기)
         self.allow_code = True  # 설정: 첨부 코드 실행 허용
         self.backup_dir: str | None = None  # 엑셀 쓰기·코드 실행 전에 통합 문서 사본을 두는 폴더(대화 작업 폴더 안). 없으면 임시 폴더
+        self._edit_seen: set[tuple[str, str]] = set()  # 편집 전 백업(F9): 이번 요청에 백업했거나 시도한 (창, 편집 영역). 요청마다 비움
+        self._edit_note: list[str] = []  # 사용자가 [자동 되돌리기]로 되돌린 것: 다음 요청 앞에 한 번 알린다
+        self._in_request = False  # 요청 처리 중(AI 작업 중)에는 [자동 되돌리기]를 하지 않는다
         self.plan_first = False  # 설정: 바꾸는 작업은 먼저 계획 승인(시스템 프롬프트에 반영)
         # 모델 계층화(N3): 요청 하나 동안 어려움 신호를 세고, 기준을 넘으면 정밀 모델로 이어갈지 묻는다. 전환 자체는 Runner가 한다(escalate_cb).
         self.escalation = EscalationMonitor()
@@ -455,6 +460,9 @@ class ToolExecutor:
         if self.remind_ask:  # 지난 답변이 글로 보기를 늘어놓았음(화면이 단추로 바꿈, F19): 이번 한 번만 짧게 다시 알린다
             self.remind_ask = False
             text = text + "\n\n" + REMIND_ASK
+        if self._edit_note:  # 사용자가 [자동 되돌리기]로 편집기를 되돌렸다(F9): AI가 아는 편집기 내용이 달라졌다
+            text = "\n".join(self._edit_note) + "\n\n" + text
+            self._edit_note = []
         if self._stopped_prev:  # 직전 요청을 사용자가 중지했다(G2): CLI가 주는 '이어받기' 알림만 보고 그 일을 이어 하지 않게
             self._stopped_prev = False
             from .liveness import STOP_NOTE
@@ -649,6 +657,8 @@ class ToolExecutor:
     def begin_request(self, precise: bool = False) -> None:
         """사용자 요청 하나가 시작될 때 Runner가 부른다. 어려움 신호 세기를 0으로 되돌린다(정밀 모델로 시작했으면 신호를 세지 않는다)."""
         self.escalation.begin(precise)
+        self._in_request = True
+        self._edit_seen.clear()
         self._confirmed.clear()
         self._web_hinted.clear()
         self._howto_hinted.clear()
@@ -688,6 +698,7 @@ class ToolExecutor:
 
     def end_request(self) -> None:
         """사용자 요청 하나가 끝날 때(중지·오류 포함) Runner가 부른다. 그 요청 동안만 허용한 실제 입력을 되돌린다."""
+        self._in_request = False
         with self._lock:
             self._revoke_real()
 
@@ -835,6 +846,7 @@ class ToolExecutor:
             pre, self._pre = self._pre, None  # 데이터를 바꿀 수 있는 동작이면 계획 승인은 한 번 쓰고 끝
         else:
             pre = None
+        backed = self._backup_before_edit(target, name, args) if target.web and name in WEB_EDIT_TOOLS else None
         acting = name not in READ_ONLY and self.probe is not None
         if acting:
             self._scan_opened(target, None)  # 앞 동작 뒤 늦게 뜬 창부터
@@ -858,6 +870,8 @@ class ToolExecutor:
             # 칸 값을 바꾸는 다른 도구도 기록한다: 일괄 승인은 승인된 행과 값이 같을 때만 묻지 않는다(ref가 아니므로 출처 없음)
             val = res.get("value", args.get(OTHER_WRITES[name])) if name != "lookup" else res.get("value")
             self._src.setdefault(target.name, {})[str(args["field"])] = (val, None, MANUAL)
+        if backed and isinstance(res, dict):
+            res.update(backed)
         if name in MATERIAL_TOOLS:  # 읽은 긴 글은 작업 폴더에 보관하고 이름을 알린다(결과의 글은 줄이지 않는다, G15)
             res = self._keep_material(name, target, args, res)
         if not self.allow_screenshots and res.pop("png_base64", None) and res.get("verified") is None:
@@ -869,6 +883,93 @@ class ToolExecutor:
         if hint and isinstance(res, dict):
             res["save_howto"] = hint
         return _to_output(res)
+
+    # ------------------------------------------------------------ 편집 전 백업(4차 F9)
+    def _backup_before_edit(self, target: Target, name: str, args: dict) -> dict | None:
+        """쓰기 직전에 그 글쓰기 영역을 백업한다(이번 요청에 그 영역은 한 번만). 실패해도 쓰기는 막지 않는다.
+        돌려주는 것(결과에 붙임): {"backup": 이름} 또는 {"backup": False, "backup_error": 이유}, 붙일 것이 없으면 None."""
+        if self.store is None:
+            return None
+        known = [k for n, k in self._edit_seen if n == target.name]
+        if "?" in known:  # 이번 요청에 이 창의 백업을 읽지도 못했다: 다시 시도해 결과를 어지럽히지 않는다
+            return None
+        a: dict = {"any": name == "web_run", "known": known}
+        if args.get("ref") is not None:
+            a["ref"] = args["ref"]
+        try:
+            res = target.client.request("web_edit", op="backup", args=a)
+        except Exception as e:  # noqa: BLE001 - 백업을 못 해도 편집은 한다
+            self._edit_seen.add((target.name, "?"))
+            return {"backup": False, "backup_error": "편집 전 내용을 읽지 못해 백업하지 못했습니다(%s)." % type(e).__name__}
+        if not isinstance(res, dict) or res.get("none") or res.get("known"):
+            return None
+        self._edit_seen.add((target.name, str(res.get("key") or "?")))
+        if res.get("ok") is False:
+            why = str((res.get("error") or {}).get("message") or "편집 전 내용을 읽지 못했습니다.")
+            return {"backup": False, "backup_error": why[:200]}
+        from .editbackup import EditBackups
+
+        try:
+            meta = EditBackups(self.store.root).save(target.name, res)
+        except OSError as e:
+            return {"backup": False, "backup_error": "백업을 저장하지 못했습니다: %s" % e}
+        self.io.event(Event("edit_backup", {"id": meta["id"], "title": meta["title"], "window": target.name, "url": meta["url"]}))
+        return {"backup": meta["id"]}
+
+    def edit_backups(self) -> list[dict]:
+        """이 대화의 편집 전 백업(최근 것부터, 내용 없이). 화면이 부른다."""
+        from .editbackup import EditBackups
+
+        return EditBackups(self.store.root).list() if self.store is not None else []
+
+    def edit_backup_record(self, bid: str) -> dict | None:
+        """백업 하나 전체(html·글 포함). 없으면 None(대화를 바꾸면 작업 폴더째 지워진다)."""
+        from .editbackup import EditBackups
+
+        return EditBackups(self.store.root).load(bid) if self.store is not None else None
+
+    def edit_backup_state(self, bid: str) -> dict:
+        """[자동 되돌리기]를 할 수 있나: {"ready": bool, "why": 못 하는 이유}. 그 탭이 열려 있고 같은 주소여야 한다."""
+        rec = self.edit_backup_record(bid)
+        if rec is None:
+            return {"ready": False, "why": "백업 파일이 없습니다(대화를 바꾸면 지워집니다)."}
+        if self._in_request or self.tool_active:
+            return {"ready": False, "why": "AI가 작업 중입니다. 끝난 뒤에 누르세요."}
+        t = self.targets.get(str(rec.get("window")))
+        if t is None or not t.web:
+            return {"ready": False, "why": "그 브라우저 창이 더 이상 연결돼 있지 않습니다."}
+        if t.access == "read":
+            return {"ready": False, "why": "그 창이 '보기만'으로 바뀌어 있습니다. 조작으로 바꾼 뒤 누르세요."}
+        try:
+            res = t.client.request("web_edit", op="check", args={"tab": rec.get("tab"), "url": rec.get("url")})
+        except Exception as e:  # noqa: BLE001
+            return {"ready": False, "why": "브라우저에 물어보지 못했습니다(%s)." % type(e).__name__}
+        if not isinstance(res, dict) or res.get("ok") is False:
+            return {"ready": False, "why": str(((res or {}).get("error") or {}).get("message") or "브라우저에 물어보지 못했습니다.")}
+        return {"ready": bool(res.get("ready")), "why": str(res.get("why") or "")}
+
+    def restore_edit_backup(self, bid: str) -> dict:
+        """사용자가 누른 [자동 되돌리기](AI를 거치지 않음, 승인 카드 없음): 그 편집 영역 전체를 백업으로 바꾸고 다시 읽어 비교한다.
+        → {"ok", "same", "diffs"[{before, after}], "message"}."""
+        st = self.edit_backup_state(bid)
+        if not st["ready"]:
+            return {"ok": False, "message": st["why"]}
+        rec = self.edit_backup_record(bid) or {}
+        t = self.targets[str(rec.get("window"))]
+        args = {k: rec.get(k) for k in ("tab", "url", "html", "text", "ref", "page_id", "structure")}
+        with self._lock:  # 도구 호출과 엉키지 않게(워커 연결은 한 번에 하나)
+            try:
+                res = t.client.request("web_edit", op="restore", args=args)
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "message": "되돌리지 못했습니다: %s" % e}
+        if not isinstance(res, dict) or res.get("ok") is False:
+            msg = str(((res or {}).get("error") or {}).get("message") or "되돌리지 못했습니다.")
+            return {"ok": False, "message": msg}
+        self._edit_note.append("[알림: 사용자가 '%s' 창의 편집기를 편집 전 백업(%s)으로 되돌렸습니다. 그 편집기를 고치려면 내용을 다시 읽으세요.]"
+                               % (t.name, rec.get("id")))
+        self._remember("사용자가 편집 전 백업으로 되돌림 → %s" % ("같음" if res.get("same") else "다른 곳 있음"))
+        return {"ok": True, "same": bool(res.get("same")), "diffs": list(res.get("diffs") or [])[:4],
+                "message": "되돌림 완료" if res.get("same") else "되돌렸지만 백업과 다른 곳이 있습니다."}
 
     # ------------------------------------------------------------ ref(첨부 결과 파일에서 값 가져오기)
     def _resolve_refs(self, name: str, args: dict) -> tuple[dict, dict[str, str], dict[str, tuple]]:
@@ -1059,6 +1160,7 @@ class ToolExecutor:
         self._material_stores.clear()
         self._ledger_books.clear()
         self._work_retell = True
+        self._edit_note = []  # 편집 전 백업도 작업 폴더째 지워졌다(F9)
 
     def drop_ledgers(self, root=None) -> None:
         """장부 폴더를 지웠다(대화 삭제): 기억해 둔 그 장부를 버린다. root가 없으면 모두."""

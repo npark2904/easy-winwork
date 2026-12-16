@@ -120,9 +120,30 @@ Item {
             Component {
                 id: footC
                 Item {
-                    implicitHeight: ft.implicitHeight
-                    Text { textFormat: Text.PlainText; id: ft; width: parent.width; text: model.text || ""; color: Theme.sub
-                           font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily; horizontalAlignment: Text.AlignRight }
+                    id: footItem
+                    property var bks: model.backups || []   // 이번 요청에서 만든 편집 전 백업(F9): "편집 전 백업 [보기]"
+                    implicitHeight: footCol.implicitHeight
+                    Column {
+                        id: footCol
+                        width: parent.width
+                        spacing: Theme.gapXs
+                        Text { textFormat: Text.PlainText; id: ft; width: parent.width; visible: text.length > 0; text: model.text || ""; color: Theme.sub
+                               font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily; horizontalAlignment: Text.AlignRight }
+                        Repeater {
+                            model: footItem.bks
+                            Row {
+                                x: footCol.width - width
+                                spacing: Theme.gapS
+                                Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter
+                                       text: "편집 전 백업" + (modelData.title ? " · " + modelData.title : "")
+                                       width: Math.min(implicitWidth, footCol.width * 0.6); elide: Text.ElideRight
+                                       color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily }
+                                AppButton { objectName: "backupView"; text: "보기"; font.pixelSize: Theme.fsSmall
+                                            topPadding: Theme.gapXs; bottomPadding: Theme.gapXs; leftPadding: Theme.gapM; rightPadding: Theme.gapM
+                                            onClicked: controller.openEditBackup(modelData.id) }
+                            }
+                        }
+                    }
                 }
             }
         }

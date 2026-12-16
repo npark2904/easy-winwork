@@ -1163,3 +1163,107 @@ class WebToolbox:
             if time.time() > end:
                 return _err("timeout", "기다렸지만 %s: %s" % ("사라지지 않았습니다" if gone else "나타나지 않았습니다", want[:40]))
             time.sleep(0.4)
+
+    # ------------------------------------------------------------ 편집 전 백업(4차 F9)
+    # AI 도구가 아니다(TOOL_NAMES에 없음): 워커의 web_edit 메서드로 실행층(백업)과 화면(사용자의 [자동 되돌리기])만 부른다.
+    def edit(self, op: str, args: dict | None = None) -> dict:
+        t0 = time.time()
+        try:
+            fn = {"backup": self._edit_backup, "check": self._edit_check, "restore": self._edit_restore}.get(str(op))
+            res = fn(**dict(args or {})) if fn else _err("bad_args", "모르는 동작입니다: %s" % op)
+        except _Bad as e:
+            res = e.res
+        except BridgeError as e:
+            res = _err(e.code, e.message)
+        except TypeError as e:
+            res = _err("bad_args", "인자 오류: %s" % e)
+        except Exception as e:  # noqa: BLE001
+            res = _err("internal", "%s: %s" % (type(e).__name__, e))
+        res = _whole(res)
+        if op == "restore":  # 사용자가 누른 되돌리기도 동작 기록에 남긴다(내용 없이 크기만)
+            self.log.write("edit_restore", {"tab": (args or {}).get("tab"), "html": "(%d자)" % len(str((args or {}).get("html", "")))},
+                           res, time.time() - t0)
+        return res
+
+    def _edit_backup(self, ref=None, any=False, known=()):  # noqa: A002
+        """지금 쓰려는 글쓰기 영역의 편집 전 HTML·글. 영역이 아니면 none, 이번 요청에 이미 백업한 영역이면 known."""
+        if ref is not None and (self.elems.get(int(ref)) or {}).get("secret"):
+            return {"ok": True, "none": True}
+        tab = self._tab_args()["tab"]
+        a: dict = {"tab": tab, "any": bool(any), "known": [str(k) for k in known or ()]}
+        if ref is not None:
+            a["ref"] = int(ref)
+        res = _whole(self.bridge.request("edit_backup", a, timeout=20.0))
+        if res.get("ok") is False:
+            e = res.get("error") or {}
+            return {"ok": False, "key": res.get("key"), "error": {"code": str(e.get("code", "page_error")), "message": str(e.get("message", ""))}}
+        return {**res, "ok": True, "tab": tab}
+
+    def _edit_check(self, tab, url):
+        """[자동 되돌리기]를 할 수 있나: 그 탭이 열려 있고 같은 페이지(주소의 # 뒤는 보지 않음)인가. 페이지에는 아무것도 보내지 않는다."""
+        t = next((x for x in self._tabs() if x.get("id") == int(tab)), None)
+        if t is None:
+            return {"ok": True, "ready": False, "why": "그 탭이 닫혔습니다."}
+        if _page_of(t.get("url")) != _page_of(url):
+            return {"ok": True, "ready": False, "why": "그 탭이 다른 페이지로 옮겨 갔습니다."}
+        return {"ok": True, "ready": True, "why": ""}
+
+    def _edit_restore(self, tab, url, html, text="", ref=None, page_id="", structure=None):
+        """편집 영역 전체를 백업 HTML로 바꾸고(web_insert_rich의 replace 길), 다시 읽어 글을 백업과 비교한다."""
+        if self.stop.stopped:
+            return _err("stopped", "중지(비상정지) 상태라 되돌리지 않았습니다.")
+        chk = self._edit_check(tab, url)
+        if not chk["ready"]:
+            return _err("not_ready", chk["why"])
+        res = _whole(self.bridge.request("edit_restore", {"tab": int(tab), "ref": ref, "page_id": str(page_id or ""), "html": str(html)},
+                                         timeout=60.0))
+        if res.get("ok") is False:
+            e = res.get("error") or {}
+            return _err(str(e.get("code", "page_error")), str(e.get("message", "")))
+        diffs = text_diffs(str(text or ""), str(res.get("text", ""))) + structure_diffs(structure, res.get("structure"))
+        return {"same": not diffs, "diffs": diffs[:4], "method": res.get("method")}
+
+
+def _page_of(url) -> str:
+    return str(url or "").split("#", 1)[0]
+
+
+def _flat(s: str) -> str:
+    return re.sub(r"\s+", "", s or "")
+
+
+STRUCT_NAMES = {"headings": "제목", "list_items": "목록 항목", "tables": "표", "rows": "표의 줄", "images": "그림", "links": "링크",
+                "code_blocks": "코드 상자", "quotes": "인용"}
+
+
+def structure_diffs(before, after) -> list[dict]:
+    """되돌린 뒤 구조(제목·목록·표·그림·링크 수)가 백업과 다른 것. 글이 같아도 그림·링크가 빠질 수 있다(편집기가 받지 않은 것)."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return []
+    out = []
+    for k, label in STRUCT_NAMES.items():
+        a, b = before.get(k), after.get(k)
+        if isinstance(a, int) and isinstance(b, int) and a != b:
+            out.append({"before": "%s %d개" % (label, a), "after": "%s %d개" % (label, b)})
+    return out
+
+
+def text_diffs(before: str, after: str, limit: int = 3) -> list[dict]:
+    """되돌린 뒤의 글이 백업과 다른 곳(앞 몇 군데). 공백·줄바꿈 차이는 보지 않는다(편집기마다 줄 나눔이 다르다)."""
+    if _flat(before) == _flat(after):
+        return []
+    import difflib
+
+    a = [" ".join(x.split()) for x in before.splitlines() if x.strip()]
+    b = [" ".join(x.split()) for x in after.splitlines() if x.strip()]
+    out: list[dict] = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        old, new = "\n".join(a[i1:i2]), "\n".join(b[j1:j2])
+        if _flat(old) == _flat(new):
+            continue
+        out.append({"before": old[:160], "after": new[:160]})
+        if len(out) >= limit:
+            break
+    return out or [{"before": before[:160], "after": after[:160]}]
