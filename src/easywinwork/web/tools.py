@@ -80,7 +80,7 @@ TOOL_SPECS = [
     ("web_select", "목록(select)에서 항목을 고른다. option은 항목 이름 또는 값. 이름이 여러 개에 맞으면 오류와 함께 후보를 알려 준다.",
      _obj({"ref": I, "option": S, "approval": S}, ["ref", "option"])),
     ("web_check", "체크박스·라디오를 켜거나(checked=true) 끈다.", _obj({"ref": I, "checked": B, "approval": S}, ["ref"])),
-    ("web_click", "요소(ref)를 클릭한다. label에는 무엇을 누르는지 사람이 알아볼 이름을 반드시 적는다.",
+    ("web_click", "요소(ref)를 클릭한다. label에는 무엇을 누르는지 사람이 알아볼 이름을 반드시 적는다. 결과의 changed는 직후 보인 것만(없어도 안 바뀐 게 아님).",
      _obj({"ref": I, "label": S, "approval": S}, ["ref", "label"])),
     ("web_press", "키나 조합키: Enter, Escape, Tab, 방향키, Backspace, Delete, Home, End, PageUp, PageDown, F1~F12, 글자, Ctrl+A·Shift+ArrowLeft 같은 "
      "Ctrl/Shift/Alt+키. ref를 주면 그 요소에서. Enter·Delete는 묻지 않는다. Ctrl+Enter·Ctrl+S 같은 전송·저장 조합은 매번 승인.",
@@ -222,6 +222,15 @@ READ_BLOCKS_MAX = 6000  # web_read_blocks 한 번에 주는 글자 수(기본). 
 
 
 CHANGED_NOTICE_CHARS = 200  # 동작 뒤 '바뀐 것'에 싣는 새 알림 글의 글자 수 합(5차 G17)
+# 동작 직전에 알림 글·제목 기준을 다시 잡는 도구(앞 동작 뒤에 늦게 뜬 알림을 이 동작 탓으로 붙이지 않게, 5차 G17 검토)
+REBASE_TOOLS = {"web_click", "web_press", "web_type", "web_mouse", "web_run", "web_fill", "web_select", "web_check"}
+
+
+def _notice_pairs(res: dict) -> list[tuple]:
+    """훑기 결과의 알림 글을 (요소 표, 글) 쌍으로. 같은 글이라도 새로 생긴 요소면 다른 쌍이다(옛 페이지 부품은 표가 없어 글만)."""
+    texts = [str(x) for x in (res.get("notices") or [])]
+    ids = list(res.get("notice_ids") or [])
+    return [(ids[i] if i < len(ids) else None, t) for i, t in enumerate(texts)]
 
 
 def _clip_list(texts: list[str], limit: int) -> list[str]:
@@ -313,7 +322,7 @@ class WebToolbox:
         self._steps_doc = None  # 목록을 시작할 때의 문서 표식
         # 마지막 훑기에서 본 탭 제목과 알림성 글(role=alert·status·dialog, 토스트): 동작 뒤 새로 생긴 것만 '바뀐 것'으로 알린다(5차 G17)
         self._seen_title: str | None = None
-        self._notices: list[str] | None = None
+        self._notices: list[tuple] | None = None  # (요소 표, 글) 쌍. None이면 기준이 없다(알림·제목을 '바뀐 것'으로 싣지 않는다)
 
     @property
     def real_input(self) -> bool:
@@ -324,6 +333,8 @@ class WebToolbox:
     def call(self, name: str, args: dict | None = None, **kw) -> dict:
         args = {**(args or {}), **kw}
         t0 = time.time()
+        if name in REBASE_TOOLS and self._steps is None:
+            self._rebase()
         res = _whole(self._call_once(name, args))
         new = getattr(self.bridge, "adopted", None)
         if new:  # 내 브라우저: 고른 창의 탭이 연 새 창을 같이 다루게 됐음
@@ -332,6 +343,19 @@ class WebToolbox:
             new.clear()
         self.log.write(name, _masked(args), res, time.time() - t0)
         return res
+
+    def _rebase(self) -> None:
+        """동작 직전의 제목·알림 글을 기준으로 잡는다(같은 문서일 때만: 문서가 바뀐 것은 _changed가 따로 알린다). 읽기만 하고 실패하면 그대로."""
+        if self.tab is None or self._doc is None:
+            return
+        try:
+            res = _whole(self.bridge.request("snapshot", self._tab_args(query="", limit=1)))
+        except Exception:  # noqa: BLE001 - 기준 다시 잡기는 편의라 동작을 막지 않는다
+            return
+        if res.get("ok") is False or res.get("doc") != self._doc:
+            return
+        self._seen_title = res.get("title")
+        self._notices = _notice_pairs(res)
 
     def _call_once(self, name: str, args: dict) -> dict:
         if name not in TOOL_NAMES:
@@ -403,7 +427,7 @@ class WebToolbox:
             self._doc = res["doc"]
         if cmd == "snapshot" and res.get("ok", True) is not False:  # 동작 뒤 '바뀐 것'(5차 G17)을 견줄 기준: 제목과 알림성 글
             self._seen_title = res.get("title")
-            self._notices = [str(x) for x in (res.get("notices") or [])]
+            self._notices = _notice_pairs(res)
         return res
 
     def _left_doc(self, url0: str, doc0) -> bool:
@@ -446,8 +470,9 @@ class WebToolbox:
             return res
         new = {int(e["ref"]): e for e in snap.get("elements", [])}
         extra: dict = {}
-        notes = [t for t in (snap.get("notices") or []) if t not in (notes0 or [])]
-        if notes:  # 새로 보이게 된 알림성 글(앞 200자). 이미 떠 있던 글은 다시 알리지 않는다
+        # 새로 보이게 된 알림성 글(앞 200자). 이미 떠 있던 요소의 같은 글은 다시 알리지 않는다. 기준이 없으면(탭을 바꾼 뒤 처음) 싣지 않는다
+        notes = [t for p, t in _notice_pairs(snap) if (p, t) not in notes0] if notes0 is not None else []
+        if notes:
             extra["notices"] = _clip_list(notes, CHANGED_NOTICE_CHARS)
         if title0 is not None and snap.get("title") is not None and snap.get("title") != title0:
             extra["title"] = str(snap.get("title"))[:80]
@@ -509,6 +534,7 @@ class WebToolbox:
             return _err("no_tab", "그 번호의 탭이 없습니다. web_state로 목록을 보세요.")
         self.tab = int(tab)
         self.elems = {}
+        self._seen_title = self._notices = None  # 다른 탭: 그 탭에 원래 떠 있던 알림·제목을 '바뀐 것'으로 알리지 않게
         self.bridge.request("activate", {"tab": self.tab})
         return {"tab": self.tab}
 
@@ -532,7 +558,7 @@ class WebToolbox:
             out.append(d)
         r = {"url": res.get("url"), "title": res.get("title"), "elements": out, "total": res.get("total"),
              "truncated": res.get("truncated"), "note": res.get("note"),
-             "_page": "%s:%s" % (self.tab, res.get("doc"))}  # 같은 탭·같은 문서인가(번호가 그대로 통하는가). 실행층이 꺼내고 AI에게는 보내지 않는다
+             "_page": "%s:%s:%s" % (self.tab, res.get("doc"), res.get("page"))}  # 같은 탭·같은 문서인가(번호가 그대로 통하는가). 실행층이 꺼내고 AI에게는 보내지 않는다
         self._blocked = int(res.get("blocked_frames") or 0)
         if res.get("blocked_frames"):
             r["blocked_frames"] = res["blocked_frames"]

@@ -18,7 +18,7 @@ import traceback
 from datetime import date, datetime
 from pathlib import Path
 
-from .coderun import run_guarded
+from .coderun import out_tail, run_guarded
 from .safety import ActionLog, Approvals, StopSwitch
 
 _rg = range  # 도구 인자 이름 range가 내장 range를 가리는 함수에서 쓴다
@@ -389,8 +389,8 @@ class ExcelToolbox:
             line = getattr(getattr(exc, "__traceback__", None), "tb_next", None)
             where = (" (%d줄)" % line.tb_lineno) if line is not None else ""
             msg = str(exc) if isinstance(exc, xlplan.PlanError) else "%s: %s" % (type(exc).__name__, exc)
-            return _err("code_error", "코드 오류%s: %s (아무것도 바꾸지 않음)" % (where, msg[:400]), output=text[-2000:])
-        out = {"output": text[-8000:], "result": _jsonable(ns.get("result")), "elapsed": round(took, 2)}
+            return _err("code_error", "코드 오류%s: %s (아무것도 바꾸지 않음)" % (where, msg[:400]), **out_tail(text, 2000))
+        out = {**out_tail(text), "result": _jsonable(ns.get("result")), "elapsed": round(took, 2)}
         ops = planner.ops
         if not ops:
             return {**out, "changes": 0}
@@ -459,9 +459,9 @@ class ExcelToolbox:
         if isinstance(exc, _Bad):
             raise exc
         if exc is not None:
-            return {**self._map_exc(exc), "backup": bk, "output": text[-2000:]}
+            return {**self._map_exc(exc), "backup": bk, **out_tail(text, 2000)}
         res = ns.get("result")
-        return {"output": text[-8000:], "result": _jsonable(res), "backup": bk, "elapsed": round(took, 2),
+        return {**out_tail(text), "result": _jsonable(res), "backup": bk, "elapsed": round(took, 2),
                 "note": "저장되지 않았습니다. 저장은 xl_save(승인 필요). 결과는 xl_read로 확인하세요."}
 
     # ---- 저장

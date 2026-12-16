@@ -660,7 +660,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             status = ""
             for h in (w.direct_children(root) if root else []):
                 if "statusbar" in w.class_name(h).lower() and w.IsWindowVisible(h):
-                    status = " ".join((w.get_text(h, 300) or "").split())
+                    status = " ".join((w.get_text(h, timeout_ms=300) or "").split())
                     break
             wins = {h: w.caption(h) for h in self._raw_windows() if self.permitted(h)}
             return {"root": root, "title": w.caption(root) if root else "", "status": status, "wins": {h: t for h, t in wins.items() if t}}

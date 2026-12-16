@@ -61,6 +61,7 @@ class Material:
     h: int = 0
     note: str = ""  # 종류별 짧은 설명(블록 1~12, 원본 그림 등)
     external: bool = True  # 화면·웹·메일에서 온 내용인가
+    links: bool = False  # 메일·첨부에서 온 글인가(읽어 줄 때 그 속 주소를 열지 못하게 등록한다, 5차 G17 검토)
     cursor: tuple = ()  # 이어 읽기 자리: (도구, 창, 다음 조각을 알아보는 값). 비어 있지 않으면 뒷부분을 아직 읽지 않았다
     chunks: dict = field(default_factory=dict)  # 이 자료에 담긴 조각: 조각이 시작한 자리 → 글의 지문(같은 조각을 다시 읽으면 알아본다)
 

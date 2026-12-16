@@ -21,7 +21,7 @@ import time
 import traceback
 from pathlib import Path
 
-from .coderun import blocked_re, run_guarded
+from .coderun import blocked_re, out_tail, run_guarded
 from .safety import ActionLog, Approvals, StopSwitch
 
 RUN_SECONDS = 60.0
@@ -288,13 +288,13 @@ class ComToolbox:
         if isinstance(exc, _Bad):
             return exc.res
         if exc is not None:
-            return {**self._map_exc(exc), "backup": bk, "output": text[-2000:]}
+            return {**self._map_exc(exc), "backup": bk, **out_tail(text, 2000)}
         res = ns.get("result")
         try:
             res = json.loads(json.dumps(res, ensure_ascii=False, default=str))
         except (TypeError, ValueError):
             res = str(res)
-        return {"output": text[-8000:], "result": res, "backup": bk, "elapsed": round(took, 2),
+        return {**out_tail(text), "result": res, "backup": bk, "elapsed": round(took, 2),
                 "note": "저장되지 않았습니다. 결과는 com_state나 화면(win_screenshot)으로 확인하세요."}
 
     # ------------------------------------------------------------ 변경 목록 방식(T2)
@@ -326,13 +326,13 @@ class ComToolbox:
             tb_ = getattr(getattr(exc, "__traceback__", None), "tb_next", None)
             where = (" (%d줄)" % tb_.tb_lineno) if tb_ is not None else ""
             msg = str(exc) if isinstance(exc, comdoc.PlanError) else "%s: %s" % (type(exc).__name__, exc)
-            return _err("code_error", "코드 오류%s: %s (아무것도 바꾸지 않음)" % (where, msg[:400]), output=text[-2000:])
+            return _err("code_error", "코드 오류%s: %s (아무것도 바꾸지 않음)" % (where, msg[:400]), **out_tail(text, 2000))
         res = ns.get("result")
         try:
             res = json.loads(json.dumps(res, ensure_ascii=False, default=str))
         except (TypeError, ValueError):
             res = str(res)
-        out = {"output": text[-8000:], "result": res, "elapsed": round(took, 2)}
+        out = {**out_tail(text), "result": res, "elapsed": round(took, 2)}
         ops = planner.ops
         if not ops:
             return {**out, "changes": 0}

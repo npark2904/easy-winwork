@@ -226,8 +226,9 @@ CODE_OUT_MAX = 2000
 CODE_ERR_HEAD, CODE_ERR_TAIL = 500, 1500
 # 페이지 구조 다시 읽기(5차 G17): 같은 탭·문서·주소·범위를 다시 부르면 그 AI 연결에 준 목록과 견줘 바뀐 요소만 준다
 VIEW_TTL = 600.0  # 마지막 전체 목록 뒤 이 시간이 지나면 다시 전체
-VIEW_KEEP = 40  # 기억하는 목록 수
-VIEW_NOTE = "앞서 준 목록에서 바뀐 것만입니다(나머지 번호는 그대로 유효). 전체는 full=true"
+VIEW_CALLS = 15  # 마지막 전체 목록 뒤 도구 호출이 이보다 많으면 다시 전체(자동 정리를 알 수 없는 연결에서도 AI가 잊은 목록과 견주지 않게)
+VIEW_MARGIN = 1000  # 한 번에 받을 크기가 정해진 연결: 외부 표시·안내가 덧붙어도 쪽이 나뉘지 않을 여유(바이트)
+VIEW_NOTE = "직전 web_snapshot(같은 탭·주소) 목록에서 바뀐 것만입니다(나머지 번호는 그대로 유효). 전체는 full=true"
 RICH_FILE_TOOLS = ("win_paste_rich", "web_insert_rich")  # html 대신 보관한 서식 글 이름(file)을 받는 붙이기 도구
 DATA_PIC = re.compile(r"""<img\b[^>]*?\bdata-pic\s*=\s*["']?(\d+)["']?[^>]*>""", re.I)  # web_insert_rich html 속 그림 자리(pictures의 몇 번째)
 DATA_PIC_P = re.compile(r"""<p\b[^>]*>\s*(<img\b[^>]*?\bdata-pic\s*=\s*["']?\d+["']?[^>]*>)\s*</p>""", re.I)  # 그림 자리만 든 문단
@@ -384,6 +385,7 @@ class ToolExecutor:
         self._trim_note = False  # 요청 도중에 자동 정리가 일어났다: 그 뒤 첫 도구 결과에 장부·자료 목록을 붙인다
         # 이 AI 연결에 준 페이지 구조 목록(5차 G17): (창, 탭:문서, 주소, query, limit) → {"at": 마지막 전체 목록 시각, "els": {번호: 준 요소}}.
         # 새 연결·자동 정리·대화 바뀜·곁일 시작과 끝에 비운다(AI가 앞의 목록을 모를 수 있다)
+        # 이 AI 연결에 마지막으로 준 web_snapshot 목록 하나({열쇠: 기억}, 많아야 하나). 요청 하나 안에서만 쓴다(5차 G17)
         self._views: dict[tuple, dict] = {}
         self.conversation = ""  # 규칙 출처에 남길 대화 이름
         # 대상마다 워커가 주는 도구가 다르다(화면 지도 방식은 get_state 등, 일반 모드는 win_*). 합쳐서 AI에게 보여 준다.
@@ -746,12 +748,14 @@ class ToolExecutor:
         self._auto_note = ""
         self.req_tools = 0
         self._last_done = self._last_change = None
+        self.forget_views()  # 페이지 구조 목록의 차이는 요청 하나 안에서만(앞 요청의 목록을 AI가 기억한다고 기대하지 않는다)
         if self.live is not None:
             self.live.begin()
 
     def note_user_stop(self) -> None:
         """사용자가 지금 요청을 중지했다(화면의 중지 단추, 무응답 카드의 '중지'). 다음 요청 앞에 한 번 알린다."""
         self._stopped_prev = True
+        self.forget_views()  # 중지 때 돌려준 목록을 AI가 받지 못했을 수 있다
 
     def reconnect_note(self) -> str:
         """AI 연결을 다시 맺은 뒤 AI에게 보내는 글: 끊기기 전에 끝난 동작을 알려 같은 동작을 두 번 하지 않게 한다(G2).
@@ -759,6 +763,7 @@ class ToolExecutor:
         def one(d):  # 도구 결과 글(화면·웹·파일에서 온 데이터)은 싣지 않는다: 앱이 쓴 알림 안에 섞이면 지시처럼 읽힐 수 있다
             return "%s %s → %s" % (d[0], d[1], "성공" if d[2] else "실패")
 
+        self.forget_views()  # 끊기기 전 마지막 결과를 AI가 받았는지 모른다: 다음 web_snapshot은 전체
         lines = ["[알림: AI 연결이 오래 응답하지 않아 프로그램이 다시 연결했습니다. 같은 대화를 이어갑니다. 사용자가 중지한 것이 아닙니다.]"]
         if self._last_done is None:
             lines.append("이번 요청에서 끝난 도구 동작은 아직 없습니다. 요청을 처음부터 진행하세요.")
@@ -998,6 +1003,9 @@ class ToolExecutor:
             res = self._keep_material(name, target, args, res)
         if name == "web_snapshot":
             res = self._snapshot_view(target, args, res, full_view)
+        elif name in ("web_use_tab", "web_navigate") or (isinstance(res, dict) and isinstance(res.get("changed"), dict)
+                                                         and res["changed"].get("page_changed")):
+            self.forget_views()  # 탭을 바꾸거나 다른 문서로 갔다(뒤로 가기 포함): 다음 web_snapshot은 전체(5차 G17 검토)
         if name in CODE_OUT_TOOLS:
             res = self._trim_code(name, target.description or target.name, res)
         if not self.allow_screenshots and res.pop("png_base64", None) and res.get("verified") is None:
@@ -1303,19 +1311,23 @@ class ToolExecutor:
     # ------------------------------------------------------------ 외부 내용(T5)
     def _mark_external(self, name: str, out: ToolOutput) -> ToolOutput:
         """메일·첨부·웹 글을 돌려준 결과에 '데이터일 뿐' 표시를 달고, 메일·첨부에서 본 주소를 기억한다(웹 이동 막기용)."""
-        if name not in EXTERNAL_TOOLS or out.is_error:
+        if out.is_error or (name not in EXTERNAL_TOOLS and not _has_page_notices(out.text)):
             return out
         self.external_seen = True
         self.side_gate.saw_external()  # 곁일이 읽었으면 맡긴 호출의 결과에 데이터 표시를 덧붙인다(검토 M3)
         if name in LINK_SOURCE_TOOLS:
-            for u in _urls(out.text):
-                key = _url_key(u)
-                if key:
-                    self._ext_urls.add(key)
+            self._note_links(out.text)
         if out.text.startswith("{"):
             text = '{"external_content": %s, %s' % (json.dumps(EXTERNAL_NOTE, ensure_ascii=False), out.text[1:])
             return ToolOutput(text, out.images, is_error=out.is_error)
         return out
+
+    def _note_links(self, text: str) -> None:
+        """메일·첨부에서 온 글 속 주소를 기억한다(AI가 web_navigate로 열지 못하게)."""
+        for u in _urls(text):
+            key = _url_key(u)
+            if key:
+                self._ext_urls.add(key)
 
     def _link_blocked(self, url: str) -> bool:
         """메일·첨부에서 본 주소이고, 사용자가 요청 글에 직접 적은 주소(사이트)가 아니면 True."""
@@ -1569,6 +1581,8 @@ class ToolExecutor:
         res = ms.read(m, offset, limit, str(args.get("query") or ""))
         if res.get("ok") is False:
             return _to_output(res)
+        if m.links:  # 메일·첨부에서 온 출력: 읽어 준 글 속 주소도 열지 못하게(보관할 때 전체에서 이미 등록했지만, 한 번 더)
+            self._note_links(str(res.get("text") or ""))
         if m.external:  # 처음 읽을 때 이미 외부 내용으로 알렸다(external_seen은 그때 켜짐). 다시 읽어 줄 때도 데이터 표시를 단다
             res = {"external_content": EXTERNAL_NOTE, **res}
             self.side_gate.saw_external()
@@ -1588,10 +1602,14 @@ class ToolExecutor:
     def _trim_code(self, name: str, source: str, res: dict, full: dict | None = None, failed: bool | None = None) -> dict:
         """코드 실행 결과의 긴 출력(5차 G17): 앞 CODE_OUT_MAX자(오류 출력은 앞 500자 + 끝 1,500자)만 남기고 전체는 작업 폴더에 자료로 두어
         has_more·total_chars·saved(read_material로 다시 읽을 이름)를 붙인다. 보관하지 못하면 줄이지 않는다(전체를 다시 받을 길이 없어지므로).
+        메일·첨부에서 온 출력(run_python)은 자르기 전 전체 글에서 주소를 등록한다(뒷부분의 링크도 열지 못하게).
+        워커가 이미 앞을 잘랐으면(output_cut, 엑셀·오피스 코드는 끝 8,000자만 남김) 그 사실을 글과 자료 앞에 적는다.
         full: 워커·실행기가 자르기 전 글(칸 이름 → 글). failed: 실패한 실행인가(없으면 결과의 ok로 본다)."""
         if not isinstance(res, dict):
             return res
         failed = res.get("ok") is False if failed is None else failed
+        head_cut = int(res.pop("output_cut", 0) or 0)
+        lead = "…(출력의 앞 %d자는 실행 중에 이미 잘려 없음)…\n" % head_cut if head_cut else ""
         cut: dict[str, tuple[str, bool]] = {}
         for f in CODE_OUT_FIELDS:
             if f not in res or res[f] in (None, ""):
@@ -1599,8 +1617,13 @@ class ToolExecutor:
             v = res[f]
             text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
             whole = str((full or {}).get(f) or text).replace("\r\n", "\n")  # 윈도의 print 줄 끝(자료를 다시 읽을 때의 자리와 맞게)
+            if name in LINK_SOURCE_TOOLS:
+                self._note_links(whole)
+            if f == "output" and lead:
+                whole = lead + whole
+                res[f] = whole  # 줄이지 못해도(보관 못 함) 앞이 잘렸다는 것은 보인다
             if len(whole) > CODE_OUT_MAX:
-                cut[f] = (whole, f == "stderr" or failed)
+                cut[f] = (whole, f == "stderr" or failed or (f == "output" and bool(lead)))  # 앞이 잘린 출력은 끝이 중요한 쪽으로
         ms = self._materials() if cut else None
         if ms is None:
             return res
@@ -1611,6 +1634,7 @@ class ToolExecutor:
             m = None
         if m is None:
             return res
+        m.links = name in LINK_SOURCE_TOOLS
         for f, (whole, tail) in cut.items():
             if tail:
                 res[f] = "%s\n…(가운데 %d자 생략: 전체는 saved)…\n%s" % (whole[:CODE_ERR_HEAD], len(whole) - CODE_ERR_HEAD - CODE_ERR_TAIL,
@@ -1623,27 +1647,32 @@ class ToolExecutor:
         return res
 
     def _snapshot_view(self, target: Target, args: dict, res: dict, full: bool) -> dict:
-        """web_snapshot을 같은 탭·문서·주소·범위로 다시 부르면 이 AI 연결에 앞서 준 목록과 견줘 새로 생긴 요소(added)·값이나 상태가
-        바뀐 요소(updated)·사라진 번호(removed)만 주고 나머지 수(unchanged)를 알린다(5차 G17). 번호는 바꾸지 않는다(페이지 부품의 번호 그대로).
-        전체를 주는 때: 처음, full=true, 주소·문서가 바뀜(열쇠가 달라짐), 절반 이상이 바뀜, 마지막 전체 목록 뒤 VIEW_TTL, 새 연결·자동 정리 뒤(forget_views).
-        한 번에 받을 크기가 정해진 연결(Antigravity)에서 쪽을 나눠야 할 만큼 큰 전체 목록은 기억하지 않는다(AI가 뒤쪽을 안 읽었을 수 있다)."""
+        """web_snapshot을 다시 부르면 이 AI 연결에 **마지막으로 준 목록 하나**와 견줘 새로 생긴 요소(added)·값이나 상태가 바뀐 요소(updated)·
+        사라진 번호(removed)만 주고 나머지 수(unchanged)를 알린다(5차 G17). 번호는 바꾸지 않는다(페이지 부품의 번호 그대로).
+        차이를 주는 때는 열쇠(창·탭·문서·페이지 부품·주소·query·limit)가 마지막 목록과 **똑같을 때뿐**이다: 탭 A→B→A, 뒤로 가기처럼 그 사이
+        다른 목록을 줬으면 AI의 '앞 목록'은 그것이므로 전체를 준다. 기억은 요청 하나 안에서만(begin_request·중지·다시 연결·자동 정리·
+        곁일에서 비움), 마지막 전체 뒤 도구 호출 VIEW_CALLS번·VIEW_TTL초가 지나면 전체(자동 정리를 알 수 없는 연결에서도 같은 규칙).
+        또 전체: full=true, 절반 이상 바뀜, 차이가 전체보다 큼. 차이 결과는 원래 결과에서 elements만 바꿔 만든다(한 번만 오는 알림 보존).
+        한 번에 받을 크기가 정해진 연결(Antigravity)에서 쪽이 나뉠 수 있는 크기의 결과는 기억하지 않는다(AI가 뒤쪽을 안 읽었을 수 있다)."""
         if not isinstance(res, dict) or res.get("ok") is False:
             return res
         page = res.pop("_page", None)
         els = res.get("elements")
         if page is None or not isinstance(els, list):
+            self.forget_views()  # AI가 받은 목록이 무엇인지 알 수 없다
             return res
         key = (target.name, str(page), str(res.get("url") or ""), str(args.get("query") or ""), str(args.get("limit") or ""))
         cur = {e["ref"]: e for e in els if isinstance(e, dict) and "ref" in e}
         now, prev, out = time.time(), self._views.get(key), None
-        if prev is not None and not full and now - prev["at"] < VIEW_TTL:
+        fresh = prev is not None and now - prev["at"] < VIEW_TTL and self.req_tools - prev["call"] - 1 <= VIEW_CALLS
+        if fresh and not full:
             old = prev["els"]
             added = [e for r, e in cur.items() if r not in old]
             updated = [e for r, e in cur.items() if r in old and old[r] != e]
             removed = [r for r in old if r not in cur]
             if (len(added) + len(updated) + len(removed)) * 2 < max(len(old), len(cur), 1):
-                out = {"ok": True, "diff": VIEW_NOTE, "url": res.get("url"), "title": res.get("title"),
-                       "unchanged": len(cur) - len(added) - len(updated)}
+                out = {k: v for k, v in res.items() if k != "elements"}  # 목록이 아닌 칸(새 창 알림·안내 등)은 그대로
+                out.update(diff=VIEW_NOTE, unchanged=len(cur) - len(added) - len(updated))
                 if added:
                     out["added"] = added
                 if updated:
@@ -1652,21 +1681,20 @@ class ToolExecutor:
                     out["removed"] = removed
                     if res.get("truncated"):
                         out["removed_note"] = "목록이 limit에서 잘려 limit 밖으로 밀린 요소도 removed에 들 수 있습니다."
-                for k in ("total", "truncated", "blocked_frames"):
-                    if res.get(k):
-                        out[k] = res[k]
                 if len(json.dumps(out, ensure_ascii=False)) >= len(json.dumps(res, ensure_ascii=False)):
                     out = None  # 차이가 전체보다 크면 전체를 준다
-        if out is not None:
-            self._views[key] = {"at": prev["at"], "els": cur}
-            return out
-        fits = not self.result_budget or len(json.dumps(res, ensure_ascii=False).encode("utf-8")) <= self.result_budget
-        self._views.pop(key, None)
-        if fits:
-            self._views[key] = {"at": now, "els": cur}
-            while len(self._views) > VIEW_KEEP:
-                self._views.pop(next(iter(self._views)))
-        return res
+        give = out if out is not None else res
+        self._views = {}
+        if self._fits(give):
+            self._views[key] = {"at": prev["at"] if out is not None else now, "call": prev["call"] if out is not None else self.req_tools,
+                                "els": cur}
+        return give
+
+    def _fits(self, res: dict) -> bool:
+        """결과가 한 번에(쪽이 나뉘지 않고) AI에게 가는가. 외부 표시·안내가 덧붙을 여유를 둔다."""
+        if not self.result_budget:
+            return True
+        return len(json.dumps(res, ensure_ascii=False).encode("utf-8")) <= self.result_budget - VIEW_MARGIN
 
     def _keep_material(self, name: str, target: Target, args: dict, res: dict) -> dict:
         """읽기 도구의 긴 글을 작업 폴더에 보관하고 결과에 이름(saved)만 더한다. 이어 읽은 조각은 같은 자료에 덧붙인다.
@@ -3188,6 +3216,17 @@ def _preview_output(window: str, png: str) -> ToolOutput:
                        "next": "아직 붙이지 않았습니다. 이 그림이 붙일 부분이 맞으면 같은 인자에 checked=true를 더해 다시 부르세요"
                                "(이 그림 그대로 붙습니다). 다르면 원본 창을 다시 찍고 region을 고쳐 부르세요."}, ensure_ascii=False)
     return ToolOutput(text, [("image/png", shown)], is_error=False)
+
+
+def _has_page_notices(text: str) -> bool:
+    """동작 결과의 changed에 페이지가 쓴 알림 글(notices)이 있는가: 있으면 웹 글을 읽은 결과처럼 외부 내용 표시를 단다(5차 G17 검토)."""
+    if '"notices"' not in text or not text.startswith("{"):
+        return False
+    try:
+        ch = json.loads(text).get("changed")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(ch, dict) and bool(ch.get("notices"))
 
 
 def _err_out(code: str, message: str) -> ToolOutput:

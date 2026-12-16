@@ -40,6 +40,13 @@ def card_lines(description: str, code: str, target: str, backup_line: str, max_l
     return lines
 
 
+def out_tail(text: str, n: int = 8000) -> dict:
+    """코드가 print한 글의 끝 n자(오류·마지막 값이 끝에 있다). 앞을 잘랐으면 그 글자 수(output_cut)를 함께 준다:
+    실행층이 '앞 N자는 이미 잘림'을 알리게(앞부분이 출력의 처음인 것처럼 보이지 않게, 5차 G17 검토)."""
+    text = str(text or "")
+    return {"output": text[-n:], **({"output_cut": len(text) - n} if len(text) > n else {})}
+
+
 def run_guarded(code: str, ns: dict, stopped, seconds: float, filename: str) -> tuple[str, str | None, Exception | None, float]:
     """code를 ns에서 실행한다. (print 출력, 중단 이유 'stopped'|'timeout'|None, 코드가 낸 예외, 걸린 초).
     ns의 print는 출력을 모으는 것으로 바꾼다. stopped는 비상정지 여부를 돌려주는 함수."""

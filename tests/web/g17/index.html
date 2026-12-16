@@ -22,6 +22,7 @@
   <button id="add" type="button">줄 더하기</button>
   <button id="retitle" type="button">제목 바꾸기</button>
   <button id="toast" type="button">토스트</button>
+  <button id="late" type="button">늦은 알림</button>
   <a id="next" href="next.html">다음 쪽</a>
 </div>
 <div id="lines"></div>
@@ -46,6 +47,14 @@ document.getElementById("toast").addEventListener("click", () => {
   t.className = "toast";
   t.textContent = "임시 알림: 가상 처리 끝";
   document.body.appendChild(t);
+});
+document.getElementById("late").addEventListener("click", () => {
+  setTimeout(() => {
+    const t = document.createElement("div");
+    t.className = "toast";
+    t.textContent = "늦게 온 가상 알림";
+    document.body.appendChild(t);
+  }, 1200);
 });
 document.getElementById("qty").addEventListener("input", () => {
   document.getElementById("err").textContent = /^\d*$/.test(qty.value) ? "" : "수량은 숫자만 넣으세요";
