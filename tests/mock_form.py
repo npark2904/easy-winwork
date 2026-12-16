@@ -22,13 +22,15 @@ NET = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framewo
 TITLES = {"winforms": "거래 입력 - 모의 폼 (윈폼)", "wpf": "거래 입력 - 모의 폼 (WPF)", "qt": "거래 입력 - 모의 폼 (Qt)"}
 FIELDS0 = {"거래처": "", "담당자": "김가상", "품명": "", "수량": "", "구분": "내수", "창고": "", "긴급": False, "납기일": "2026-12-01", "비고": ""}
 TRAP_TITLES = {"winforms": "함정 폼 (윈폼)", "wpf": "함정 폼 (WPF)"}
+CHANNEL_TITLES = {"winforms": "통로 폼 (윈폼)", "wpf": "통로 폼 (WPF)"}
 FILE_TITLE = "파일 주고받기 - 모의 폼"
 CLICKS = ("조회", "저장", "삭제", "닫기", "내보내기", "끝내기")
 
 
 def build(kind: str) -> Path:
     """윈폼·WPF 모의 폼을 만든다(원본이 바뀌었을 때만 다시). 컴파일러가 없으면 RuntimeError."""
-    name = {"winforms": "EwwMockWinForm", "wpf": "EwwMockWpfForm", "trap": "EwwMockTrapForm", "file": "EwwMockFileForm", "keys": "EwwMockKeyForm"}[kind]
+    name = {"winforms": "EwwMockWinForm", "wpf": "EwwMockWpfForm", "trap": "EwwMockTrapForm", "file": "EwwMockFileForm", "keys": "EwwMockKeyForm",
+            "channels": "EwwMockChannelForm"}[kind]
     src, exe = SRC / (name + ".cs"), OUT / (name + ".exe")
     if exe.is_file() and exe.stat().st_mtime >= src.stat().st_mtime:
         return exe
@@ -38,7 +40,9 @@ def build(kind: str) -> Path:
     OUT.mkdir(parents=True, exist_ok=True)
     forms = ["System.Drawing.dll", "System.Windows.Forms.dll"]
     wpf = ["System.Xaml.dll", "WPF\\WindowsBase.dll", "WPF\\PresentationCore.dll", "WPF\\PresentationFramework.dll"]
-    refs = ["System.dll", "System.Core.dll"] + {"winforms": forms, "wpf": wpf, "trap": forms + wpf, "file": forms, "keys": forms}[kind]
+    uia = ["WPF\\UIAutomationProvider.dll", "WPF\\UIAutomationTypes.dll"]
+    refs = ["System.dll", "System.Core.dll"] + {"winforms": forms, "wpf": wpf, "trap": forms + wpf, "file": forms, "keys": forms,
+                                                "channels": forms + wpf + uia}[kind]
     cmd = [str(csc), "/nologo", "/target:winexe", "/optimize+", "/out:" + str(exe)] + ["/r:" + str(NET / r) for r in refs] + [str(src)]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0 or not exe.is_file():
@@ -59,6 +63,11 @@ def keys_command(state: Path) -> list[str]:
 def trap_command(kind: str, state: Path) -> list[str]:
     """함정 모의 폼(엉뚱한 것을 누르거나 넣기 쉬운 화면)을 띄우는 명령줄. kind: winforms | wpf"""
     return [str(build("trap")), str(state)] + (["wpf"] if kind == "wpf" else [])
+
+
+def channel_command(kind: str, state: Path) -> list[str]:
+    """통로 모의 폼(5차 G10: 창 메시지·접근성 값 쓰기 가운데 하나만 받는 칸, 접근성 누르기가 없는 요소)을 띄우는 명령줄. kind: winforms | wpf"""
+    return [str(build("channels")), str(state)] + (["wpf"] if kind == "wpf" else [])
 
 
 def command(kind: str, state: Path, busy: int = 0) -> list[str]:

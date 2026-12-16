@@ -454,6 +454,20 @@ class Worker:
         self.generic.allow_paste = bool(allow)
         return {"allow_paste": self.generic.allow_paste}
 
+    def m_set_channel_hints(self, hints=None):
+        """통로 기억(5차 G10): 실행층이 이 프로그램에 맞춰 준 통로 순서 힌트. 순서만 바꾸고 승인·비밀번호 칸 검사와는 무관하다.
+        실제 입력은 실제 입력이 허용됐을 때만 앞당긴다(워커가 다시 본다)."""
+        clean: dict = {}
+        for kind, per in (hints or {}).items() if isinstance(hints, dict) else ():
+            if kind not in ("type", "select", "click") or not isinstance(per, dict):
+                continue
+            for ctl, h in list(per.items())[:200]:
+                if isinstance(h, dict):
+                    clean.setdefault(kind, {})[str(ctl)[:80]] = {
+                        k: [c for c in h.get(k) or () if c in ("message", "uia", "real")] for k in ("first", "last", "known")}
+        self.generic.channel_hints = clean
+        return {"kinds": sorted(clean)}
+
     def m_real_input_state(self):
         """지금 실제 키보드·마우스 입력 중인지(읽기 전용, 잠금 없이 즉시). GUI가 '건드리지 마세요' 띠에 쓴다."""
         return {**w.real_input_state(), "hotkey": self.stop.presses}

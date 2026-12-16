@@ -201,6 +201,10 @@ def _row(p: Plan, res: dict) -> dict:
     for k in ("verified", "via"):
         if k in res:
             r[k] = res[k]
+    for k in ("tried", "ctl"):  # 통로 기억(5차 G10): 멈춘 단계(오류)의 것도 싣는다(실행층이 단계마다 배운다)
+        v = res.get(k, (res.get("error") or {}).get(k) if isinstance(res.get("error"), dict) else None)
+        if v:
+            r[k] = v
     if "verified" in res and res["verified"] is None:
         r["unverified"] = True
     for k in ("note", "warning", "new_windows", "busy", "uncertain"):

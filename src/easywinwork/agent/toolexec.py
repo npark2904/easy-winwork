@@ -251,6 +251,8 @@ WEB_EDIT_TOOLS = {"web_type", "web_fill", "web_press", "web_insert_rich", "web_r
                   "web_click", "web_check", "web_select", "web_mouse", "web_upload", "web_navigate", "web_do"}
 # 동작 목록(5차 G9): 여러 동작을 한 번에. 위험 동작이 들면 목록 전체를 한 번 승인하고, 워커가 단계마다 승인 검사를 그대로 한다
 STEP_TOOLS = {"win_do", "web_do"}
+# 통로 기억(5차 G10)을 적는 도구 → 종류. 동작 목록(win_do)은 단계의 do가 종류다
+CHANNEL_TOOLS = {"win_type": "type", "win_select": "select", "win_click": "click", "win_do": ""}
 EDIT_STEP_AREAS = 5  # 동작 목록 하나에서 편집 전 백업을 볼 번호(서로 다른 단계 번호) 수
 # 동작 목록이 그 단계에서 멈췄는데 누르기 전이었던 것(장부를 이전 상태로 돌린다)
 STEP_NOT_RUN = {"step_needs_approval", "popup_open", "stale_ref", "list_timeout", "unknown_ref", "secret", "wrong_kind", "stopped",
@@ -326,6 +328,9 @@ class ToolExecutor:
         self.allow_general_browser = False  # 웹 모드가 아닌 브라우저 조작(설정)
         self.preapprove_plan = True  # 설정: 계획 승인 후 그 버튼은 다시 묻지 않는가
         self.rules = None  # RuleStore(규칙 사전). 있으면 find_rules·save_rule 도구와 요청 앞 주입을 쓴다
+        # 통로 기억(5차 G10): ChannelStore. 있으면 넣기·고르기·누르기 결과의 통로를 프로그램별로 적고 워커에 순서 힌트를 보낸다
+        self.channels = None
+        self._hints_sent: dict[str, dict] = {}  # 창 이름 → 마지막으로 보낸 힌트(바뀔 때만 다시 보낸다)
         self.store = None  # AttachmentStore(대화 단위 첨부 작업 폴더). run_python·view_attachment가 쓴다
         self.runner = None  # PythonRunner(제한 실행기)
         self.allow_code = True  # 설정: 첨부 코드 실행 허용
@@ -399,6 +404,7 @@ class ToolExecutor:
             self._batch = None
         self._src.pop(name, None)
         self._confirmed.discard(name)
+        self._hints_sent.pop(name, None)
 
     def set_access(self, name: str, access: str) -> None:
         if name in self.targets:
@@ -888,7 +894,9 @@ class ToolExecutor:
         if acting:
             self._scan_opened(target, None)  # 앞 동작 뒤 늦게 뜬 창부터
             before, tick0 = self._probe(), self._tick()
+        self._send_hints(target, name)
         res = target.client.call_tool(name, **args)
+        self._learn_channels(target, name, res)
         if acting:
             time.sleep(0.3)
             self._scan_opened(target, (before, tick0), res)
@@ -1545,7 +1553,46 @@ class ToolExecutor:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": {"code": "internal", "message": "실제 입력을 켜지 못했습니다: %s" % e}}
         self._real_granted.add(target.name)
-        return target.client.call_tool(name, **{**args, "real": True})
+        out = target.client.call_tool(name, **{**args, "real": True})
+        rows = res.get("steps") if isinstance(res, dict) else None  # 이어 한 동작 목록: 멈춘 단계부터만 센다(앞 단계는 이미 셌다)
+        self._learn_channels(target, name, out, from_step=rows[-1].get("i", 0) if rows else 0)
+        return out
+
+    # ------------------------------------------------------------ 통로 기억(5차 G10)
+    def _channel_target(self, target: Target, name: str) -> bool:
+        return (self.channels is not None and name in CHANNEL_TOOLS and target.generic and not target.web and not target.excel
+                and bool(target.program))
+
+    def _send_hints(self, target: Target, name: str) -> None:
+        """그 프로그램의 통로 기억을 워커에 힌트로 보낸다(바뀌었을 때만). 힌트는 순서만 바꾼다. 실패해도 동작은 그대로 한다."""
+        if not self._channel_target(target, name):
+            return
+        try:
+            hints = self.channels.hints(target.program, self._version_of(target), allow_real=bool(self.real_input_setting))
+            if self._hints_sent.get(target.name) != hints:
+                target.client.request("set_channel_hints", hints=hints)
+                self._hints_sent[target.name] = hints
+        except Exception:  # noqa: BLE001 - 힌트는 덤이다
+            pass
+
+    def _learn_channels(self, target: Target, name: str, res, from_step: int = 0) -> None:
+        """도구 결과(동작 목록이면 단계마다)의 통로를 프로그램별로 적는다. 실행 파일 이름·컨트롤 종류·통로·횟수만 적는다."""
+        if not self._channel_target(target, name) or not isinstance(res, dict):
+            return
+        from ..knowledge.channels import outcomes
+
+        if name == "win_do":
+            items = [(r.get("do"), r) for r in res.get("steps") or () if isinstance(r, dict) and r.get("i", 0) >= from_step]
+        else:
+            items = [(CHANNEL_TOOLS[name], res)]
+        try:
+            version = self._version_of(target)
+            for kind, r in items:
+                ctl, got = outcomes(kind, r)
+                if got:
+                    self.channels.record(target.program, version, kind, ctl, got)
+        except Exception:  # noqa: BLE001 - 기억은 덤이다(동작 결과는 그대로)
+            pass
 
     def _revoke_real(self) -> None:
         """요청 동안만 허용한 실제 입력을 설정 값으로 되돌린다."""
@@ -1963,6 +2010,7 @@ class ToolExecutor:
             for put_i in puts.values():
                 self._ledger_end(put_i, L.DOING, "응답 없음", {})
             raise
+        self._learn_channels(target, name, res)
         res["user_approved"] = True
         if steps:
             e = (res.get("error") or {}) if res.get("ok") is False else {}

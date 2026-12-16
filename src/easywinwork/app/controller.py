@@ -36,6 +36,7 @@ from ..agent.usage import DEFAULT_PATH as USAGE_PATH, UsageStore
 from ..agent.backends import providers
 from ..agent.types import Event
 from ..knowledge.rules import RuleStore
+from ..knowledge.channels import ChannelStore
 from .fxrate import fetch_usd_krw
 from .learn import LearnController
 from .models import BlockModel, CHAT_ROLES, DictModel, ImageStore
@@ -246,6 +247,8 @@ class ChatController(QObject):
         self.learn = LearnController(self, RuleStore(rules_path) if rules_path else RuleStore())
         self.learn.toast.connect(self.toast)
         self.session.rules = self.learn.store
+        self.channels = ChannelStore(self.learn.store.path.with_name("channels.json"))  # 통로 기억(5차 G10): 규칙 사전 옆
+        self.session.channels = self.channels
         self.wizard = SetupWizard(self)  # 첫 실행 설정 마법사(N0)
         self.session.on_windows_changed = self._useRefresh.emit  # 도구 스레드에서 불려도 신호라서 안전하다
         self.session.on_attach_dropped = self._attachDropped.emit
@@ -1664,9 +1667,37 @@ class ChatController(QObject):
                     err = "조작 방식 판정을 읽지 못했습니다: %s" % e
             info = describe(kind, t.program or t.name, state)
             info.update({"title": t.title or t.name, "app": self._guide_app(t), "error": err})
+            line = self._channel_line(t) if kind == "generic" else ""
+            if line:  # 통로 기억(5차 G10): 이 프로그램에서 통한 입력 통로 한 줄과 [통로 기억 지우기]
+                info["rows"] = list(info.get("rows") or []) + [["입력 통로", line]]
+                info["channels"] = t.name
             self._infoDone.emit(info)
 
         threading.Thread(target=work, daemon=True, name="eww-wininfo").start()
+
+    def _channel_line(self, t) -> str:
+        """프로그램 정보의 '입력 통로' 한 줄(기억이 없거나 주 버전이 다르면 빈 글자). 별도 스레드에서 부른다."""
+        if not t.program or t.web or t.excel:
+            return ""
+        try:
+            from ..winpick.wininfo import window_version
+
+            return self.channels.describe(t.program, window_version(t.hwnd) if t.hwnd else "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    @Slot(str)
+    def forgetChannels(self, name: str) -> None:
+        """프로그램 정보의 [통로 기억 지우기]: 그 창 프로그램의 통로 기억을 지운다(다음 동작부터 기본 순서로 시도)."""
+        t = self._target_named(name)
+        if t is None or not t.program:
+            self.toast.emit("그 창을 찾지 못했습니다.")
+            return
+        self.channels.forget(t.program)
+        ex = getattr(self.session, "execu", None)
+        if ex is not None:
+            ex._hints_sent.pop(t.name, None)  # 다음 동작 전에 빈 힌트를 다시 보낸다
+        self.toast.emit("'%s'의 통로 기억을 지웠습니다." % t.program)
 
     def _guide_app(self, t) -> str:
         """가이드를 묶는 이름(실행층과 같은 규칙: 웹은 '웹:주소', 그 밖은 프로그램 이름). 별도 스레드에서 부른다."""

@@ -41,7 +41,7 @@ from .adapters import detect_adapter, exe_name as adapter_exe_name, is_std_class
 from .filedialog import FileDialogMixin
 from .safety import ActionLog, Approvals, StopSwitch
 from .finder import TYPE_KINDS, norm
-from .generic_actions import DANGER_HIT_KINDS, UIA_PRESS_KINDS
+from .generic_actions import DANGER_HIT_KINDS, KNOWN_NOTE, SWITCH_NOTE, UIA_PRESS_KINDS, class_key, put_tried
 from .screenmap import is_danger_text
 
 GRANT_TTL = 600.0  # 클릭·입력 시작 승인의 유효 시간(초)
@@ -57,6 +57,7 @@ MOD_VK = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12}
 COMBO_NEEDS_APPROVAL = {"alt+f4", "ctrl+s", "ctrl+shift+s", "ctrl+enter", "ctrl+shift+enter", "alt+enter", "alt+s", "ctrl+w", "ctrl+p",
                         "ctrl+q", "ctrl+f4", "shift+delete"}
 ES_MULTILINE, ES_PASSWORD = 0x0004, 0x0020
+ES_READONLY, ES_NUMBER = 0x0800, 0x2000
 EM_GETPASSWORDCHAR = 0x00D2
 PASTE_MIN = 30  # 이 글자 수부터(또는 여러 줄) 실제 입력에 붙여넣기를 쓴다
 PASTE_WAIT = 1.5  # 붙은 것을 읽어 확인할 수 없는 칸에서 클립보드를 되돌리기 전에 기다리는 시간(초)
@@ -395,6 +396,10 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         self._adapter: dict | None = None
         self.allow_real = False  # 실제 키보드·마우스(SendInput) 허용(사용자 설정, 기본 금지)
         self.allow_paste = True  # 긴 글의 실제 입력에 클립보드 붙여넣기를 써도 되는가(사용자 설정)
+        # 통로 기억(5차 G10): 실행층이 준 이 프로그램의 힌트 {종류: {컨트롤 종류: {"first", "last", "known"}}}. 순서만 바꾼다
+        self.channel_hints: dict = {}
+        self._worked: dict = {}  # 이번 실행에서 통한 통로 {(종류, 컨트롤 종류): {통로}}: 기억이 아직 없을 때도 '통한 통로'로 본다
+        self._value_sent = False
         self.defer_when_user_active = True  # 사용자가 입력 중이면 새 창을 띄울 수 있는 동작을 미룸
         self.user_wait = 3.0  # 미루기 전에 사용자가 쉬기를 기다리는 시간(초)
         self._real_used = False
@@ -420,6 +425,8 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         if not hwnd or not w.IsWindow(hwnd):
             raise ValueError("창을 찾지 못했습니다.")
         self.frame = self.cur = hwnd
+        if w.pid_of(hwnd) != getattr(self, "pid", None):
+            self._worked = {}  # 다른 프로그램에 붙으면 이번 실행에서 통한 통로도 버린다
         self.pid = w.pid_of(hwnd)
         self.allowed = {int(hwnd)}
         self._known = set(self._raw_windows())
@@ -1337,25 +1344,35 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                 return need
         before = set(self._raw_windows())
         via = "real" if real else "message"
+        uia_hit = bool(hit and hit.get("via") == "uia" and hit.get("_elem") is not None)
+        ctl = self._ctl_name(e=hit["_elem"], kind=hit["kind"]) if uia_hit else class_key(w.class_name(h))
+        tried: list[str] = []
         if real:
             self._real_click_at(sx, sy, double, button)  # 허용·휴지 확인은 안에서(사용자가 쉴 때까지 기다림)
         else:
             self._defer_if_user_active()
             pressed, unsure = False, ""
-            if hit and hit.get("via") == "uia" and hit["kind"] in UIA_PRESS_KINDS and button == "left" and not double:
+            # 접근성 누르기 → 전달 자체가 안 됐을 때만 창 메시지 클릭(효과가 안 보인다고 다시 누르지 않는다). 프로그램별 기억이 접근성
+            # 누르기를 뒤로 미뤘으면(그 종류에서 한 번도 전달되지 않음) 바로 창 메시지로 누른다(5차 G10)
+            if (uia_hit and hit["kind"] in UIA_PRESS_KINDS and button == "left" and not double
+                    and self._ladder("click", ctl, ["uia", "message"])[0][0] == "uia"):
                 pressed, unsure = self._press(hit["_elem"])
+                if not pressed and not unsure:
+                    tried.append("uia:failed")
             if unsure:
-                return self._unsure_press(label, unsure, before)
+                return {**self._unsure_press(label, unsure, before), "ctl": ctl}
             if pressed:
                 via = "uia"
             else:
                 self._post_click(h, cx, cy, bool(double), button)
+                if tried:
+                    tried.append("message:sent")
         if hit:
             hit.pop("_elem", None)
             hit.pop("secret", None)
         self.last_point, self._last_point_win = (sx, sy), self.cur
         time.sleep(0.4)
-        res = {"clicked": label, "target_class": w.class_name(h), "via": via}
+        res = put_tried({"clicked": label, "target_class": w.class_name(h), "via": via, "ctl": ctl}, tried)
         if real:
             res["real"] = True
         if it is not None:
@@ -1442,12 +1459,92 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         gate = self._session_gate(approval)
         if gate:
             return gate
+        cls = w.class_name(h)
+        ctl = class_key(cls)
+        tried: list[str] = []
+        known: set[str] = set()
+        via = "real" if real else "message"
+        if not real:
+            # 통로 사다리(5차 G10): 표준 입력칸이면 창 메시지 → 접근성 값 쓰기 → 실제 입력. 넣기 전 값 그대로일 때만 다음 통로로 간다
+            order, known = self._ladder("type", ctl, self._type_ways(h, cls, before, text, std_edit))
+            for way in order:
+                if way == "real":
+                    if not self.allow_real:
+                        return _err("needs_foreground", "창 메시지·접근성으로 넣어도 값이 바뀌지 않습니다. 실제 키보드 입력이 필요합니다.",
+                                    setting="allow_real_input", retry_real=True, ctl=ctl, tried=tried,
+                                    **({"target": into} if into else {}))
+                    real, via = True, "real"
+                    break
+                if way == "message":
+                    self._type_by_message(h, text, bool(replace), multi, std_edit)
+                else:
+                    self._type_by_value(h, text, bool(replace), before)
+                via = way
+                if len(order) == 1:
+                    break  # 사다리가 없는 칸: 예전처럼 한 번 넣고 아래에서 확인한다
+                out = self._typed_outcome(h, text, bool(replace), before)
+                if way == "uia" and out == "unchanged" and not self._value_sent:
+                    out = "failed"  # 값 쓰기를 받지 않는 칸(지원 안 함·읽기 전용): 아무것도 보내지 않았다
+                tried.append("%s:%s" % (way, out))
+                if out == "failed" or (out == "unchanged" and way not in known):
+                    continue
+                break
         saved = None
         if real and paste and self.allow_paste and (multi or len(text) >= PASTE_MIN) and not self._paste_blocked_here():
             saved = w.clipboard_snapshot()  # 그림·파일 등이 있으면 None → 타자로
         if real:
             self._real_type(h, text, bool(replace), saved, newline)
-        elif multi and std_edit:
+            time.sleep(0.3 + (0 if saved is not None else 0.01 * len(text)))
+        res: dict = {"typed": len(text), "target_class": cls, "via": via, "ctl": ctl}
+        if into:
+            res["target" if explicit else "into"] = into  # 어디에 넣었는지(대상을 주지 않았으면 into)
+        if real:
+            res["real"] = True
+        if saved is not None:
+            res["pasted"] = True
+        if explicit or _kind(cls, h) == "edit":
+            got = self._edit_lines(h)
+            if got is not None:
+                res["value"] = got[:EDIT_MAX]
+                res["verified"] = got == text if replace else self._added(before, got, text)
+                self._note_previous(res, before, bool(replace))
+                if not res["verified"]:
+                    res["warning"] = "입력 뒤 읽은 값이 기대와 다릅니다. win_screenshot으로 확인하세요."
+                    if saved is not None:
+                        res["warning"] += " 붙여넣기를 받지 않는 칸일 수 있습니다. 칸의 내용을 확인한 뒤 paste=false로 다시 하세요."
+            if tried and via == "real":
+                tried.append("real:" + ("unreadable" if got is None else "ok" if res.get("verified") else
+                                        "unchanged" if got == before else "partial"))
+            if res.get("verified") is True:
+                self._worked.setdefault(("type", ctl), set()).add(via)
+            if tried and tried[-1].endswith(":unchanged") and via in known:
+                res["channel_note"] = KNOWN_NOTE
+            elif via == "uia" and "message:unchanged" in tried:
+                res["channel_note"] = SWITCH_NOTE
+            put_tried(res, tried)
+        else:
+            res["verified"] = None
+            png = self._around_point()
+            if png:
+                res["png_base64"] = png
+                res["hint"] = "입력칸을 읽을 수 없어 누른 자리 둘레의 그림을 붙입니다. 그림으로 들어간 글자를 확인하세요."
+            else:
+                res["hint"] = "입력칸을 읽을 수 없는 대상이라 확인하지 못했습니다. win_screenshot으로 확인하세요."
+        return res
+
+    def _type_ways(self, h, cls: str, before, text: str, std_edit: bool) -> list[str]:
+        """이 칸에 쓸 수 있는 통로(5차 G10). 사다리는 창 클래스로 표준 입력칸임이 확실하고(다시 읽은 값이 믿을 만함) 넣기 전 값을 읽었을 때만.
+        읽기 전용·꺼진 칸, 숫자만 받는 칸에 숫자 아닌 글은 사다리를 타지 않는다(프로그램이 막은 것을 다른 통로로 비켜 가지 않게).
+        서식 편집 영역(RichEdit)에는 값 쓰기를 쓰지 않는다(서식이 사라짐)."""
+        if not std_edit or before is None or _kind(cls, h, True) != "edit" or not w.IsWindowEnabled(h):
+            return ["message"]
+        st = w.style(h)
+        if st & ES_READONLY or (st & ES_NUMBER and not text.isdigit()):
+            return ["message"]
+        return ["message", "real"] if _norm_class(cls).upper().startswith("RICHEDIT") else ["message", "uia", "real"]
+
+    def _type_by_message(self, h, text: str, replace: bool, multi: bool, std_edit: bool) -> None:
+        if multi and std_edit:
             if replace:
                 w.send(h, 0x00B1, 0, -1)
             w.replace_sel(h, text.replace("\n", "\r\n"))  # Enter 키를 누르지 않는다
@@ -1464,33 +1561,33 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                     continue
                 for unit in _utf16(ch):
                     w.post(h, 0x0102, unit, 1)  # WM_CHAR
-        time.sleep(0.3 + (0 if saved is not None else 0.01 * len(text)))
-        res: dict = {"typed": len(text), "target_class": w.class_name(h), "via": "real" if real else "message"}
-        if into:
-            res["target" if explicit else "into"] = into  # 어디에 넣었는지(대상을 주지 않았으면 into)
-        if real:
-            res["real"] = True
-        if saved is not None:
-            res["pasted"] = True
-        if explicit or _kind(w.class_name(h), h) == "edit":
+        time.sleep(0.3 + 0.01 * len(text))
+
+    def _type_by_value(self, h, text: str, replace: bool, before) -> None:
+        """창이 있는 입력칸에 접근성 값 쓰기. 보냈는지는 self._value_sent에 둔다(받지 않는 칸이면 False)."""
+        self._value_sent = False
+        try:
+            e = self.uia.from_handle(h)
+            want = text if replace else (before or "") + text
+            self._value_sent = e is not None and self.uia.set_value(e, want.replace("\n", "\r\n") if "\n" in want else want) is not None
+        except Exception:  # noqa: BLE001 - 보내다 오류: 바뀌었는지는 다시 읽어 판단한다
+            self._value_sent = True
+        time.sleep(0.1)
+
+    def _typed_outcome(self, h, text: str, replace: bool, before: str) -> str:
+        """넣은 뒤 다시 읽은 결과: ok(기대대로) / unchanged(넣기 전 그대로) / partial(일부·다른 값) / unreadable(읽지 못함).
+        그대로이면 늦게 반영하는 프로그램일 수 있어 잠깐 더 본다(창 메시지로 보낸 글자가 아직 큐에 남았을 수 있다)."""
+        for i in range(4):
+            if i:
+                time.sleep(0.2)
             got = self._edit_lines(h)
-            if got is not None:
-                res["value"] = got[:EDIT_MAX]
-                res["verified"] = got == text if replace else self._added(before, got, text)
-                self._note_previous(res, before, bool(replace))
-                if not res["verified"]:
-                    res["warning"] = "입력 뒤 읽은 값이 기대와 다릅니다. win_screenshot으로 확인하세요."
-                    if saved is not None:
-                        res["warning"] += " 붙여넣기를 받지 않는 칸일 수 있습니다. 칸의 내용을 확인한 뒤 paste=false로 다시 하세요."
-        else:
-            res["verified"] = None
-            png = self._around_point()
-            if png:
-                res["png_base64"] = png
-                res["hint"] = "입력칸을 읽을 수 없어 누른 자리 둘레의 그림을 붙입니다. 그림으로 들어간 글자를 확인하세요."
-            else:
-                res["hint"] = "입력칸을 읽을 수 없는 대상이라 확인하지 못했습니다. win_screenshot으로 확인하세요."
-        return res
+            if got is None:
+                return "unreadable"
+            if got == text if replace else self._added(before, got, text):
+                return "ok"
+            if got != before:
+                return "partial"
+        return "unchanged"
 
     @staticmethod
     def _added(before: str | None, got: str, text: str) -> bool:

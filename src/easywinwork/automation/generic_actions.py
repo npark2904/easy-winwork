@@ -5,6 +5,9 @@ GenericToolbox에 섞어 쓰는 묶음이다(상태는 GenericToolbox가 가진�
 - 번호는 창 메시지 컨트롤과 접근성 요소가 함께 쓰고, 같은 컨트롤은 다시 훑어도 같은 번호다.
 - 통로는 창 메시지 → 접근성 → (허용된 경우) 실제 입력 순서로 쓰고, 결과에 쓴 통로(via)를 적는다.
 - 넣거나 고른 뒤에는 다시 읽어 확인한 값(verified)을 돌려준다.
+- 통로 사다리(5차 G10): 넣기는 한 번의 호출 안에서 통로를 차례로 쓰되, **넣기 전 값 그대로일 때만** 다음 통로로 간다(일부만 들어갔거나 다른
+  값이면 멈춘다: 두 번 넣지 않게). 누르기는 통로가 전달 자체에 실패했을 때만 다음 통로로 간다(효과가 안 보인다고 다시 누르지 않는다).
+  실행층이 준 힌트(channel_hints, 프로그램별 기억)는 순서만 바꾼다. 결과에 via·tried(시도한 통로)·ctl(컨트롤 종류)을 적는다.
 """
 from __future__ import annotations
 
@@ -61,6 +64,30 @@ ONE_LINE_MAX = 44  # 접근성 입력칸이 이 높이(픽셀)보다 낮으면 �
 def _menu_norm(s: str) -> str:
     """메뉴 글 비교용: 단축키 안내(탭 뒤)·말줄임을 떼고 norm."""
     return norm((s or "").split("\t")[0].replace("...", "").replace("…", ""))
+
+
+CHANNELS = ("message", "uia", "real")
+# 전에 통한 통로로 넣었는데 값이 그대로일 때: 프로그램이 거절했을 수 있어 다른 통로로 바꿔 넣지 않는다(검사를 비켜 가지 않게)
+KNOWN_NOTE = ("이 칸 종류에 전에 통한 통로로 넣었는데 값이 그대로입니다. 프로그램이 이 값을 받지 않은 것일 수 있어 다른 통로로 바꿔 넣지 "
+              "않았습니다. 값·칸을 확인하세요.")
+# 창 메시지로 친 글자가 안 들어가 값 쓰기로 넣었을 때: 글자를 거절하는 칸이면 프로그램의 검사를 비켜 간 것이다
+SWITCH_NOTE = ("창 메시지로 친 글자가 들어가지 않아 접근성 값 쓰기로 넣었습니다. 글자를 거절하는 칸(숫자만 받는 칸·조회로만 고르는 칸)이면 "
+               "되돌리고 그 프로그램의 방법으로 넣으세요.")
+
+
+def class_key(cls: str) -> str:
+    """통로 기억에 쓰는 창 클래스 이름: 실행마다 달라지는 뒷부분을 뗀다(윈폼 'WindowsForms10.EDIT.app.0.…' → 'WindowsForms10.EDIT',
+    'Afx:00400000:8:…' → 'Afx', 'HwndWrapper[…]' → 'HwndWrapper')."""
+    if cls.startswith("WindowsForms10."):
+        return ".".join(cls.split(".")[:2])
+    return re.split(r"[:\[]", cls or "", maxsplit=1)[0][:80] or "?"
+
+
+def put_tried(res: dict, tried: list[str]) -> dict:
+    """시도한 통로(5차 G10)는 둘 이상 시도했거나 끝내 되지 않았을 때만 싣는다(결과를 불리지 않게)."""
+    if len(tried) > 1 or (tried and not tried[-1].endswith((":ok", ":sent"))):
+        res["tried"] = list(tried)
+    return res
 
 
 class ActionsMixin:
@@ -181,6 +208,7 @@ class ActionsMixin:
             if d["focused"]:
                 it.extra["focused"] = True
             it.extra["has"] = d["has"]
+            it.extra["fw"] = d.get("fw") or ""  # 통로 기억의 컨트롤 종류(5차 G10)
             if d.get("fw") == CHROME:
                 it.extra["chrome"] = True
                 if rich:
@@ -366,6 +394,41 @@ class ActionsMixin:
             return self._logical((r.left, r.top, r.right - r.left, r.bottom - r.top))
         except Exception:  # noqa: BLE001
             return it.rect
+
+    # ------------------------------------------------------------ 통로(5차 G10)
+    def _ctl_name(self, h: int = 0, it: Item | None = None, e=None, kind: str = "") -> str:
+        """통로 기억에 쓰는 컨트롤 종류: 창이 있는 컨트롤은 창 클래스(class_key), 접근성 항목은 'uia:종류/프레임워크'.
+        창 제목·칸의 값은 넣지 않는다."""
+        if it is not None and it.via == "win":
+            h = it.h
+        if h and (it is None or it.via == "win"):
+            try:
+                return class_key(w.class_name(h))
+            except Exception:  # noqa: BLE001
+                return "?"
+        fw = None
+        if it is not None:
+            kind, fw, e = it.kind, it.extra.get("fw"), it.elem
+        if fw is None and e is not None:
+            try:
+                fw = str(e.CurrentFrameworkId or "")
+            except Exception:  # noqa: BLE001
+                fw = ""
+        return ("uia:%s/%s" % (kind or "other", fw or "?"))[:80]
+
+    def _ladder(self, kind: str, ctl: str, default: list[str]) -> tuple[list[str], set[str]]:
+        """통로 순서: 기본 순서에 실행층이 준 프로그램별 힌트(channel_hints)를 입힌다. 힌트는 **순서만** 바꾼다.
+        first는 앞으로(실제 입력은 실제 입력이 허용됐을 때만), last는 뒤로. 실제 입력은 first에 없으면 늘 맨 끝이다.
+        → (순서, 이 컨트롤 종류에서 전에 통한 통로: 기억의 known + 이번 실행에서 통한 것). 통한 통로로 넣었는데 값이 그대로면
+        프로그램이 거절한 것으로 보고 다른 통로로 바꾸지 않는다(숫자만 받는 칸 등의 검사를 값 쓰기로 비켜 가지 않게)."""
+        h = ((getattr(self, "channel_hints", None) or {}).get(kind) or {}).get(ctl) or {}
+        first = [c for c in h.get("first") or () if c in default and (c != "real" or self.allow_real)]
+        last = [c for c in h.get("last") or () if c in default and c not in first and c != "real"]
+        order = first + [c for c in default if c not in first and c not in last and c != "real"] + last
+        if "real" in default and "real" not in first:
+            order.append("real")
+        known = set(h.get("known") or ()) | self._worked.get((kind, ctl), set())
+        return order, {c for c in known if c in default}
 
     # ------------------------------------------------------------ 찾기·목록
     def t_find(self, query: str = "", kind=None, page: int = 1) -> dict:
@@ -594,6 +657,8 @@ class ActionsMixin:
 
     def _type_uia(self, it: Item, text: str, replace, real: bool, paste: bool, newline: str, approval,
                   explicit: bool = True) -> dict:
+        """접근성 항목에 넣기. 통로는 접근성 값 쓰기 → (허용됐을 때만) 실제 입력(5차 G10). 창 손잡이가 있는 컨트롤은 _scan_uia가 이미
+        창 메시지 항목으로 합쳐 두므로, 접근성 항목에는 창 메시지 통로가 없다."""
         if it.secret:
             return G._err("secret", "비밀번호 칸에는 입력하지 않습니다. 사용자가 직접 입력해야 합니다.")
         if it.kind == "combo" and "value" not in it.extra.get("has", ()):
@@ -604,7 +669,8 @@ class ActionsMixin:
         if gate:
             return gate
         e = it.elem
-        res: dict = {"typed": len(text), "target": self._b(it)}
+        ctl = self._ctl_name(it=it)
+        res: dict = {"typed": len(text), "target": self._b(it), "ctl": ctl}
         want, before = None, None
         try:
             e = self.uia.value_owner(e)
@@ -622,9 +688,13 @@ class ActionsMixin:
             # 서식 편집 영역에 값 쓰기를 하면 서식 없는 글로 통째로 바뀌고 프로그램은 바뀐 줄 모른다(실측): 실제 입력으로만 넣는다
             if not self.allow_real:
                 return G._err("needs_foreground", "서식 편집 영역입니다. 서식을 지키고 프로그램이 알아채게 하려면 실제 키보드 입력이 필요합니다.",
-                              setting="allow_real_input", retry_real=True, target=self._b(it))
+                              setting="allow_real_input", retry_real=True, target=self._b(it), ctl=ctl)
             real = True
-        if not real:
+        order, known = (["real"], set()) if real else self._ladder("type", ctl, ["uia", "real"])
+        tried: list[str] = []
+        for way in order:
+            if way == "real":
+                break
             try:
                 want = text if replace else (before or "") + text
                 got = self.uia.set_value(e, want.replace("\n", "\r\n") if "\n" in want else want)
@@ -639,18 +709,38 @@ class ActionsMixin:
                     pass
                 if not self.allow_real:
                     return G._err("needs_foreground", "서식 편집 영역입니다. 프로그램이 알아채게 하려면 실제 키보드 입력이 필요합니다.",
-                                  setting="allow_real_input", retry_real=True, target=self._b(it))
-                got = None
+                                  setting="allow_real_input", retry_real=True, target=self._b(it), ctl=ctl)
+                break
             if got is not None:
                 got = G._lines(got)
-                res.update(via="uia", value=got[:G.EDIT_MAX], verified=got == want)
-                self._note_previous(res, before, bool(replace))
-                if not res["verified"]:
-                    res["warning"] = "넣은 뒤 읽은 값이 기대와 다릅니다(프로그램이 값을 고쳤을 수 있음). 값을 보고 판단하세요."
-                return res
-            if not self.allow_real:
-                return G._err("needs_foreground", "이 칸은 접근성으로 값을 쓸 수 없습니다. 실제 키보드 입력이 필요합니다.",
-                              setting="allow_real_input", retry_real=True, target=self._b(it))
+                if got != want and before is not None and got == before:
+                    got = self._settle_uia(e, before)  # 늦게 반영하는 프로그램: 아무것도 안 들어갔다고 보기 전에 조금 더 본다
+                out = "ok" if got == want else "unchanged" if before is not None and got == before else "partial"
+            else:
+                out = "failed"
+                try:  # 쓰다가 오류가 났다: 그래도 바뀌었으면 다른 통로로 다시 넣지 않는다
+                    now = self.uia.state(e)
+                    if "value" in now and before is not None and G._lines(now["value"]) != before:
+                        got, out = G._lines(now["value"]), "partial"
+                except Exception:  # noqa: BLE001
+                    pass
+            tried.append("uia:" + out)
+            if out == "failed" or (out == "unchanged" and "uia" not in known):
+                continue  # 아무것도 들어가지 않았다: 다음 통로(실제 입력)
+            res.update(via="uia", value=got[:G.EDIT_MAX], verified=out == "ok")
+            if out == "ok":
+                self._worked.setdefault(("type", ctl), set()).add("uia")
+            self._note_previous(res, before, bool(replace))
+            if not res["verified"]:
+                res["warning"] = "넣은 뒤 읽은 값이 기대와 다릅니다(프로그램이 값을 고쳤을 수 있음). 값을 보고 판단하세요."
+            if out == "unchanged":
+                res["channel_note"] = KNOWN_NOTE
+            return put_tried(res, tried)
+        if not self.allow_real:
+            why = ("이 칸은 접근성으로 값을 써도 바뀌지 않습니다" if tried and tried[-1] == "uia:unchanged"
+                   else "이 칸은 접근성으로 값을 쓸 수 없습니다")
+            return G._err("needs_foreground", why + ". 실제 키보드 입력이 필요합니다.", setting="allow_real_input", retry_real=True,
+                          target=self._b(it), ctl=ctl, **({"tried": tried} if tried else {}))
         if rich:  # 가운데를 누르면 글 한가운데에 커서가 놓인다: 요소에 커서를 두고 끝으로 보낸다(바꿀 때는 아래에서 전체 선택)
             with self._real_input():
                 if not self.uia.focus(e):
@@ -679,10 +769,29 @@ class ActionsMixin:
             res["value"] = got[:G.EDIT_MAX]
             res["verified"] = got == text if replace else self._added(before, got, text)
             self._note_previous(res, before, bool(replace))
+            tried.append("real:" + ("ok" if res["verified"] else "unchanged" if got == before else "partial"))
+            if res["verified"]:
+                self._worked.setdefault(("type", ctl), set()).add("real")
         else:
             res["verified"] = None
             res["hint"] = "넣은 값을 읽을 수 없는 칸입니다. win_screenshot으로 확인하세요."
-        return res
+            tried.append("real:unreadable")
+        return put_tried(res, tried)
+
+    def _settle_uia(self, e, before: str) -> str:
+        """값 쓰기 뒤 값이 그대로면 잠깐 더 읽어 본다(늦게 반영하는 프로그램). 끝내 그대로면 before."""
+        got = before
+        for _ in range(3):
+            time.sleep(0.15)
+            try:
+                st = self.uia.state(e)
+            except Exception:  # noqa: BLE001
+                return got
+            if "value" in st:
+                got = G._lines(st["value"])
+                if got != before:
+                    return got
+        return got
 
     # ------------------------------------------------------------ 누르기
     def _hit(self, sx: int, sy: int, h: int) -> dict | None:
@@ -779,28 +888,37 @@ class ActionsMixin:
         sx, sy = x + cw // 2, y + ch // 2
         before = set(self._raw_windows())
         via = ""
+        ctl = self._ctl_name(it=it)
+        tried: list[str] = []
         if real:
             self._real_click_at(sx, sy, double, button)
             via = "real"
         else:
             self._defer_if_user_active()
             if button == "left" and not double and it.kind in ITEM_KINDS:
-                via, _ = self._choose({"elem": it.elem, "rect": (x, y, cw, ch), "off": bool(it.extra.get("offscreen"))}, None,
-                                      it.name, False)
-            elif button == "left" and not double and it.kind in PRESS_FIRST:
+                via, _, _ = self._choose({"elem": it.elem, "rect": (x, y, cw, ch), "off": bool(it.extra.get("offscreen"))}, None,
+                                         it.name, False)
+            elif button == "left" and not double and it.kind in PRESS_FIRST and self._ladder("click", ctl, ["uia", "message"])[0][0] == "uia":
+                # 접근성 누르기 → 전달 자체가 안 됐을 때만(지원 안 함) 창 메시지 클릭. 눌렸는지 모르면(unsure) 다시 누르지 않는다.
+                # 프로그램별 기억이 접근성 누르기를 뒤로 미뤘으면(그 종류에서 한 번도 전달되지 않음) 바로 창 메시지로 누른다(5차 G10)
                 done, unsure = self._press(it.elem)
                 if unsure:
-                    return {**self._unsure_press(label, unsure, before), "target": self._b(it)}
+                    return {**self._unsure_press(label, unsure, before), "target": self._b(it), "ctl": ctl}
                 via = "uia" if done else ""
+                if not done:
+                    tried.append("uia:failed")
             if not via:
                 if cw <= 0 or ch <= 0 or it.extra.get("offscreen"):
                     return G._err("not_visible", "화면에 보이지 않는 요소라 누르지 못했습니다. win_scroll로 보이게 한 뒤 다시 하세요.",
-                                  target=self._b(it))
+                                  target=self._b(it), ctl=ctl, **({"tried": tried} if tried else {}))
                 self._post_click(*self._elem_point(it.elem, sx, sy), double, button)
                 via = "message"
+                if tried:
+                    tried.append("message:sent")
         self.last_point, self._last_point_win = (sx, sy), self.cur
         time.sleep(0.4)
-        res: dict = {"clicked": label, "via": via, "target": self._b(it)}
+        res: dict = {"clicked": label, "via": via, "target": self._b(it), "ctl": ctl}
+        put_tried(res, tried)
         if real:
             res["real"] = True
         try:
@@ -885,6 +1003,7 @@ class ActionsMixin:
                           target=self._b(it))
         if "ok" not in res:
             res.setdefault("target", self._b(it))
+            res.setdefault("ctl", self._ctl_name(it=it))  # 통로 기억(5차 G10)의 컨트롤 종류
             res = self._after_click(before, res)  # 고르자마자 물음 창이 뜨는 프로그램이 있다
         return res
 
@@ -921,14 +1040,50 @@ class ActionsMixin:
                       target=self._b(it))
 
     def _select_combo_win(self, it: Item, want: str) -> dict:
+        """창이 있는 콤보: 창 메시지(CB_SETCURSEL) → 골라지지 않았으면(자리 그대로) 접근성으로 고르기(5차 G10). 꺼진 콤보는 사다리를 타지 않는다."""
         h = it.h
         options = w.combo_items(h)
         i, hits = self._match_option(options, want)
         if i < 0:
             return self._no_option(it, want, options, hits)
-        w.send(h, CB_SETCURSEL, i)
-        res: dict = {"selected": options[i], "via": "message"}
-        return self._tell_chosen(h, res, lambda: res.update(verified=w.combo_index(h) == i, value=w.get_text(h)))  # CBN_SELCHANGE
+        ctl = self._ctl_name(it=it)
+        old = w.combo_index(h)
+        order, known = self._ladder("select", ctl, ["message", "uia"] if w.IsWindowEnabled(h) and old != i else ["message"])
+        tried: list[str] = []
+        for n, way in enumerate(order):
+            if way == "uia":
+                r = self._select_combo_uia(it, want)
+                if r is not None:
+                    sub = r.pop("tried", None) or [r["via"] + (":ok" if r.get("verified") else ":unchanged")]
+                    return put_tried({**r, "ctl": ctl}, tried + sub)
+                tried.append("uia:failed")
+                continue
+            w.send(h, CB_SETCURSEL, i)
+            if len(order) > 1:
+                if w.combo_index(h) == old:  # 자리가 그대로: 프로그램이 받지 않았다(알림을 보내기 전에 본다)
+                    tried.append("message:unchanged")
+                    if "message" not in known and n + 1 < len(order):
+                        continue
+                else:
+                    tried.append("message:ok" if w.combo_index(h) == i else "message:partial")
+            res: dict = {"selected": options[i], "via": "message", "ctl": ctl}
+            self._tell_chosen(h, res, lambda: res.update(verified=w.combo_index(h) == i, value=w.get_text(h)))  # CBN_SELCHANGE
+            if res.get("verified"):
+                self._worked.setdefault(("select", ctl), set()).add("message")
+            return put_tried(res, tried)
+        w.send(h, CB_SETCURSEL, i)  # 접근성으로도 못 골랐다: 예전처럼 창 메시지로 고른 결과를 돌려준다
+        res = {"selected": options[i], "via": "message", "ctl": ctl}
+        return put_tried(self._tell_chosen(h, res, lambda: res.update(verified=w.combo_index(h) == i, value=w.get_text(h))), tried)
+
+    def _select_combo_uia(self, it: Item, want: str) -> dict | None:
+        """창이 있는 콤보를 접근성으로 고른다. 고르지 못했으면 None(목록을 접근성으로 내놓지 않는 콤보가 많다: 실측 윈폼)."""
+        try:
+            r = self._select_child(it, want)
+        except (G._Bad, w.TargetHung):
+            raise
+        except Exception:  # noqa: BLE001
+            return None
+        return r if r.get("ok", True) and r.get("via") else None
 
     def _tell_chosen(self, h: int, res: dict, check) -> dict:
         """'골랐다'(SELCHANGE)를 주인 창에 알리고 다시 읽는다. 프로그램이 그 자리에서 조회하거나 물음 창을 띄우면 답이 늦다: 이미 골라진 것이니
@@ -1026,11 +1181,12 @@ class ActionsMixin:
         w.post_click(*self._elem_point(e, x + cw // 2, y + ch // 2))
         return True
 
-    def _choose(self, opt: dict, owner, name: str, in_popup: bool) -> tuple[str, bool]:
-        """항목 하나를 고른다. 통로를 차례로 쓰고 그때마다 골라졌는지 확인한다. → (쓴 통로, 확인됨).
+    def _choose(self, opt: dict, owner, name: str, in_popup: bool, ctl: str = "") -> tuple[str, bool, list[str]]:
+        """항목 하나를 고른다. 통로를 차례로 쓰고 그때마다 골라졌는지 확인한다. → (쓴 통로, 확인됨, 시도한 통로).
 
         Qt는 접근성의 '선택'이 화면의 선택만 바꾸고 프로그램이 보는 '지금 줄'은 그대로 두므로(실측) 사용자가 누르는 길(창 메시지 클릭)을 먼저 쓴다.
-        콤보의 펼친 목록은 접근성 선택 → 옛 접근성의 기본 동작 → 클릭 순서다.
+        콤보의 펼친 목록은 접근성 선택 → 옛 접근성의 기본 동작 → 클릭 순서다. ctl을 주면 펼친 목록이 아닐 때 프로그램별 기억(5차 G10)으로
+        두 통로의 순서를 바꾼다(순서만).
         """
         if in_popup:
             order = ["pattern", "default", "click"]
@@ -1038,7 +1194,10 @@ class ActionsMixin:
             order = ["click", "pattern"]
         else:
             order = ["pattern", "click"]
-        last = ""
+        if ctl and not in_popup:
+            lad, _ = self._ladder("select", ctl, [VIA[c] for c in order])
+            order = [{"uia": "pattern", "message": "click"}[c] for c in lad]
+        last, tried = "", []
         for ch in order:
             try:
                 if ch == "pattern":
@@ -1050,12 +1209,15 @@ class ActionsMixin:
             except Exception:  # noqa: BLE001 - 이 통로는 안 됨: 다음 통로로
                 done = False
             if not done:
+                tried.append(VIA[ch] + ":failed")
                 continue
             last = VIA[ch]
             time.sleep(0.25)
             if self._chosen(owner, opt, name):
-                return last, True
-        return last, False
+                tried.append(last + ":ok")
+                return last, True, tried
+            tried.append(last + ":unchanged")
+        return last, False, tried
 
     def _popup_options(self, before: set) -> list[dict]:
         out: list[dict] = []
@@ -1071,6 +1233,7 @@ class ActionsMixin:
     def _select_child(self, it: Item, want: str, approval=None) -> dict:
         """그 아래 항목을 이름으로 찾아 고른다(콤보는 펼쳤다가 닫는다). 'A > B'는 트리를 차례로 펼친다."""
         e = self._elem(it)
+        ctl = self._ctl_name(it=it)
         parts = [p for p in MENU_SPLIT.split(want.strip()) if p] if it.kind == "tree" else [want]
         combo = it.kind == "combo"
         before = set(self._raw_windows())
@@ -1096,14 +1259,14 @@ class ActionsMixin:
             need = self._select_need(it, name, approval)
             if need:
                 return need
-            via, ok = self._choose(opt, e, name, combo)
+            via, ok, tried = self._choose(opt, e, name, combo, ctl)
         finally:
             if opened:
                 self.uia.expand(e, False)
         if not via:
             return G._err("failed", "'%s' 항목을 찾았지만 고르는 통로가 모두 안 됐습니다. win_click으로 직접 눌러 보세요." % name,
-                          target=self._b(it))
-        res: dict = {"selected": name, "via": via, "verified": ok}
+                          target=self._b(it), ctl=ctl, tried=tried)
+        res: dict = put_tried({"selected": name, "via": via, "verified": ok, "ctl": ctl}, tried)
         try:
             st = self.uia.state(e)
             if st.get("value"):
@@ -1118,11 +1281,12 @@ class ActionsMixin:
 
     def _select_self(self, it: Item) -> dict:
         x, y, cw, ch = self._live_rect(it)
-        via, ok = self._choose({"elem": self._elem(it), "rect": (x, y, cw, ch), "off": bool(it.extra.get("offscreen"))}, None,
-                               it.name, False)
+        ctl = self._ctl_name(it=it)
+        via, ok, tried = self._choose({"elem": self._elem(it), "rect": (x, y, cw, ch), "off": bool(it.extra.get("offscreen"))}, None,
+                                      it.name, False, ctl)
         if not via:
             return G._err("wrong_kind", "선택할 수 없는 항목입니다. win_click으로 누르세요.", target=self._b(it))
-        return {"selected": it.title(), "via": via, "verified": ok}
+        return put_tried({"selected": it.title(), "via": via, "verified": ok, "ctl": ctl}, tried)
 
     def _select_check(self, it: Item, on: bool) -> dict:
         if it.via == "win" and it.kind in ("checkbox", "radio"):

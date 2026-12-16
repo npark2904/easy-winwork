@@ -133,6 +133,7 @@ class AgentSession:
         self.last_excel_note = ""  # 엑셀 COM 연결이 안 돼 일반 모드로 넘어갔을 때의 이유(GUI 안내용)
         self.attach_timing: dict[int, dict[str, float]] = {}  # 창 번호 → 연결 단계별 걸린 초(F14, 화면이 기록 파일에 남긴다)
         self.rules = None  # RuleStore(GUI·콘솔이 설정). 없으면 규칙 사전 기능을 끈다
+        self.channels = None  # ChannelStore(통로 기억, 5차 G10). GUI가 설정. 없으면 통로를 기억하지 않는다
         self.conversation_name = ""
         self.execu: ToolExecutor | None = None  # 동적 모드(GUI)에서만: 창을 더하고 빼도 유지되는 실행층
         self.on_windows_changed = None  # AI가 request_window로 창을 더했을 때 GUI에 알리는 콜백(없어도 됨)
@@ -1013,6 +1014,7 @@ class AgentSession:
         execu._work_retell = True  # 하던 일의 장부와 보관한 자료도 다시 알린다(G15·G22)
         execu.ledger_root = self._ledger_root
         execu.rules = self.rules
+        execu.channels = self.channels
         execu.conversation = self.conversation_name
         return providers.make_runner(execu, self.settings, stream, resume=resume)
 

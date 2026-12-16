@@ -62,6 +62,8 @@ Dialog {
         RowLayout {
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }
+            AppButton { objectName: "infoForgetChannels"; text: "통로 기억 지우기"; visible: !!dlg.info.channels
+                        onClicked: { controller.forgetChannels(dlg.info.channels); dlg.close() } }
             AppButton { objectName: "infoGuide"; text: "이 프로그램 가이드…"; visible: !!dlg.info.app
                         onClicked: { dlg.close(); dlg.guideRequested(dlg.info.app) } }
             AppButton { text: "닫기"; primary: true; onClicked: dlg.close() }

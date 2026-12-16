@@ -2147,7 +2147,24 @@ def s_guide_info(tmp):
         QCoreApplication.processEvents(); time.sleep(0.01)
     vals = [x.property("text") for x in _find_all(dlg.property("contentItem"), "infoValue")]
     assert "화면 보고 좌표 클릭(비전)" in vals and "낮음" in vals, vals
+    assert not any("접근성" in v for v in vals if v.startswith("입력칸")), vals  # 통로 기억이 없으면 줄이 없다
+    assert not _find_item(dlg.property("contentItem"), "infoForgetChannels").property("visible")
     shot(gui, "window_info")
+    QMetaObject.invokeMethod(dlg, "close")
+    # 5차 G10: 통로 기억이 있으면 '입력 통로' 한 줄과 [통로 기억 지우기]
+    ctl.channels.record("가상업무", "", "type", "uia:edit/WPF", [("uia", True)])
+    ctl.channels.record("가상업무", "", "select", "ThunderRT6ComboBox", [("message", True)])
+    ctl.windowInfo("가상업무")
+    pump(lambda: dlg.property("visible") and "입력칸은 접근성, 목록·콤보는 창 메시지" in
+         [x.property("text") for x in _find_all(dlg.property("contentItem"), "infoValue")], what="입력 통로 줄")
+    forget = _find_item(dlg.property("contentItem"), "infoForgetChannels")
+    assert forget.property("visible")
+    _click_item(gui, forget)
+    pump(lambda: not ctl.channels.has("가상업무") and not dlg.property("visible"), what="통로 기억 지우기")
+    ctl.windowInfo("가상업무")
+    pump(lambda: dlg.property("visible"), what="프로그램 정보 창(다시)")
+    for _ in range(20):
+        QCoreApplication.processEvents(); time.sleep(0.01)
     _click_item(gui, _find_item(dlg.property("contentItem"), "infoGuide"))
     g = gui.window.findChild(QObject, "progGuideDlg")
     pump(lambda: g.property("visible"), what="가이드 화면")
