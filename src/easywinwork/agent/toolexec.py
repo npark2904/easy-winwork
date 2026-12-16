@@ -728,6 +728,7 @@ class ToolExecutor:
     def begin_request(self, precise: bool = False) -> None:
         """사용자 요청 하나가 시작될 때 Runner가 부른다. 어려움 신호 세기를 0으로 되돌린다(정밀 모델로 시작했으면 신호를 세지 않는다)."""
         self.side_gate.clear("이전 요청에서 끝나지 않음")
+        self.side_gate.new_request()  # 요청당 곁일 상한(맡기기·곁일 도구 호출)을 0부터
         self.escalation.begin(precise)
         self._in_request = True
         self._edit_mem.clear()
@@ -770,11 +771,12 @@ class ToolExecutor:
 
     def end_request(self) -> None:
         """사용자 요청 하나가 끝날 때(중지·오류 포함) Runner가 부른다. 그 요청 동안만 허용한 실제 입력을 되돌린다.
-        곁일이 아직 돌고 있으면(중지하면 CLI가 끝 소식을 주지 않는다) 여기서 끈다."""
-        self.side_gate.clear("중지됨")
+        곁일이 아직 돌고 있으면(중지하면 CLI가 끝 소식을 주지 않는다) 여기서 끈다. 아직 도는 곁일 도구가 끝난 뒤에 끈다:
+        그 도구의 승인 카드에도 곁일 줄이 붙게(검토 L5)."""
         self._in_request = False
         with self._lock:
             self._revoke_real()
+        self.side_gate.clear("중지됨")
 
     def _maybe_escalate(self, name: str, out: ToolOutput) -> None:
         if self.escalate_cb is None:
@@ -822,8 +824,8 @@ class ToolExecutor:
     def _run(self, name: str, args: dict) -> ToolOutput:
         if self.halted:
             return _err_out("stopped", "사용자가 작업을 중단했습니다. 도구를 더 부르지 말고 끝내세요.")
-        if self.side:  # 곁일 안: 묻는 도구·메일 보내기·저장은 프로필에서 뺀 것에 더해 실행층이 한 번 더 거절한다(G16)
-            why = SA.refusal(name)
+        if self.side:  # 곁일 안: 주지 않는 도구와 프로필 밖 도구는 훅에서 막은 것에 더해 실행층이 한 번 더 거절한다(G16)
+            why = SA.refusal(name) or ("" if name in self.side_gate.tools() else "이 곁일에는 없는 도구입니다: %s" % name)
             if why:
                 return _err_out("side_refused", why)
         if name == "ask_user":
@@ -936,6 +938,8 @@ class ToolExecutor:
                 args["files_dir"] = str(self.store.root)
         if name not in READ_ONLY:
             pre, self._pre = self._pre, None  # 데이터를 바꿀 수 있는 동작이면 계획 승인은 한 번 쓰고 끝
+            if self.side:  # 곁일은 주 대화가 받아 둔 계획 승인을 쓰지 못한다(바꾸는 동작이므로 지우기는 한다: 검토 L8)
+                pre = None
         else:
             pre = None
         edit = target.web and name in WEB_EDIT_TOOLS
@@ -1302,6 +1306,7 @@ class ToolExecutor:
         if name not in EXTERNAL_TOOLS or out.is_error:
             return out
         self.external_seen = True
+        self.side_gate.saw_external()  # 곁일이 읽었으면 맡긴 호출의 결과에 데이터 표시를 덧붙인다(검토 M3)
         if name in LINK_SOURCE_TOOLS:
             for u in _urls(out.text):
                 key = _url_key(u)
@@ -1566,6 +1571,7 @@ class ToolExecutor:
             return _to_output(res)
         if m.external:  # 처음 읽을 때 이미 외부 내용으로 알렸다(external_seen은 그때 켜짐). 다시 읽어 줄 때도 데이터 표시를 단다
             res = {"external_content": EXTERNAL_NOTE, **res}
+            self.side_gate.saw_external()
         return _to_output({"ok": True, **res})
 
     def _rich_from_material(self, name: Any) -> str:
@@ -2238,10 +2244,10 @@ class ToolExecutor:
     def _upgrade_window(self, t: Target, reason: str, confirmed: bool = False) -> ToolOutput:
         """참조 전용 창을 조작으로 바꾼다. 사용자가 승인 카드에서 확인해야만 바뀐다(AI의 말만으로는 바뀌지 않는다)."""
         if not confirmed:
-            ok, feedback = self.io.approve("이 창을 '조작'으로 바꿀까요?",
+            ok, feedback = self.io.approve("이 창을 '조작'으로 바꿀까요?", self._side_lines(
                                            ["대상: %s" % self.label_of(t),
                                             "지금은 읽기만 합니다. 바꾸면 AI가 클릭·입력할 수 있습니다(저장·전송·삭제는 그때마다 확인).",
-                                            "이유: %s" % (reason or "(없음)")])
+                                            "이유: %s" % (reason or "(없음)")]))
             if not ok:
                 res = self._declined("조작으로 바꾸기", feedback)
                 if res["error"]["choice"] in ("", "skip"):
@@ -2267,6 +2273,11 @@ class ToolExecutor:
 
         action = res["error"].get("action", "")
         label = action.split(":")[-1]
+        if self.side and not SA.side_may_ask(name, action):
+            # 곁일은 위험 동작을 하지 않는다(검토 M4): 사용자에게 물을 수 없는 에이전트가 카드를 내지 않게, 카드·자동 판단·계획 승인·
+            # 일괄 승인 어느 것도 쓰지 않고 토큰 없이 끝낸다. 예외(첫 조작 승인, 편집기에 파일 넣기)만 아래로 간다
+            self._remember("곁일 위험 동작 거절: %s" % label)
+            return {"ok": False, "error": {"code": "side_refused", "message": SA.DANGER_REFUSED, "action": label}}
         steps = name in STEP_TOOLS and action.startswith(tuple(t + ":" for t in STEP_TOOLS))  # 동작 목록 전체의 승인(G9)
         # 진행 장부(G22): 지금 화면 값과 같은 건이 장부에 이미 넣은(또는 넣다 멈춘) 것으로 적혀 있으면 미리 받은 승인(계획·일괄·자동 모드)을
         # 쓰지 않고 따로 묻는다. 승인이 어느 길로 왔든 넣은 결과는 그 건에 적는다. 동작 목록은 위험 단계마다 같은 규칙으로 보고,
@@ -2278,8 +2289,10 @@ class ToolExecutor:
                      "장부에 이미 넣은 것으로 적힌 건입니다(«%s»). 다시 넣으면 같은 건이 두 번 등록될 수 있습니다.") % hit[3])
         hold, step_hits, step_warn = self._step_ledger(target, args, res) if steps else ([], {}, [])
         auto = (not warn and not steps and not action.startswith("win_file_confirm:")  # 파일 대화상자 확정은 계획 승인으로 넘기지 않는다(G19)
-                and pre is not None and pre["target"] == target.name and _same(pre["action"], label) and time.time() < pre["until"])
-        row_i, why = self._batch_match(target, label) if name == "click" and not warn else (None, "")  # 팝업 버튼(answer_dialog)은 일괄 승인 대상이 아님
+                and pre is not None and pre["target"] == target.name and _same(pre["action"], label) and time.time() < pre["until"]
+                and not self.side)
+        # 팝업 버튼(answer_dialog)은 일괄 승인 대상이 아님. 곁일은 주 대화의 일괄 승인을 쓰지 않는다
+        row_i, why = self._batch_match(target, label) if name == "click" and not warn and not self.side else (None, "")
         batch = self._batch if row_i is not None else None
         if row_i is not None:
             n = len(batch["rows"])

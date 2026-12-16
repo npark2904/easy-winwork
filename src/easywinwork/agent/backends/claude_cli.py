@@ -7,7 +7,9 @@
 - 안전장치(승인·검증·비상정지)는 ToolExecutor와 워커에 있으므로 이 방식에서도 그대로 동작한다.
 - 곁일 에이전트(G16, 설정 side_agents): 켜면 CLI 내장 도구 가운데 맡기는 도구(Agent) 하나만 열고, 하위 에이전트는 우리 프로필
   (agent/sideagents.py)만 쓴다. 하위 에이전트의 모든 동작도 우리 MCP 도구 → ToolExecutor로 들어온다. 훅이 실행층의 곁일 상태를
-  켜고 끄며 한 번에 하나만 맡게 막는다(doc/specs/agent.md 6장).
+  켜고 끄며 한 번에 하나·요청당 상한을 지킨다. 곁일은 위험 동작을 하지 않는다(실행층이 거절, doc/specs/agent.md 5-5).
+- CLI 자동 메모리는 끈다(CLAUDE_CODE_DISABLE_AUTO_MEMORY): 작업 폴더가 git 저장소 안이면 setting_sources=[]여도 그 저장소의
+  메모리가 실린다(2026-12-16 실측).
 
 `claude_agent_sdk`는 이 파일에서만 import한다(doc/specs/agent.md 2장 규칙 1).
 """
@@ -65,6 +67,8 @@ SIDE_ENV = {"CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",  # 내장 하위 에
 BLOCKED_BUILTINS = ["Bash", "PowerShell", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "WebFetch",
                     "WebSearch", "TodoWrite", "Skill", "SlashCommand", "Monitor", "Workflow", "Agent(fork)"]
 DELEGATE = ("Agent", "Task")  # 맡기는 도구의 이름(호출에는 Agent, 시작 소식의 도구 목록에는 Task로 나온다: 실험 1)
+# 자동 메모리를 끈다(곁일을 켜든 끄든, 짧은 호출에도): 사용자·프로젝트 설정을 읽지 않는 규칙과 같은 방향(2026-12-16 실측·결정)
+NO_MEMORY_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 CONTINUE = "계속"
 STOP_AND_REPORT = "멈추고 보고"
 
@@ -223,11 +227,12 @@ def tool_names(execu: ToolExecutor) -> list[str]:
     return ["mcp__%s__%s" % (SERVER, s.name) for s in execu.specs()]
 
 
-def side_agents(items: list[tuple[SA.Profile, list[str]]]) -> dict[str, AgentDefinition]:
-    """곁일 프로필 → CLI 하위 에이전트 정의. 도구는 우리 MCP 도구만(이름에 접두사), 앞에서 돌고(background=False), 모델은 주 대화와 같게."""
+def side_agents(items: list[tuple[SA.Profile, list[str]]], effort: str = DEFAULT_EFFORT) -> dict[str, AgentDefinition]:
+    """곁일 프로필 → CLI 하위 에이전트 정의. 도구는 우리 MCP 도구만(이름에 접두사), 앞에서 돌고(background=False),
+    모델과 노력 수준은 주 대화와 같게(effort는 명시: Haiku 기본값은 medium이라 이어받는지에 기대지 않는다)."""
     return {p.name: AgentDefinition(description=p.description, prompt=p.prompt(),
                                     tools=["mcp__%s__%s" % (SERVER, t) for t in names], disallowedTools=list(BLOCKED_BUILTINS),
-                                    model="inherit", maxTurns=p.max_turns, background=False)
+                                    model="inherit", effort=effort, maxTurns=p.max_turns, background=False)
             for p, names in items}
 
 
@@ -266,11 +271,17 @@ def side_hooks(execu: ToolExecutor) -> dict:
             why = "이 연결에서는 쓸 수 없는 도구입니다: %s" % name
         return _deny(why) if why else {}
 
+    def note(event: str, tid: str) -> dict:
+        """곁일이 외부 내용을 읽었으면 맡긴 호출의 결과 뒤에 데이터 표시를 덧붙인다(검토 M3). 아니면 아무것도."""
+        text = gate.external_note(tid)
+        return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}} if text else {}
+
     async def post(inp, tool_use_id, ctx):
         name, tid = str(inp.get("tool_name") or ""), str(inp.get("tool_use_id") or tool_use_id or "")
         if name in DELEGATE:
             gate.finish(tool_use_id=tid, text=_response_text(inp.get("tool_response")), ok=True)
-        elif not inp.get("agent_id"):
+            return note("PostToolUse", tid)
+        if not inp.get("agent_id"):
             gate.tool_done(tid)
         return {}
 
@@ -278,7 +289,8 @@ def side_hooks(execu: ToolExecutor) -> dict:
         name, tid = str(inp.get("tool_name") or ""), str(inp.get("tool_use_id") or tool_use_id or "")
         if name in DELEGATE:
             gate.finish(tool_use_id=tid, text=str(inp.get("error") or ""), ok=False)
-        elif not inp.get("agent_id"):
+            return note("PostToolUseFailure", tid)
+        if not inp.get("agent_id"):
             gate.tool_done(tid)
         return {}
 
@@ -303,7 +315,7 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     env = {"MCP_TOOL_TIMEOUT": "3600000",  # 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게(ms)
            "DISABLE_AUTOUPDATER": "1",  # SDK와 시험한 짝인 CLI 버전을 유지(N7: 앱이 받은 CLI가 스스로 바뀌지 않게)
-           "CLAUDE_CODE_AUTO_COMPACT_WINDOW": AUTO_COMPACT_WINDOW}
+           "CLAUDE_CODE_AUTO_COMPACT_WINDOW": AUTO_COMPACT_WINDOW, **NO_MEMORY_ENV}
     items = SA.profiles([s.name for s in execu.specs()]) if side else []
     gate = getattr(execu, "side_gate", None)
     if gate is not None:
@@ -313,7 +325,7 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
         system += "\n" + SIDE
         tools, allowed = ["Agent"], allowed + ["Agent"]
         env.update(SIDE_ENV)
-        extra = {"agents": side_agents(items), "hooks": side_hooks(execu)}
+        extra = {"agents": side_agents(items, effort), "hooks": side_hooks(execu)}
     return ClaudeAgentOptions(
         cli_path=cli_exe(),  # 인증 확인·로그인과 같은 CLI를 쓴다(SDK 자체 탐색과 어긋나지 않게)
         system_prompt=system,
@@ -349,7 +361,7 @@ def quick_call(system: str, prompt: str, timeout: float = 30.0, model: str = DEF
     opts = ClaudeAgentOptions(
         cli_path=cli_exe(), system_prompt=system, tools=[], mcp_servers={}, strict_mcp_config=True, allowed_tools=[],
         permission_mode="dontAsk", setting_sources=[], model=model, effort=effort, max_turns=1, cwd=str(WORK_DIR),
-        env={"DISABLE_AUTOUPDATER": "1", "ANTHROPIC_API_KEY": ""},  # 구독 로그인을 쓴다(API 키로 과금되지 않게)
+        env={"DISABLE_AUTOUPDATER": "1", "ANTHROPIC_API_KEY": "", **NO_MEMORY_ENV},  # 구독 로그인을 쓴다(API 키로 과금되지 않게)
         extra_args={"no-session-persistence": None})
 
     async def run() -> str:
@@ -408,6 +420,7 @@ class ClaudeCliRunner:
         self._dropped = False  # 멈춘 CLI를 끊어 둔 상태(다음 요청에서 같은 대화에 다시 붙는다)
         self._carry = Usage()  # 이번 요청에서 다시 연결하기 전까지 쓴 양(끊긴 연결은 합계를 주지 못한다)
         self._carry_calls = 0
+        self._carry_side = 0  # 그 가운데 곁일의 응답 수
         self._live_u: dict[str, tuple[int, int, int, int]] = {}  # 응답 번호 → (새 입력, 다시 읽음, 캐시 쓰기, 출력): 요청 도중 사용량(F16)
         self._side_u: dict[str, tuple[int, int, int, int]] = {}  # 같은 꼴: 곁일(하위 에이전트)의 응답. 결과 메시지의 usage에는 빠져 있다(실험 6)
         self._sent_text = ""  # 이번 요청으로 보낸 글(대화 번호를 받기 전에 끊기면 다시 보낸다)
@@ -454,6 +467,7 @@ class ClaudeCliRunner:
         self.live.begin()
         self._stop_at = 0.0
         self._carry, self._carry_calls, self._live_u, self._side_u = Usage(), 0, {}, {}
+        self._carry_side = 0
         want = self.precise_model if precise else self.base_model
         if want != self.current:
             await self._set_model(want)
@@ -603,7 +617,8 @@ class ClaudeCliRunner:
                             mine.add(self._carry)
                         used.add(self._carry)
                         calls += self._carry_calls
-                        self._carry, self._carry_calls = Usage(), 0
+                        side_calls += self._carry_side
+                        self._carry, self._carry_calls, self._carry_side = Usage(), 0, 0
                     self.total.add(used)
                     last = list(live.values())[-1] if live else None
                     self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": calls,
@@ -639,7 +654,9 @@ class ClaudeCliRunner:
         part = _usage_of(vals + list(self._side_u.values()))  # 곁일 몫도
         part.add(self._carry)
         calls = len(vals) + len(self._side_u) + self._carry_calls
+        side_calls = len(self._side_u) + self._carry_side  # 끝 줄의 '곁일 포함'(검토 L9)
         self._carry, self._carry_calls, self._live_u, self._side_u = Usage(), 0, {}, {}
+        self._carry_side = 0
         if not calls:
             return
         used.add(part)
@@ -647,7 +664,7 @@ class ClaudeCliRunner:
         self.io.event(Event("usage", {"turn": part, "total": self.total, "num_turns": calls,
                                       "last_context": sum(vals[-1][:3]) if vals else 0, "by_model": {self.current: part},
                                       "models": [self.current], "tool_calls": int(getattr(self.execu, "req_tools", 0)),
-                                      "live": self.live.record()}))
+                                      "live": self.live.record(), "side_calls": side_calls}))
 
     def _close_block(self) -> None:
         if self._open_block is not None:
@@ -689,6 +706,7 @@ class ClaudeCliRunner:
             vals = list(self._live_u.values()) + list(self._side_u.values())
             self._carry.add(_usage_of(vals))
             self._carry_calls += len(vals)
+            self._carry_side += len(self._side_u)
             self._live_u, self._side_u = {}, {}
         self._close_block()
         want = self.current

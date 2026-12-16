@@ -2814,20 +2814,52 @@ def s_side_progress(tmp):
 
 
 def s_side_stopped(tmp):
-    """G16: 곁일 도중 요청이 끝나 끝 소식을 받지 못하면 그 묶음은 '중단'으로 끝난다(도는 표시가 남지 않음)."""
+    """G16: 요청 끝·중지로 끈 곁일 묶음은 '중단'으로 끝난다(도는 표시가 남지 않음).
+    실제 순서: 실행층이 요청 끝에서 곁일을 끄며 끝 소식(stopped)을 먼저 보낸다(검토 L1). 끝 소식이 아예 없을 때도 같다.
+    기록을 다시 열면, 끝 기록 없이 끊긴 곁일 묶음은 다음 요청에서 닫힌다(검토 L2)."""
     gui, ctl = make_gui(tmp)
 
     async def script(r, text, images):
         io = ctl.io
+        if text == "셋째":
+            io.event(E.make(E.TOOL_START, name="web_snapshot", args={}))
+            io.event(E.make(E.TOOL_END, name="web_snapshot", ok=True, elapsed=0.1, summary="ok"))
+            return
         io.event(E.make(E.SIDE_START, name="picture-mover", label="그림 옮기기", goal="그림 3개 옮기기"))
         io.event(E.make(E.TOOL_START, name="web_grab_image", args={}))
+        if text == "첫째":  # 실행층 end_request가 보내는 끝 소식
+            io.event(E.make(E.SIDE_END, name="picture-mover", label="그림 옮기기", ok=False, stopped=True, result="중지됨"))
 
     install(ctl, FakeRunner(script))
-    ctl.send("옮겨 줘")
+    ctl.send("첫째")
     pump(lambda: not ctl.busy, what="요청 끝")
     prog = [it for it in ctl.chat.items if it["kind"] == "progress"]
-    assert len(prog) == 1 and prog[0].get("state") == "stopped" and prog[0]["steps"][0].get("stopped"), prog
+    assert len(prog) == 1 and prog[0].get("state") == "stopped" and prog[0].get("summary") == "중지됨", prog
     assert ctl._side is None
+    for _ in range(20):
+        QCoreApplication.processEvents(); time.sleep(0.01)
+    notes = []
+
+    def walk(item):
+        if item.objectName() == "progressNote" and item.property("visible"):
+            notes.append(item.property("text"))
+        for ch in item.childItems():
+            walk(ch)
+    walk(gui.window.contentItem())
+    assert any(str(t).startswith("중단: 중지됨") for t in notes), notes
+    ctl.send("둘째")  # 끝 소식이 아예 없는 경우
+    pump(lambda: not ctl.busy, what="요청 끝")
+    prog = [it for it in ctl.chat.items if it["kind"] == "progress"]
+    assert len(prog) == 2 and prog[1].get("state") == "stopped" and prog[1]["steps"][0].get("stopped"), prog
+    ctl.send("셋째")
+    pump(lambda: not ctl.busy, what="요청 끝")
+    cid = ctl.convs.items[0]["id"]
+    ctl.newChat()
+    ctl.openConversation(cid)
+    prog = [it for it in ctl.chat.items if it["kind"] == "progress"]
+    got = [(it.get("text") or "", [s["name"] for s in it["steps"]], it.get("state") or "") for it in prog]
+    assert got[0] == ("곁일: 그림 옮기기", [], "stopped"), got  # 도구 끝 기록이 없던 첫째 묶음(제목·중단만)
+    assert got[-1] == ("", ["web_snapshot"], ""), got  # 둘째의 끊긴 곁일 묶음에 셋째 요청의 도구가 섞이지 않는다
     check_qml(gui)
     ctl.shutdown()
 

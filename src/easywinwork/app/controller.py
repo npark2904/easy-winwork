@@ -1046,9 +1046,10 @@ class ChatController(QObject):
         side, self._side = self._side, None
         if side is None:
             return
+        state = "stopped" if d.get("stopped") else ("done" if d.get("ok", True) else "failed")  # 요청 끝·중지로 끈 곁일은 '중단'(검토 L1)
         for row in side["rows"]:
             if 0 <= row < len(self.chat.items) and self.chat.items[row].get("kind") == "progress":
-                self.chat.update(row, state="done" if d.get("ok", True) else "failed", summary=str(d.get("result") or ""))
+                self.chat.update(row, state=state, summary=str(d.get("result") or ""))
         self._end_progress()
 
     def _on_tool_start(self, d: dict) -> None:
@@ -2237,6 +2238,7 @@ class ChatController(QObject):
         for it in items:
             k, d = it["kind"], it["data"]
             if k == "user":
+                side = None  # 새 요청: 끝 기록 없이 끊긴 곁일 묶음(앱이 곁일 도중 꺼짐)은 여기서 닫는다(검토 L2)
                 had_files = had_files or bool(d.get("attachments"))
                 self.chat.append({"kind": "user", "text": d.get("text", ""), "attachments": d.get("attachments", [])})
                 if d.get("text") and (not self._sent or self._sent[-1] != d["text"]):
@@ -2253,8 +2255,9 @@ class ChatController(QObject):
                                                        "text": side["title"], "summary": d.get("goal", "")})
                 side["rows"].append(self._progress_row)
             elif k == "side_end":
+                state = "stopped" if d.get("stopped") else ("done" if d.get("ok", True) else "failed")
                 for row in (side or {}).get("rows", []):
-                    self.chat.update(row, summary=d.get("result", ""), state="done" if d.get("ok", True) else "failed")
+                    self.chat.update(row, summary=d.get("result", ""), state=state)
                 side, self._progress_row = None, None
             elif k == "tool":
                 step = {"label": _label(d.get("name", "")), "name": d.get("name", ""), "done": True,

@@ -162,6 +162,8 @@ def test_cli_options_are_locked_down():
     # 곁일 에이전트(G16)를 켜지 않으면 맡기는 도구·하위 에이전트·훅이 없다. 셸·파일·웹 내장 도구는 이름으로도 막는다(둘째 방어선)
     assert o.agents is None and o.hooks is None and "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS" not in o.env
     assert {"Bash", "PowerShell", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch"} <= set(o.disallowed_tools)
+    # CLI 자동 메모리는 끈다: 작업 폴더가 git 저장소 안이면 setting_sources=[]여도 그 저장소의 메모리가 실린다(2026-12-16 실측)
+    assert o.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
 
 
 def test_plan_approval_is_not_inherited_by_a_new_window_with_the_same_name():
