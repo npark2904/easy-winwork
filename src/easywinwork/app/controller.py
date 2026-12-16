@@ -45,7 +45,7 @@ from .wizard import SetupWizard
 TOOL_LABEL = {
     # 일반 창
     "win_state": "창 상태 보기", "win_screenshot": "화면 캡처", "win_controls": "화면 구성 보기", "win_read": "글 읽기",
-    "win_find": "이름으로 찾기", "win_table": "표 읽기", "win_paste_rich": "서식 붙여넣기", "win_changes": "바꾼 값 기록 보기", "win_file_dialog": "파일 열기·저장",
+    "win_find": "이름으로 찾기", "win_table": "표 읽기", "win_paste_rich": "서식 붙여넣기", "win_changes": "바꾼 값 기록 보기", "win_file_dialog": "파일 열기·저장", "win_do": "여러 동작 실행",
     "win_windows": "창 목록 보기", "win_use_window": "창 바꾸기", "win_set_text": "글 입력", "win_select": "목록 선택",
     "win_check": "체크 바꾸기", "win_click": "클릭", "win_type": "글자 치기", "win_key": "키 누르기", "win_menu": "메뉴 고르기",
     "win_scroll": "스크롤", "win_wait": "기다리는 중", "win_uia_tree": "화면 요소 보기", "win_uia_read": "글 읽기",
@@ -54,7 +54,7 @@ TOOL_LABEL = {
     "web_state": "탭 목록 보기", "web_use_tab": "탭 바꾸기", "web_snapshot": "화면 읽기", "web_text": "글 읽기",
     "web_outline": "글 구조 보기", "web_read_blocks": "글 범위 읽기",
     "web_screenshot": "화면 캡처", "web_fill": "칸 입력", "web_insert_rich": "본문 넣기", "web_select": "목록 선택",
-    "web_check": "체크 바꾸기", "web_click": "클릭", "web_press": "키 누르기", "web_navigate": "주소 열기", "web_dialog": "페이지 확인 창에 답하기", "web_upload": "파일 올리기", "web_download": "파일 받기", "web_grab_image": "그림 가져오기", "web_wait": "기다리는 중",
+    "web_check": "체크 바꾸기", "web_click": "클릭", "web_do": "여러 동작 실행", "web_press": "키 누르기", "web_navigate": "주소 열기", "web_dialog": "페이지 확인 창에 답하기", "web_upload": "파일 올리기", "web_download": "파일 받기", "web_grab_image": "그림 가져오기", "web_wait": "기다리는 중",
     # 엑셀·첨부·기타
     "xl_state": "엑셀 상태 보기", "xl_read": "셀 읽기", "xl_write": "셀 쓰기", "xl_run": "엑셀 작업 실행",
     "run_python": "첨부 읽기·계산", "view_attachment": "첨부 그림 보기", "export_file": "파일 저장", "request_window": "창 요청",

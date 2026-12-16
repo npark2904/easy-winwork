@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>EWW목록 다음 {}</title>
+</head>
+<body>
+<!-- 다른 페이지: 번호가 처음부터 다시 매겨진다(앞 페이지의 번호를 쓰면 안 된다) -->
+<h1>다음 화면 (가상)</h1>
+<button id="del" type="button">지우기</button>
+<input id="memo" aria-label="메모" value="">
+<script>
+document.addEventListener("input", () => { document.title = "EWW목록 다음 " + JSON.stringify({ memo: memo.value }); });
+</script>
+</body>
+</html>

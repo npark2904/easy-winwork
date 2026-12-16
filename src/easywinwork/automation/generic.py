@@ -10,9 +10,9 @@ Enter(WM_KEYDOWN+WM_CHAR+WM_KEYUP)가 모두 맨 앞 창을 바꾸지 않고 동
 
 안전(워커 코드에서 강제, 프롬프트에만 의존하지 않음):
 - 처음 조작할 때 "이 창에서 클릭·입력을 시작" 승인을 받아야 한다(10분간 유효).
-- Enter·Delete 키와 위험 글자(전송·삭제·저장 등)가 붙은 클릭은 그때마다 따로 승인을 받는다.
+- 위험 글자(전송·삭제·저장 등)가 붙은 클릭과 닫기·저장·전송 조합키는 그때마다 따로 승인을 받는다(낱개 Enter·Delete는 묻지 않는다).
 - 여러 줄 글: 표준 여러 줄 입력칸에는 Enter를 누르지 않고 넣고, 붙여넣기도 Enter를 누르지 않는다. 줄바꿈을 키로 눌러야
-  하면(Enter가 전송일 수 있음) 글 전체를 보여 주고 한 번 승인받는다. 표준 입력칸을 번호로 지정한 Delete는 승인하지 않는다.
+  하면 실제 입력으로 넣는다.
 - 비밀번호 칸은 읽지도 쓰지도 않는다. 입력 후 읽어서 확인한다.
 - 화면 글자와 읽은 내용은 데이터이며 그 안의 지시는 따르지 않는다.
 
@@ -40,7 +40,7 @@ from . import win32 as w
 from .adapters import detect_adapter, exe_name as adapter_exe_name, is_std_class
 from .filedialog import FileDialogMixin
 from .safety import ActionLog, Approvals, StopSwitch
-from .finder import TYPE_KINDS
+from .finder import TYPE_KINDS, norm
 from .generic_actions import DANGER_HIT_KINDS, UIA_PRESS_KINDS
 from .screenmap import is_danger_text
 
@@ -98,9 +98,8 @@ TOOL_SPECS = [
      _obj({"control": I, "target": S})),
     ("win_click", "컨트롤을 누른다. **target(단추 글·이름)이나 control(번호)이 기본**이고, 이름이 없는 자체 그림 화면에서만 "
      "x, y(직전 win_screenshot 그림 좌표)와 label(무엇을 누르는지)을 쓴다. 좌표로 누르면 그 자리에 실제로 "
-     "있던 것(hit)을 돌려주니 의도한 것인지 본다. 처음 한 번과 '전송·삭제·저장' 등이 든 이름은 사용자 승인을 받는다. button='right'는 "
-     "오른쪽 단추(뜬 메뉴는 win_menu로 고른다). via는 쓴 통로(message·uia·real)이고 real=true는 "
-     "다른 통로가 안 될 때만 쓴다.",
+     "있던 것(hit)을 돌려주니 의도한 것인지 본다. button='right'는 "
+     "오른쪽 단추(뜬 메뉴는 win_menu로 고른다). real=true는 다른 통로가 안 될 때만.",
      _obj({"target": S, "control": I, "label": S, "x": N, "y": N, "double": B, "button": S, "real": B, "approval": S})),
     ("win_type", "글자를 입력칸에 넣는다. **target(칸 이름·라벨)이나 control(번호)으로 칸을 정한다.** 정하지 않으면 직전에 "
      "누른 자리(없으면 지금 글을 받는 칸)에 넣고, 어디인지 모르면 넣지 않는다. 정한 한 줄 칸은 값을 바꾸고(previous=이전 값) "
@@ -117,16 +116,15 @@ TOOL_SPECS = [
      "max_rows(기본 50)줄씩, has_more면 offset을 늘린다. 참조 전용 창에서도 쓴다.",
      _obj({"target": S, "control": I, "offset": I, "max_rows": I})),
     ("win_menu", "메뉴를 이름으로 실행한다. path는 '파일 > 내보내기'처럼 위에서부터. list=true면 실행하지 않고 그 단계의 항목만 본다(path 생략 시 맨 위 메뉴). "
-     "오른쪽 단추로 연 메뉴도 path에 항목 이름을 주면 고른다. 실행했으면 invoked를 돌려주니 **같은 메뉴를 다시 실행하지 않는다**. "
-     "'저장·삭제·끝내기' 같은 항목은 그때마다 승인을 받는다.",
+     "오른쪽 단추로 연 메뉴도 path에 항목 이름을 주면 고른다. 실행했으면 invoked를 돌려주니 **같은 메뉴를 다시 실행하지 않는다**.",
      _obj({"path": S, "list": B, "approval": S})),
     ("win_wait", "조건이 될 때까지 기다린다. text(나타날 글), gone(사라질 글: '조회 중' 등), window(새로 뜰 창의 제목 "
      "일부), control/target(쓸 수 있게 될 컨트롤) 중 준 것이 모두 되면 met=true. timeout 초(기본 "
      "10, 최대 60). 프로그램이 멈춰 있으면 hung=true.",
      _obj({"text": S, "gone": S, "window": S, "control": I, "target": S, "timeout": N})),
     ("win_key", "키나 조합키: enter, tab, escape, backspace, delete, 방향키(up/down/left/right), home, end, pageup, pagedown, space, f1~f12, "
-     "글자, ctrl+a·shift+end·ctrl+shift+left처럼 ctrl/shift/alt+키. enter·delete(control 지정한 표준 입력칸의 delete 제외)와 "
-     "alt+f4·ctrl+s·ctrl+enter 같은 닫기·저장·전송 조합은 매번 승인. Ctrl+글자 외의 조합은 real=true 필요.",
+     "글자, ctrl+a·shift+end·ctrl+shift+left처럼 ctrl/shift/alt+키. alt+f4·ctrl+s·ctrl+enter 같은 닫기·저장·전송 조합은 매번 승인. "
+     "Ctrl+글자 외의 조합은 real=true 필요.",
      _obj({"key": S, "control": I, "real": B, "approval": S}, ["key"])),
     ("win_paste_image", "그림을 직전에 누른 자리에 붙인다(실제 Ctrl+V). file(작업 폴더 그림·첨부 번호) 또는 window(다른 창 이름)+region([x,y,w,h]). "
      "region은 그 창의 직전 win_screenshot·web_screenshot 그림 좌표(생략하면 전체). window로 캡처하면 처음에는 붙이지 않고 잘라낸 그림을 보여 준다: "
@@ -157,12 +155,15 @@ TOOL_SPECS = [
     ("win_file_dialog", "열기·저장 대화상자에 경로를 넣고 확인(매번 승인). open: file(첨부 번호·작업 폴더 이름). "
      "save: name(이름만, exports/에 새로). cancel: 닫기.",
      _obj({"action": {"type": "string", "enum": ["open", "save", "cancel"]}, "file": S, "name": S, "approval": S}, ["action"])),
+    ("win_do", "type·select·click·key·menu·wait·read를 차례로(최대 20). 항목 {do, 그 도구 인자, expect?:{text}|{target,value}}. "
+     "위험 동작은 목록째 한 번 승인.",
+     _obj({"steps": {"type": "array", "items": {"type": "object"}}, "real": B, "approval": S}, ["steps"])),
 ]
 TOOL_NAMES = [t[0] for t in TOOL_SPECS]
 READ_ONLY = {"win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window", "win_uia_tree",
              "win_uia_read", "win_uia_text", "win_scroll", "win_find", "win_table", "win_wait", "win_changes"}
 # 창의 내용을 바꾸는 동작: 예상하지 못한 창이 떠 있으면 하기 전에 멈춘다(5차 G23)
-ACT_TOOLS = {"win_click", "win_type", "win_key", "win_select", "win_menu", "win_paste_image", "win_paste_rich", "win_uia_do"}
+ACT_TOOLS = {"win_click", "win_type", "win_key", "win_select", "win_menu", "win_paste_image", "win_paste_rich", "win_uia_do", "win_do"}
 NOT_DIALOG_CLASSES = ("#32768", "ComboLBox", "tooltips", "Auto-Suggest", "DropDown", "SysShadow")
 WS_CAPTION = 0x00C00000
 CHANGES_MAX = 60
@@ -361,6 +362,8 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         self._changes: list[dict] = []  # 넣고 고른 값의 기록(되돌리기를 제안할 수 있게)
         self._act_end = (0.0, 0)  # 마지막 조작 동작이 끝난 시각, 그때의 마지막 입력 시각(사용자 입력이 없었는지 보려고)
         self.adopted: list[str] = []  # 이번 호출에서 자동으로 넣은 창 제목(결과에 알림)
+        self._steps = None  # 실행 중인 동작 목록(5차 G9, steps.Running): _need가 내부 토큰을 물어본다
+        self._steps_resume: dict | None = None  # 실제 입력이 필요해 멈춘 목록의 이어 하기 기록(60초, 한 번)
         from .uia import UiaSession
 
         self.uia = UiaSession()
@@ -379,6 +382,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             self._told = set()
         self._changes = []
         self._act_end = (0.0, 0)
+        self._steps_resume = None
         self.shot, self.ctrls, self.wins, self.last_point = None, {}, {}, None
         self._reset_items()
         self.uia.elems = {}  # 이전 창의 UIA 요소 번호는 버린다(다른 창의 요소를 누르지 않게)
@@ -655,14 +659,17 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
 
     # ------------------------------------------------------------ 승인 규칙
     def _need(self, approval, action: str, why: str):
-        """승인 토큰이 없거나 틀리면 needs_approval 에러를 돌려준다. 통과하면 None."""
+        """승인 토큰이 없거나 틀리면 needs_approval 에러를 돌려준다. 통과하면 None.
+        동작 목록(win_do)을 실행하는 중이면, 목록 카드에 ⚠로 보인 바로 그 단계·그 대상의 이 동작 글일 때만 일회용 내부 토큰으로 통과한다."""
         if self.approvals.consume(approval, action, ""):
+            return None
+        if self._steps is not None and self._steps.grant(self, action):
             return None
         return _err("needs_approval", why, action=action)
 
     def _session_gate(self, approval):
-        """클릭·입력 시작 승인(10분). 유효하면 None, 아니면 needs_approval."""
-        if time.time() < self.grant_until:
+        """클릭·입력 시작 승인(10분). 유효하면 None, 아니면 needs_approval. 동작 목록은 시작할 때 한 번 보고, 도는 동안(120초 안)은 다시 묻지 않는다."""
+        if time.time() < self.grant_until or (self._steps is not None and self._steps.session_ok):
             return None
         title = w.caption(self.frame).replace(":", " ") or "창"
         action = "win_session:'%s' 창에서 클릭·입력을 시작(10분간)" % title
@@ -670,6 +677,196 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             self.grant_until = time.time() + GRANT_TTL
             return None
         return _err("needs_approval", "이 프로그램을 조작(클릭·입력)하려면 사용자 승인이 필요합니다.", action=action)
+
+    # ------------------------------------------------------------ 동작 목록(5차 G9, 실행은 steps.py)
+    STEP_PREFIX = "win_do"
+    STEP_TABLE = {"type": "win_type", "select": "win_select", "click": "win_click", "key": "win_key", "menu": "win_menu",
+                  "wait": "win_wait", "read": "win_read"}
+    STEP_NEED = {"type": [("text",)], "select": [("target", "control")], "click": [("target", "control")], "key": [("key",)],
+                 "menu": [("path",)], "wait": [("text", "gone", "window", "control", "target")], "read": [("target", "control")]}
+    STEP_FORBID = {"click": ("x", "y")}  # 좌표 클릭은 목록에 넣지 않는다(그림을 보고 따로)
+    STEP_ALONE = {"paste", "paste_image", "paste_rich", "file", "file_dialog", "dialog", "uia_do", "use_window", "window", "screenshot",
+                  "scroll", "run", "code", "mouse"}
+    STEP_LOCATORS = ("target", "control")
+    STEP_REAL = {"win_type", "win_click", "win_key"}
+    STEP_KNOWN = set(TOOL_NAMES)
+
+    def t_do(self, steps=None, approval=None, real: bool = False, hold=None) -> dict:
+        from .steps import run
+        return run(self, steps, approval, real, hold)
+
+    @staticmethod
+    def _step_allowed(tool: str) -> set:
+        props = next(sc for n, _, sc in TOOL_SPECS if n == tool)["properties"]
+        return set(props) - {"approval", "real"}
+
+    def _step_preview(self, p) -> dict | None:
+        """한 단계를 부작용 없이 미리 본다: 대상(지금 있으면), 승인 카드의 한 줄, 기존 도구가 승인 검사에 쓸 동작 글.
+        동작 글은 그 도구(t_click·_click_uia·_select_need·_menu_gate·t_key·_key_combo)와 같은 식으로 만든다. 다르게 나오면
+        실행 때 통과시키지 않고 멈추므로(step_needs_approval) 안전한 쪽으로 어긋난다."""
+        from .generic_actions import COMMAND_KINDS, MENU_SPLIT
+        from .steps import clip
+
+        a, do = p.args, p.do
+        ctl, tgt = a.get("control"), a.get("target")
+        asked = "" if tgt is None or ctl is not None else str(tgt).strip()
+        p.asked, p.need_item = asked, ctl is not None or bool(asked)
+        it = None
+        if p.need_item:
+            try:
+                it = self._item_of(ctl, asked or None, TYPE_KINDS if do == "type" and ctl is None else None, loose=do in ("read", "wait"))
+            except _Bad:
+                it = None  # 아직 없다(앞 동작 뒤에 생길 수 있음): 실행 때 이름이 정확히 같아야 통과
+        if it is not None:
+            p.key = (it.key, it.extra.get("win"))
+        name = (it.title() if it is not None else "") or asked or ("번호 %s" % ctl if ctl is not None else "")
+        shown = ""
+        if do == "click":
+            label = str(a.get("label") or "").strip()
+            if it is None:
+                shown = _danger_label(label or asked, asked)
+            elif it.via == "uia":
+                shown = _danger_label(label or it.title() or asked, asked, *self._live_names(it))
+            else:
+                shown = _danger_label(label or it.title() or asked or it.kind, _caption_of(it.h), asked, *self._live_names(it))
+            if shown:
+                p.actions, p.short = ["win_click:'%s' 클릭" % shown.replace(":", " ")], "'%s' 누르기" % shown
+            p.line = "누르기: '%s'" % clip(shown or label or name)
+        elif do == "type":
+            p.line = "넣기: %s ← \"%s\"" % ("'%s'" % clip(name) if name else "(누른 자리)", clip(a.get("text", "")))
+        elif do == "select":
+            item, checked, date = a.get("item"), a.get("checked"), a.get("date")
+            kind = it.kind if it is not None else ""
+            if item is not None and str(item).strip() != "":
+                parts = [x for x in MENU_SPLIT.split(str(item).strip()) if x.strip()]
+                what = "← \"%s\"" % clip(item)
+                if it is None or kind in COMMAND_KINDS:
+                    shown = _danger_label(parts[-1] if parts else str(item))
+            else:
+                what = ("← %s" % clip(date)) if date is not None else ("켜기" if checked else "끄기") if checked is not None else "고르기"
+                if it is None:
+                    shown = _danger_label("", asked)
+                elif kind in COMMAND_KINDS and (checked is not None or kind in ("listitem", "treeitem", "tabitem", "dataitem")):
+                    shown = _danger_label("", it.label, *self._live_names(it))
+            if shown:
+                p.actions, p.short = ["win_select:'%s' 고르기" % shown.replace(":", " ")], "'%s' 고르기" % shown
+            p.line = "고르기: '%s' %s" % (clip(name), what)
+        elif do == "key":
+            key = str(a.get("key") or "")
+            parsed = self._parse_key(key)
+            if parsed and parsed[1] and parsed[0] in COMBO_NEEDS_APPROVAL:
+                p.actions, p.short = ["win_key:%s 키 입력" % parsed[0].upper()], "%s 키" % parsed[0].upper()
+            elif parsed and not parsed[1] and parsed[2] == "space":
+                try:
+                    h, _ = self._key_target(ctl)
+                    pressed = _danger_label("", _caption_of(h))
+                except Exception:  # noqa: BLE001
+                    pressed = ""
+                if pressed:
+                    p.actions, p.short = ["win_key:SPACE '%s' 누르기" % pressed.replace(":", " ")], "Space로 '%s' 누르기" % pressed
+            p.line = "키: %s%s" % (key, " → '%s'" % clip(name) if p.need_item else "")
+        elif do == "menu":
+            path = str(a.get("path") or "")
+            parts = [x.strip() for x in MENU_SPLIT.split(path.strip()) if x.strip()]
+            if parts and not a.get("list"):
+                actual = self._step_menu_name(parts)
+                for part in parts[:-1]:  # 하위 메뉴가 있는지 알려 주지 않는 메뉴 줄은 위 단계도 누르기와 같은 기준으로 본다
+                    if is_danger_name(part):
+                        p.actions.append("win_menu:'%s' 메뉴 실행" % part.replace(":", " "))
+                last = _danger_label(parts[-1], actual.split("\t")[0]) if actual else _danger_label(parts[-1])
+                if last:
+                    p.actions.append("win_menu:'%s' 메뉴 실행" % last.replace(":", " "))
+                if p.actions:
+                    p.short = "'%s' 메뉴" % (last or parts[-1])
+            p.line = "메뉴: %s" % clip(path)
+        elif do == "wait":
+            p.line = "기다리기: %s" % clip(a.get("text") or a.get("gone") or a.get("window") or name)
+        else:
+            p.line = "읽기: '%s'" % clip(name)
+        return None
+
+    def _step_menu_name(self, parts: list[str]) -> str:
+        """창 메뉴(Win32 메뉴)면 path가 가리키는 실제 항목 이름(읽기만, _menu_hmenu와 같은 맞추기). 모르면 ""."""
+        from .generic_actions import _menu_norm
+
+        try:
+            if any(h != self.cur and w.IsWindowVisible(h) and w.class_name(h) == "#32768" for h in self._raw_windows()):
+                return ""
+            hmenu = w.GetMenu(self.cur)
+            if not hmenu or w.GetMenuItemCount(hmenu) <= 0:
+                return ""
+            level = self._hmenu_level(hmenu)
+            for depth, part in enumerate(parts):
+                names = [m["name"] for m in level]
+                i, _ = self._match_option(names, part)
+                if i < 0:
+                    i, _ = self._match_option([_menu_norm(n) for n in names], _menu_norm(part))
+                if i < 0:
+                    return ""
+                m = level[i]
+                if m["sub"] and depth < len(parts) - 1:
+                    level = self._hmenu_level(m["sub"])
+                    continue
+                return m["name"] if depth == len(parts) - 1 and not m["sub"] else ""
+        except Exception:  # noqa: BLE001
+            return ""
+        return ""
+
+    def _step_session(self, approval):
+        return self._session_gate(approval)
+
+    def _step_card_head(self) -> list[str]:
+        return []
+
+    def _step_check(self, p, later: bool, prev) -> dict | None:
+        """둘째 단계부터: 예상하지 못한 창이 떠 있으면 하지 않는다(첫 단계는 call()이 이미 봤다)."""
+        return self._popup_stop() if later and not self.stop.stopped else None
+
+    def _step_call(self, tool: str, args: dict) -> dict:
+        self._last_item = None
+        return self.call(tool, args)  # 안쪽 호출: 기존 도구 그대로(바깥 일은 win_do 호출이 한 번 한다)
+
+    def _step_done(self, p, res: dict) -> None:
+        self._note_change(p.tool, res)  # 단계마다 win_changes에 남긴다
+
+    def _step_same(self, p) -> bool:
+        """승인 검사에 걸린 지금 대상이 미리 보기 때와 같은가. 미리 보기 때 없던 대상은 이름이 AI가 적은 이름과 정확히 같아야 한다."""
+        it = getattr(self, "_last_item", None)
+        if p.key is not None:
+            return it is not None and (it.key, it.extra.get("win")) == p.key
+        if p.need_item:
+            if it is None or not p.asked:
+                return False
+            want = norm(p.asked)
+            return bool(want) and any(norm(x) == want for x in (it.label, it.name, *self._live_names(it)) if x)
+        return True
+
+    def _step_text(self, text: str, gone: bool, wait: float) -> tuple[bool, dict]:
+        r = self.call("win_wait", {"gone" if gone else "text": text, "timeout": wait})
+        ok = r.get("ok", True) is not False and bool(r.get("met"))
+        return ok, ({} if ok else {"waited": r.get("waited")})
+
+    def _step_reread(self, loc: str, val) -> dict:
+        r = self.call("win_read", {loc: val})
+        if r.get("ok") is False:
+            return r
+        return {"text": r.get("text"), "checked": r.get("checked")}
+
+    def _step_read_row(self, res: dict) -> dict:
+        from .steps import READ_MAX
+
+        out = {"value": str(res.get("text", ""))[:READ_MAX]}
+        if "checked" in res:
+            out["checked"] = res["checked"]
+        if res.get("truncated"):
+            out["truncated"] = True
+        return out
+
+    def _step_state(self) -> dict:
+        return {"window": w.caption(self.cur)[:80]} if self.cur and w.IsWindow(self.cur) else {}
+
+    def _step_window(self):
+        return self.cur
 
     # ------------------------------------------------------------ 사용자 방해 방지
     def _defer_if_user_active(self):

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>EWW목록 {}</title>
+<style>
+  body { font: 14px "Malgun Gothic", sans-serif; margin: 16px; }
+  .row { margin: 6px 0; }
+  label { display: inline-block; width: 80px; }
+</style>
+</head>
+<body>
+<!-- 동작 목록(web_do) 시험용 가상 거래 입력 화면. 상태는 탭 제목에 JSON으로 적는다(시험이 제목으로 읽는다). -->
+<h1>거래 입력 (가상)</h1>
+<div class="row"><label for="cust">거래처</label><input id="cust" value=""></div>
+<div class="row"><label for="qty">수량</label><input id="qty" value="1"></div>
+<div class="row"><label for="pw">암호</label><input id="pw" type="password" value=""></div>
+<div class="row"><label for="grade">등급</label>
+  <select id="grade"><option>일반</option><option>우수</option><option>특별</option></select></div>
+<div class="row"><input id="urgent" type="checkbox"><label for="urgent" style="width:auto">긴급</label></div>
+<div class="row">
+  <button id="query" type="button">조회</button>
+  <button id="save" type="button">저장</button>
+  <button id="turning" type="button">편집</button>
+  <button id="turn" type="button">바꾸기</button>
+  <a id="next" href="next.html">다음 화면</a>
+</div>
+<div id="out"></div>
+<script>
+const st = { query: 0, save: 0, turning: 0 };
+function show() {
+  const v = { cust: cust.value, qty: qty.value, pw: pw.value.length, grade: grade.value, urgent: urgent.checked, ...st };
+  document.title = "EWW목록 " + JSON.stringify(v);
+}
+document.getElementById("query").addEventListener("click", () => {
+  st.query++; out.textContent = "조회 중…"; show();
+  setTimeout(() => { out.textContent = "조회 결과 3건"; }, 600);
+});
+document.getElementById("save").addEventListener("click", () => { st.save++; out.textContent = "저장했습니다"; show(); });
+document.getElementById("turning").addEventListener("click", () => { st.turning++; show(); });
+document.getElementById("turn").addEventListener("click", () => {
+  const b = document.getElementById("turning"); b.textContent = b.textContent === "편집" ? "저장" : "편집"; show();
+});
+document.addEventListener("input", show);
+document.addEventListener("change", show);
+show();
+</script>
+</body>
+</html>

@@ -32,6 +32,10 @@ MAX_RUN_RESULT = 8000  # web_run 결과(JSON) 상한
 ALLOWED_SCHEMES = ("http://", "https://")
 
 
+def _no_hash(url) -> str:
+    return str(url or "").split("#", 1)[0]
+
+
 def _err(code, message, **extra):
     return {"ok": False, "error": {"code": code, "message": message, **extra}}
 
@@ -60,7 +64,7 @@ TOOL_SPECS = [
      "has_more면 next 인자로 잇고, page_changed면 web_outline부터 다시. as_file=true면 서식째 보관하고 이름(saved_html)만 준다.",
      _obj({"start": I, "end": I, "ref": I, "offset": I, "outside": B, "as_file": B}, ["start"])),
     ("web_screenshot", "현재 탭의 보이는 부분 그림을 찍는다(화면 캡처 전송이 허용된 경우). 글자로 부족할 때만 쓴다.", _obj({})),
-    ("web_fill", "입력칸(ref)에 글자를 넣는다. 처음 조작할 때는 사용자 승인이 필요하다. 줄바꿈은 넣을 수 없다(web_press Enter). "
+    ("web_fill", "입력칸(ref)에 글자를 넣는다. 줄바꿈은 넣을 수 없다(web_press Enter). "
      "넣은 뒤 읽어서 확인한 값(verified)을 돌려준다. 비밀번호 칸은 거절된다.", _obj({"ref": I, "text": S, "approval": S}, ["ref", "text"])),
     ("web_insert_rich", "서식 있는 편집 영역(Jira·블로그 글쓰기 편집기 등 contenteditable, snapshot에서 rich=true)에 제목·목록·표·굵게·링크·코드가 든 글을 넣는다. "
      "html에는 h1~h6, p, ul/ol/li, table/tr/th/td, strong/em/code/pre/blockquote/a(http·mailto), br, img(data:·http·https 주소), svg(도형·선·글자)를 쓴다"
@@ -75,8 +79,7 @@ TOOL_SPECS = [
     ("web_select", "목록(select)에서 항목을 고른다. option은 항목 이름 또는 값. 이름이 여러 개에 맞으면 오류와 함께 후보를 알려 준다.",
      _obj({"ref": I, "option": S, "approval": S}, ["ref", "option"])),
     ("web_check", "체크박스·라디오를 켜거나(checked=true) 끈다.", _obj({"ref": I, "checked": B, "approval": S}, ["ref"])),
-    ("web_click", "요소(ref)를 클릭한다. label에는 무엇을 누르는지 사람이 알아볼 이름을 반드시 적는다. 처음 한 번은 사용자 승인이 필요하고, "
-     "전송·삭제·저장 등이 들어간 label과 제출(submit) 버튼은 그때마다 승인을 받는다. 클릭 뒤에는 web_text나 web_snapshot으로 결과를 확인하라.",
+    ("web_click", "요소(ref)를 클릭한다. label에는 무엇을 누르는지 사람이 알아볼 이름을 반드시 적는다.",
      _obj({"ref": I, "label": S, "approval": S}, ["ref", "label"])),
     ("web_press", "키나 조합키: Enter, Escape, Tab, 방향키, Backspace, Delete, Home, End, PageUp, PageDown, F1~F12, 글자, Ctrl+A·Shift+ArrowLeft 같은 "
      "Ctrl/Shift/Alt+키. ref를 주면 그 요소에서. Enter·Delete는 묻지 않는다. Ctrl+Enter·Ctrl+S 같은 전송·저장 조합은 매번 승인.",
@@ -118,9 +121,12 @@ TOOL_SPECS = [
     ("web_download", "링크(ref)나 주소(url)의 파일을 이 페이지의 로그인 그대로 받아 작업 폴더 downloads/에 둔다(매번 사용자 승인, 10MB까지). "
      "받은 파일은 run_python으로 읽는다.",
      _obj({"ref": I, "url": S, "name": S, "approval": S})),
-    ("web_navigate", "현재 탭을 주소(http·https만)로 이동한다. 처음 한 번은 사용자 승인이 필요하다.", _obj({"url": S, "approval": S}, ["url"])),
+    ("web_navigate", "현재 탭을 주소(http·https만)로 이동한다.", _obj({"url": S, "approval": S}, ["url"])),
     ("web_wait", "페이지에 글자(text)가 나타날 때까지(gone=true면 사라질 때까지) 기다린다. 최대 timeout초(기본 10, 최대 30).",
      _obj({"text": S, "gone": B, "timeout": I}, ["text"])),
+    ("web_do", "fill·select·check·click·press·wait·read(ref 값)를 차례로(최대 20). 항목 {do, 그 도구 인자, expect?:{text}|{ref,value}}. "
+     "위험 동작은 목록째 한 번 승인.",
+     _obj({"steps": {"type": "array", "items": {"type": "object"}}, "approval": S}, ["steps"])),
 ]
 TOOL_NAMES = [t[0] for t in TOOL_SPECS]
 READ_ONLY = {"web_state", "web_use_tab", "web_snapshot", "web_text", "web_screenshot", "web_wait", "web_blocks", "web_outline", "web_read_blocks",
@@ -266,6 +272,10 @@ class WebToolbox:
         # cont: 직전 web_read_blocks가 알려 준 이어 읽을 자리(start, end, 본문 밖을 다루는 방식)
         self._outlines: dict[tuple, dict] = {}
         self._text_end: dict[tuple, tuple] = {}  # (탭, ref) → (주소, 직전 web_text가 읽은 끝): 건너뛴 구간을 알리는 데 쓴다
+        self._steps = None  # 실행 중인 동작 목록(5차 G9, automation/steps.Running): _need가 내부 토큰을 물어본다
+        self._steps_resume: dict | None = None
+        self._steps_moved = False  # 이번 목록에서 페이지가 바뀌었다(그 뒤 번호를 쓰는 단계는 하지 않는다)
+        self._steps_url = ""  # 목록을 시작할 때의 페이지 주소(# 앞까지). 단계 사이에 달라지면 번호가 낡은 것으로 본다
 
     @property
     def real_input(self) -> bool:
@@ -311,11 +321,13 @@ class WebToolbox:
     def _need(self, approval, action: str, why: str):
         if self.approvals.consume(approval, action, ""):
             return
+        if self._steps is not None and self._steps.grant(self, action):  # 동작 목록: 카드에 ⚠로 보인 그 단계·그 요소의 이 동작만
+            return
         title = self._title()
         raise _Bad(_err("needs_approval", why, action=action, **({"detail": ["페이지: %s" % title]} if title else {})))
 
     def _session_gate(self, approval):
-        if time.time() < self.grant_until:
+        if time.time() < self.grant_until or (self._steps is not None and self._steps.session_ok):  # 목록은 시작할 때 한 번 본다
             return
         action = "web_session:'%s' 탭에서 클릭·입력을 시작(10분간)" % (self._title() or "브라우저")
         if self.approvals.consume(approval, action, ""):
@@ -745,16 +757,22 @@ class WebToolbox:
         res = self._ext("check", ref=int(ref), checked=bool(checked))
         return {"checked": res.get("checked"), "verified": bool(res.get("verified"))}
 
+    @staticmethod
+    def _click_name(e: dict, label) -> str:
+        """누르면 승인을 받는 요소면 승인 카드에 보일 이름(페이지의 실제 이름, AI가 적은 이름이 다르면 함께), 아니면 ""."""
+        shown = (label or "") + " " + (e.get("label") or "")
+        if not (is_web_danger(shown) or (e.get("submit") and not e.get("search"))):  # 검색만 하는 폼의 단추는 묻지 않는다
+            return ""
+        ai, real = " ".join(str(label or "").split()), " ".join(str(e.get("label") or "").split())[:60]
+        name = real if not ai or ai == real else ("%s(실제 단추: %s)" % (ai, real) if real else ai)
+        return name.replace(":", " ") or "버튼"
+
     def t_click(self, ref, label, approval=None):
         e = self._elem(ref, ["button", "link", "checkbox", "radio", "edit", "select"])
         self._session_gate(approval)
-        shown = (label or "") + " " + (e.get("label") or "")
         approved = False
-        if is_web_danger(shown) or (e.get("submit") and not e.get("search")):  # 검색만 하는 폼의 단추는 묻지 않는다
-            # 승인 카드에는 페이지의 실제 이름을 보인다(AI가 적은 이름이 다르면 함께)
-            ai, real = " ".join(str(label or "").split()), " ".join(str(e.get("label") or "").split())[:60]
-            name = real if not ai or ai == real else ("%s(실제 단추: %s)" % (ai, real) if real else ai)
-            name = name.replace(":", " ") or "버튼"
+        name = self._click_name(e, label)
+        if name:
             self._need(approval, "web_click:%s" % name, "'%s'은(는) 전송·변경을 일으킬 수 있어 사용자 승인이 필요합니다." % name)
             approved = True
         try:
@@ -1157,6 +1175,188 @@ class WebToolbox:
             if time.time() > end:
                 return _err("timeout", "기다렸지만 %s: %s" % ("사라지지 않았습니다" if gone else "나타나지 않았습니다", want[:40]))
             time.sleep(0.4)
+
+    # ------------------------------------------------------------ 동작 목록(5차 G9, 실행은 automation/steps.py)
+    STEP_PREFIX = "web_do"
+    STEP_TABLE = {"fill": "web_fill", "select": "web_select", "check": "web_check", "click": "web_click", "press": "web_press",
+                  "wait": "web_wait", "read": "web_text"}
+    STEP_NEED = {"fill": [("ref",), ("text",)], "select": [("ref",), ("option",)], "check": [("ref",)], "click": [("ref",), ("label",)],
+                 "press": [("key",)], "wait": [("text",)], "read": [("ref",)]}
+    STEP_FORBID: dict = {}
+    STEP_ALONE = {"paste", "file", "dialog", "run", "code", "mouse", "upload", "download", "navigate", "tab", "screenshot"}
+    STEP_KNOWN = set(TOOL_NAMES)
+    STEP_LOCATORS = ("ref",)
+    STEP_REAL: set = set()
+    IDENT = ("kind", "label", "name", "href", "frame", "submit", "tag")  # 같은 요소인지 보는 값(_refind와 같은 것 + 태그)
+    FORM_KINDS = ("edit", "select", "checkbox", "radio")
+
+    def t_do(self, steps=None, approval=None, hold=None):
+        from ..automation.steps import run
+
+        self._steps_moved = False
+        before, had = _no_hash(self.last_url), bool(self.elems)
+        fresh = self._step_fresh()  # 미리 보기·승인 카드는 AI가 본 옛 번호 목록이 아니라 지금 페이지로 만든다
+        if fresh is not None:
+            return fresh
+        if not had or _no_hash(self.last_url) != before:
+            self.elems = {}  # AI가 번호를 받은 페이지가 아니다: 번호를 쓰는 단계는 미리 보기에서 멈춘다(unknown_ref)
+        self._steps_url = _no_hash(self.last_url)
+        return run(self, steps, approval, False, hold)
+
+    def _step_fresh(self) -> dict | None:
+        """지금 페이지를 다시 훑어 번호 목록을 새로 한다(같은 요소는 같은 번호). 읽기만 한다. 실패하면 오류 결과."""
+        try:
+            snap = self._ext("snapshot", query="", limit=300)
+        except _Bad as x:
+            return x.res
+        except BridgeError as x:
+            return _err(x.code, x.message)
+        self.elems = {int(e["ref"]): e for e in snap.get("elements", [])}
+        return None
+
+    @staticmethod
+    def _step_allowed(tool: str) -> set:
+        props = next(sc for n, _, sc in TOOL_SPECS if n == tool)["properties"]
+        return set(props) - {"approval"}
+
+    def _ident(self, e: dict | None):
+        return None if e is None else tuple(e.get(k) for k in self.IDENT)
+
+    def _step_preview(self, p) -> dict | None:
+        """한 단계를 부작용 없이 미리 본다(직전 web_snapshot의 요소 정보로). 위험 판단은 t_click·t_press와 같은 식."""
+        from ..automation.steps import clip
+
+        a, do = p.args, p.do
+        ref = a.get("ref")
+        e = None
+        if ref is not None:
+            e = self.elems.get(int(ref))
+            if e is None:
+                return _err("unknown_ref", "%d번째: 번호 %s를 모릅니다. web_snapshot을 먼저 부르세요(페이지가 바뀌면 번호도 바뀝니다). "
+                                           "아무것도 하지 않았습니다." % (p.i + 1, ref), step=p.i + 1)
+            p.key, p.need_item = self._ident(e), True
+        name = str((e or {}).get("label") or "")
+        nm = ("'%s'" % clip(name)) if name else ("번호 %s" % ref if ref is not None else "")
+        if do == "fill":
+            p.line = "넣기: %s ← %s" % (nm, "(비밀번호 칸이라 넣지 않음)" if (e or {}).get("secret") else '"%s"' % clip(a.get("text", "")))
+        elif do == "select":
+            p.line = "고르기: %s ← \"%s\"" % (nm, clip(a.get("option", "")))
+        elif do == "check":
+            p.line = "체크 %s: %s" % ("끄기" if a.get("checked") is False else "켜기", nm)
+        elif do == "click":
+            cn = self._click_name(e, a.get("label")) if e is not None and not e.get("secret") else ""
+            if cn:
+                p.actions, p.short = ["web_click:%s" % cn], "'%s' 누르기" % cn
+            p.line = "누르기: '%s'" % clip(cn or a.get("label") or name)
+        elif do == "press":
+            key = str(a.get("key") or "").strip()
+            if key.lower().replace(" ", "") in COMBO_NEEDS_APPROVAL:
+                p.actions, p.short = ["web_press:%s 키" % key], "%s 키" % key
+            p.line = "키: %s%s" % (key, " → %s" % nm if ref is not None else "")
+        elif do == "wait":
+            p.line = "기다리기: \"%s\"%s" % (clip(a.get("text", "")), " 사라짐" if a.get("gone") else "")
+        else:
+            p.line = "읽기: %s" % nm
+        return None
+
+    def _step_session(self, approval):
+        try:
+            self._session_gate(approval)
+        except _Bad as e:
+            return e.res
+        return None
+
+    def _step_card_head(self) -> list[str]:
+        title = self._title()
+        return ["페이지: %s" % title] if title else []
+
+    def _step_check(self, p, later: bool, prev) -> dict | None:
+        """번호(ref)를 쓰는 단계 전에: 앞 동작으로 페이지가 바뀌었거나 그 번호의 요소가 미리 볼 때와 다르면 하지 않는다."""
+        ref = p.args.get("ref")
+        if ref is None:
+            return None
+        moved = ("stale_ref", "앞 동작 뒤 페이지가 바뀌어 번호가 낡았습니다. 아무것도 하지 않았습니다. web_snapshot으로 다시 보고 남은 동작을 보내세요.")
+        if self._steps_moved:
+            return _err(*moved)
+        if later:  # 앞 동작이 글·단추를 바꿨을 수 있다: 지금 페이지로 번호 목록을 새로 해 같은 요소인지 본다(위험 판단도 새 이름으로)
+            bad = self._step_fresh()
+            if bad is not None:
+                return bad
+            if _no_hash(self.last_url) != self._steps_url:  # 다른 문서면 번호가 처음부터 다시 매겨져 겹칠 수 있다
+                self._steps_moved = True
+                return _err(*moved)
+        e = self.elems.get(int(ref))
+        if self._ident(e) != p.key:
+            was, now = (p.key or ("", ""))[1], (e or {}).get("label") or "(없음)"
+            return _err("stale_ref", "앞 동작 뒤 번호 %s의 요소가 바뀌었습니다('%s' → '%s'). 아무것도 하지 않았습니다. web_snapshot으로 다시 보고 "
+                                     "남은 동작을 보내세요." % (ref, str(was)[:40], str(now)[:40]))
+        return None
+
+    def _step_call(self, tool: str, args: dict) -> dict:
+        if tool == "web_text" and args.get("ref") is not None:
+            e = self.elems.get(int(args["ref"])) or {}
+            if e.get("kind") in self.FORM_KINDS and not e.get("rich"):  # 입력칸·목록·체크는 글이 아니라 지금 값을 읽는다
+                return self._ref_value(args["ref"])
+        return self.call(tool, args)
+
+    def _ref_value(self, ref) -> dict:
+        """입력칸·목록·체크의 지금 값(페이지를 다시 훑어 읽음, 번호 목록은 바꾸지 않는다). 비밀번호 칸은 읽지 않는다."""
+        if (self.elems.get(int(ref)) or {}).get("secret"):
+            return _err("secret", "비밀번호·카드번호 칸은 읽지도 쓰지도 않습니다.")
+        try:
+            snap = self._ext("snapshot", query="", limit=300)
+        except _Bad as x:
+            return x.res
+        except BridgeError as x:
+            return _err(x.code, x.message)
+        for d in snap.get("elements", []):
+            if int(d.get("ref", -1)) != int(ref):
+                continue
+            if d.get("secret"):
+                return _err("secret", "비밀번호·카드번호 칸은 읽지도 쓰지도 않습니다.")
+            out = {"ok": True, "text": str(d.get("value") or ""), "url": snap.get("url")}
+            if d.get("kind") in ("checkbox", "radio"):
+                out["checked"] = bool(d.get("checked"))
+            return _whole(out)
+        return _err("stale_ref", "번호 %s의 요소를 지금 페이지에서 찾지 못했습니다. web_snapshot을 다시 부르세요." % ref)
+
+    def _step_done(self, p, res: dict) -> None:
+        if isinstance(res, dict) and (res.get("changed") or {}).get("page_changed"):
+            self._steps_moved = True
+
+    def _step_same(self, p) -> bool:
+        """승인 검사에 걸린 요소가 미리 볼 때와 같은 요소인가(번호와 종류·이름·주소 등)."""
+        ref = p.args.get("ref")
+        if ref is None:
+            return not p.need_item
+        e = self.elems.get(int(ref))
+        return e is not None and self._ident(e) == p.key
+
+    def _step_text(self, text: str, gone: bool, wait: float) -> tuple[bool, dict]:
+        r = self.call("web_wait", {"text": text, "gone": bool(gone), "timeout": max(1, int(wait))})
+        return r.get("ok", True) is not False, {}
+
+    def _step_reread(self, loc: str, val) -> dict:
+        r = self._step_call("web_text", {"ref": val, "max": 2000})
+        if r.get("ok") is False:
+            return r
+        return {"text": r.get("text"), "checked": r.get("checked")}
+
+    def _step_read_row(self, res: dict) -> dict:
+        from ..automation.steps import READ_MAX
+
+        out = {"value": str(res.get("text", ""))[:READ_MAX]}
+        if "checked" in res:
+            out["checked"] = res["checked"]
+        if res.get("has_more"):
+            out["truncated"] = True
+        return out
+
+    def _step_state(self) -> dict:
+        return {"url": (self.last_url or "")[:200], "title": self._title()}
+
+    def _step_window(self):
+        return self.tab
 
     # ------------------------------------------------------------ 편집 전 백업(4차 F9)
     # AI 도구가 아니다(TOOL_NAMES에 없음): 워커의 web_edit 메서드로 실행층(백업)과 화면(사용자의 [자동 되돌리기])만 부른다.

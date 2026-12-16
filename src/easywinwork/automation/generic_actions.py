@@ -73,6 +73,7 @@ class ActionsMixin:
         self._scan_uia_done = False
         self._chrome_of, self._chrome, self._chrome_waited, self._chrome_body = 0, False, False, False
         self.ctrls = {}
+        self._last_item = None  # 마지막으로 정한 대상(_item_of)
         G._asked.clear()  # 물어서 안 컨트롤 종류는 창을 새로 붙일 때 버린다(창 번호는 다시 쓰인다)
 
     # ------------------------------------------------------------ 모으기
@@ -284,6 +285,7 @@ class ActionsMixin:
             if it is None or it.extra.get("win") != self.cur or not self._alive(it):
                 raise G._Bad(G._err("not_found", "그 번호의 컨트롤이 없습니다. win_find나 win_controls로 다시 확인하세요"
                                                  "(창이 바뀌면 번호가 달라집니다)."))
+            self._last_item = it  # 동작 목록(G9)의 내부 토큰은 승인 검사에 걸린 대상이 미리 볼 때와 같은지 이것으로 본다
             return it
         t = ("" if target is None else str(target)).strip()
         if not t:
@@ -295,6 +297,7 @@ class ActionsMixin:
             items = self._scan(uia=force)
             it, cands = pick(items, t, kinds, loose)
             if it is not None:
+                self._last_item = it
                 return it
             if cands and not is_same(cands[0], t):
                 if not force and not self._scan_uia_done:

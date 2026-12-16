@@ -248,7 +248,11 @@ XL_BACKUP_TOOLS = {"xl_write", "xl_run", "xl_plan", "com_run", "com_plan"}  # �
 # 편집 전 백업(4차 F9): 웹 탭을 바꿀 수 있는 도구(글 넣기·누르기·마우스·체크·고르기·파일 올리기·코드·이동). 한 요청에서 그 탭·주소를 처음 바꾸기
 # 직전에(승인이 필요하면 승인 뒤) 보이는 글쓰기 영역을 백업한다. 읽기 도구와 확인 창 답하기(창이 떠 있으면 페이지가 멈춰 있음)는 넣지 않는다
 WEB_EDIT_TOOLS = {"web_type", "web_fill", "web_press", "web_insert_rich", "web_replace_text", "web_delete_block", "web_paste_image", "web_run",
-                  "web_click", "web_check", "web_select", "web_mouse", "web_upload", "web_navigate"}
+                  "web_click", "web_check", "web_select", "web_mouse", "web_upload", "web_navigate", "web_do"}
+# 동작 목록(5차 G9): 여러 동작을 한 번에. 위험 동작이 들면 목록 전체를 한 번 승인하고, 워커가 단계마다 승인 검사를 그대로 한다
+STEP_TOOLS = {"win_do", "web_do"}
+# 동작 목록이 그 단계에서 멈췄는데 누르기 전이었던 것(장부를 이전 상태로 돌린다)
+STEP_NOT_RUN = {"step_needs_approval", "popup_open", "stale_ref", "list_timeout", "unknown_ref", "secret", "wrong_kind"}
 # 값을 첨부 결과 파일에서 직접 가져와 입력하는 도구(value 대신 ref). 값이 AI를 거치지 않아 옮겨 적다 틀리지 않는다.
 REF_TOOLS = {"set_field", "set_fields", "set_dialog_field", "propose_plan"}
 # set_field 말고 칸 값을 바꾸는 도구 → 값이 든 인자. 일괄 승인 대조에 넣는다(값이 승인된 행과 같아야 통과)
@@ -600,7 +604,7 @@ class ToolExecutor:
         if n <= self.HOWTO_HINT_CALLS:
             return ""
         self._howto_hinted.add(self._howto_app(target))
-        return ("일반 모드 지시 10번 안내입니다: 요청을 성공했고 [작업 메모]에 이번 작업 종류의 줄이 없으면, 마지막 보고 전에 "
+        return ("일반 모드 지시 12번 안내입니다: 요청을 성공했고 [작업 메모]에 이번 작업 종류의 줄이 없으면, 마지막 보고 전에 "
                 "save_rule(kind='howto', program='%s', note='- (작업 이름): 되는 방법 → 확인 방법')을 한 번 부르세요(이번 줄만, 앱이 기존 "
                 "메모에 합침). 이미 같은 종류 줄이 있었거나 실패했으면 부르지 마세요." % target.name)
 
@@ -809,6 +813,8 @@ class ToolExecutor:
             return _err_out("wrong_program", "'%s'에서는 쓸 수 없는 도구입니다. 가능한 도구: %s"
                             % (target.name, ", ".join(sorted(self.target_tools.get(target.name, set())))))
         args.pop("approval", None)  # AI가 토큰을 지어내도 쓰지 않는다
+        if name in STEP_TOOLS:
+            args.pop("hold", None)  # 장부로 막을 단계는 실행층만 정한다
         if self.result_budget:  # 긴 결과를 내는 도구의 기본 크기를 한 번에 받을 수 있는 크기로(AI가 직접 정하면 그대로)
             for key, val in RESULT_DEFAULTS.get(name, {}).items():
                 args.setdefault(key, val(self.result_budget))
@@ -880,8 +886,9 @@ class ToolExecutor:
         if acting:
             time.sleep(0.3)
             self._scan_opened(target, (before, tick0), res)
+        realed = False
         if res.get("ok") is False and res.get("error", {}).get("code") == "needs_foreground" and res["error"].get("retry_real"):
-            res = self._grant_real_once(target, name, args, res)
+            res, realed = self._grant_real_once(target, name, args, res), True
         for _ in range(3):  # 일반 모드는 '조작 시작' 승인 뒤에 '전송' 승인이 이어질 수 있다
             if res.get("ok", True) or res.get("error", {}).get("code") != "needs_approval":
                 break
@@ -889,6 +896,9 @@ class ToolExecutor:
             pre = None
             if res.get("error", {}).get("code") == "user_declined":
                 break
+        if (name in STEP_TOOLS and not realed and res.get("ok") is False and res.get("error", {}).get("code") == "needs_foreground"
+                and res["error"].get("retry_real")):  # 승인받은 목록이 실행 중 실제 입력이 필요해 멈췄다: 워커가 멈춘 자리부터 이어 한다
+            res = self._grant_real_once(target, name, args, res)
         if name in ("set_field", "set_fields"):
             self._record_sources(target, name, args, res, labels, keys)
         elif name in OTHER_WRITES and args.get("field"):
@@ -921,6 +931,10 @@ class ToolExecutor:
         a: dict = {"seen": {k: v for k, v in mem.items() if k != "*"}}
         if args.get("ref") is not None:
             a["ref"] = args["ref"]
+        elif isinstance(args.get("steps"), list):  # 동작 목록(G9): 칸에 글을 넣는 첫 단계의 칸(새 글쓰기 영역이면 페이지에 다시 묻게)
+            a.update({"ref": s["ref"] for s in args["steps"][::-1]
+                      if isinstance(s, dict) and str(s.get("do", "")).replace("web_", "") in ("fill", "press")
+                      and str(s.get("ref", "")).lstrip("-").isdigit()})
         try:
             res = target.client.request("web_edit", op="backup", args=a)
         except Exception as e:  # noqa: BLE001 - 백업을 못 해도 편집은 한다
@@ -933,8 +947,8 @@ class ToolExecutor:
         if not snap:
             return None
         code = str(((res or {}).get("error") or {}).get("code") or "") if isinstance(res, dict) and res.get("ok") is False else ""
-        if code in NOT_DONE or code in NOT_PRESSED:  # 거절·승인 대기·중지, 또는 페이지를 바꾸기 전에 실패했다
-            return None
+        if (code in NOT_DONE or code in NOT_PRESSED or code in STEP_NOT_RUN) and not (isinstance(res, dict) and res.get("done")):
+            return None  # 거절·승인 대기·중지, 또는 페이지를 바꾸기 전에 실패했다(동작 목록은 앞 단계를 했으면 백업을 남긴다)
         mem = self._edit_mem.setdefault(target.name, {})
         page = snap.get("page")
         if not page:  # 브라우저에 묻지도 못했다
@@ -1838,14 +1852,17 @@ class ToolExecutor:
 
         action = res["error"].get("action", "")
         label = action.split(":")[-1]
+        steps = name in STEP_TOOLS and action.startswith(tuple(t + ":" for t in STEP_TOOLS))  # 동작 목록 전체의 승인(G9)
         # 진행 장부(G22): 지금 화면 값과 같은 건이 장부에 이미 넣은(또는 넣다 멈춘) 것으로 적혀 있으면 미리 받은 승인(계획·일괄·자동 모드)을
-        # 쓰지 않고 따로 묻는다. 승인이 어느 길로 왔든 넣은 결과는 그 건에 적는다
+        # 쓰지 않고 따로 묻는다. 승인이 어느 길로 왔든 넣은 결과는 그 건에 적는다. 동작 목록은 위험 단계마다 같은 규칙으로 보고,
+        # 그런 건의 단계는 목록 승인으로 누르지 않게 워커에 hold로 알린다(그 단계에서 멈춤)
         hit = self._ledger_hit(target, label) if name == "click" else None
         warn = ""
         if hit is not None and hit[2] in (L.ENTERED, L.VERIFIED, L.DOING):
             warn = (("장부에 넣다가 멈춰 넣어졌는지 모르는 것으로 적힌 건입니다(«%s»). 조회로 먼저 확인하세요." if hit[2] == L.DOING else
                      "장부에 이미 넣은 것으로 적힌 건입니다(«%s»). 다시 넣으면 같은 건이 두 번 등록될 수 있습니다.") % hit[3])
-        auto = (not warn and pre is not None and pre["target"] == target.name and _same(pre["action"], label)
+        hold, step_hits, step_warn = self._step_ledger(target, res) if steps else ([], {}, [])
+        auto = (not warn and not steps and pre is not None and pre["target"] == target.name and _same(pre["action"], label)
                 and time.time() < pre["until"])
         row_i, why = self._batch_match(target, label) if name == "click" and not warn else (None, "")  # 팝업 버튼(answer_dialog)은 일괄 승인 대상이 아님
         batch = self._batch if row_i is not None else None
@@ -1860,13 +1877,14 @@ class ToolExecutor:
         elif auto:
             self.io.event(Event("notice", {"text": "승인된 계획에 따라 '%s'을(를) 실행합니다." % label}))
             ok, feedback = True, ""
-        elif not warn and self._auto_decide(target, action, label, res):
+        elif not warn and not hold and self._auto_decide(target, action, label, res):
             ok, feedback = True, ""
         else:
             lines = (["대상: %s" % self.label_of(target)] + self._source_lines(target) + [str(x) for x in res["error"].get("detail", [])]
                      + self._external_line())
             if warn:
                 lines.append("← " + warn)
+            lines += ["← " + x for x in step_warn]
             if why:
                 lines.append("일괄 승인 대상이 아니라 이 건은 따로 확인합니다: %s" % why)
             if self._auto_note and not warn:
@@ -1878,6 +1896,9 @@ class ToolExecutor:
                 title = "이 메일을 보낼까요?"
             elif action.startswith("win_file_dialog:"):  # 이름에 이미 따옴표가 든 동작 글('창 이름' 창에서 파일 저장(exports/…))
                 title = "%s — 지금 진행할까요?" % label
+            elif steps:
+                title = "동작 %s개를 한 번에 실행할까요?" % (res["error"].get("total") or "여러")
+                lines.append("⚠ 단계는 저장·전송처럼 되돌리기 어려울 수 있습니다. 실행 중 대상이 바뀌거나 카드에 없던 위험 동작이 나오면 그 단계에서 멈춥니다.")
             else:
                 title = "'%s' — 지금 진행할까요?" % label
             changes = self._code_changes(name, target, args) if name in CODE_TOOLS else None
@@ -1892,14 +1913,20 @@ class ToolExecutor:
             put = self._ledger_begin(batch["ledger"], L.signature(batch["rows"][row_i]))
         elif hit is not None:
             put = self._ledger_begin(hit[0], hit[1])
+        puts = {i: self._ledger_begin(h[0], h[1]) for i, h in step_hits.items() if i not in hold}
         tok = target.client.request("issue_approval", action=action)["token"]
         try:
-            res = target.client.call_tool(name, **args, approval=tok)
+            res = target.client.call_tool(name, **args, approval=tok, **({"hold": hold} if hold else {}))
         except Exception:
             if batch is not None:
                 batch["unsure"].add(row_i)  # 눌렸는지 모른다: 이 일괄에서 다시 묻지 않고 넣지 않는다
+            for put_i in puts.values():
+                self._ledger_end(put_i, L.DOING, "응답 없음", {})
             raise
         res["user_approved"] = True
+        if steps:
+            self._step_ledger_end(puts, res)
+            return res
         if res.get("ok", True):
             self._src.pop(target.name, None)  # 등록·저장이 끝나면 화면이 바뀌므로 대조 기록을 비운다
             opened = [d for d in res.get("dialogs") or [] if isinstance(d, dict)]
@@ -2019,6 +2046,44 @@ class ToolExecutor:
         except Exception:  # noqa: BLE001
             return None
 
+    def _step_ledger(self, target: Target, res: dict) -> tuple[list[int], dict, list[str]]:
+        """동작 목록의 위험 단계마다 진행 장부를 본다(낱개 누르기와 같은 규칙). → (막을 단계, 단계 → 장부 건, 카드에 붙일 말).
+        이미 넣음·넣었는지 모름인 건의 단계는 목록 승인으로 누르지 않는다(워커가 그 단계에서 멈춘다)."""
+        from . import ledger as L
+
+        e = res.get("error") or {}
+        hold, hits, warn = [], {}, []
+        for i, act in zip(e.get("danger_steps") or [], e.get("actions") or []):
+            m = re.search(r"'(.+)'", str(act))
+            hit = self._ledger_hit(target, m.group(1) if m else str(act).split(":")[-1])
+            if hit is None:
+                continue
+            hits[int(i)] = hit
+            if hit[2] in (L.ENTERED, L.VERIFIED, L.DOING):
+                hold.append(int(i))
+                warn.append("%d번째: 장부에 %s 건입니다(«%s»). 목록 승인으로 누르지 않고 그 단계에서 멈춥니다."
+                            % (int(i), "넣다가 멈춰 넣어졌는지 모르는" if hit[2] == L.DOING else "이미 넣은 것으로 적힌", hit[3]))
+        return sorted(set(hold)), hits, warn
+
+    def _step_ledger_end(self, puts: dict, res: dict) -> None:
+        """동작 목록의 결과를 단계별로 장부에 적는다: 한 단계는 넣음(창이 떴으면 모름), 누르기 전에 멈췄거나 가지 않은 단계는 이전 상태로,
+        그 밖에 멈춘 단계는 넣었는지 모름."""
+        from . import ledger as L
+
+        rows = {int(r["i"]): r for r in res.get("steps") or [] if isinstance(r, dict) and str(r.get("i", "")).isdigit()}
+        for i, put in puts.items():
+            if put is None:
+                continue
+            r = rows.get(i)
+            if r is None:
+                self._ledger_end(put, put[3], "목록에서 가지 않음", res)
+            elif r.get("ok"):
+                self._ledger_end(put, L.DOING if r.get("new_windows") else L.ENTERED, "동작 목록", res)
+            elif r.get("code") in NOT_PRESSED or r.get("code") in STEP_NOT_RUN:
+                self._ledger_end(put, put[3], str(r.get("code")), res)
+            else:
+                self._ledger_end(put, L.DOING, str(r.get("code") or "실패"), res)
+
     # ------------------------------------------------------------ 자동 모드(F15)
     def _auto_decide(self, target: Target, action: str, label: str, res: dict) -> bool:
         """자동 모드에서 묻지 않고 진행해도 되면 True(대화에 한 줄을 남김). 아니면 False이고 카드에 붙일 말을 _auto_note에 둔다."""
@@ -2029,17 +2094,24 @@ class ToolExecutor:
         if self.approval_level != "auto":
             return False
         mapped = not (target.generic or target.web or target.excel)
-        why = AM.always_ask(action, mapped, self.external_seen, label)
-        if why:
-            self._auto_note = "자동 모드에서도 늘 묻는 동작입니다: %s" % why
-            return False
+        # 동작 목록(G9)은 든 위험 동작 하나하나에 같은 예외를 적용한다: 낱개 도구보다 느슨해지지 않게
+        subs = [str(a) for a in (res.get("error") or {}).get("actions") or []] if action.startswith(("win_do:", "web_do:")) else []
+        for a in [action] + subs:
+            why = AM.always_ask(a, mapped, self.external_seen, label if a is action else a.split(":", 1)[-1])
+            if why:
+                self._auto_note = "자동 모드에서도 늘 묻는 동작입니다: %s" % why
+                return False
         if AM.auto_pass(action):
             self.io.event(Event("notice", {"text": "자동 모드: '%s' 창 조작을 묻지 않고 시작합니다." % self.label_of(target)}))
             self._remember("자동 진행: 첫 조작(%s)" % self.label_of(target))
             return True
         detail = [str(x) for x in (res.get("error") or {}).get("detail", [])]
+        what = label
+        if subs:  # 판단 AI 글에 위험 동작 전부를 싣는다(단계 줄보다 앞에: 줄 수 상한에 잘리지 않게)
+            detail = ["위험 동작: %s" % a for a in subs] + detail
+            what = "%s — 위험 동작 %d개: %s" % (label.split("#")[0], len(subs), "; ".join(a.split(":", 1)[-1] for a in subs))
         verdict = Q.ask_json(self.quick, AM.JUDGE_SYSTEM,
-                             AM.judge_prompt(self._user_text, self._plan_lines, list(reversed(self._done_log)), label,
+                             AM.judge_prompt(self._user_text, self._plan_lines, list(reversed(self._done_log)), what,
                                              self.label_of(target), detail),
                              QUICK_TIMEOUT, AM.check_judge, lambda rec: _log_quick({"use": "auto_judge", "action": label[:60], **rec}))
         if verdict and verdict["severity"] == "low" and verdict["requested"]:

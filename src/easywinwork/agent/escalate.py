@@ -15,7 +15,8 @@ from dataclasses import dataclass
 # 사용자가 PC를 쓰거나 창을 옮겨서 미뤄진 것(user_busy 등)도 마찬가지다.
 NOT_FAILURES = {"needs_approval", "dialog_unknown", "user_declined", "stopped", "read_only_window", "no_result",
                 "user_busy", "user_interrupted", "needs_foreground", "covered", "window_moved",
-                "page_dialog", "popup_open"}  # 창이 떠서 멈춘 것은 프로그램이 한 일이지 AI의 실패가 아니다
+                "page_dialog", "popup_open", "step_needs_approval"}  # 창이 떠서 멈춘 것은 프로그램이 한 일이지 AI의 실패가 아니다
+# step_needs_approval: 동작 목록(G9)이 승인이 따로 필요한 단계에서 멈춘 것(그 단계를 낱개로 부르면 된다)
 PLAN_TOOLS = {"propose_plan", "propose_batch"}
 NO_COUNT = {"ask_user", "request_window", "find_rules", "save_rule"}  # 사용자와 대화하는 도구는 호출 수에 넣지 않는다
 
