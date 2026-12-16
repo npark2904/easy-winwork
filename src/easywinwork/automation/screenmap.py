@@ -14,7 +14,7 @@ Kind = Literal["text", "number", "combo", "date", "check", "lookup", "code", "bu
 ROOT = Path(__file__).resolve().parents[3]
 MAPS_DIR = ROOT / "screenmaps"
 
-DANGER_WORDS = ("등록", "수정", "삭제", "저장", "지움", "전송", "확정", "발송", "승인", "상신", "종료", "출력", "인쇄")
+DANGER_WORDS = ("등록", "수정", "삭제", "저장", "지움", "전송", "확정", "발송", "승인", "상신", "종료", "끝내기", "출력", "인쇄")
 
 
 class Locate(BaseModel):
@@ -245,8 +245,16 @@ def norm(s: str) -> str:
     return _NORM_RE.sub("", s or "").lower()
 
 
+_SPACED = re.compile(r"(?<!\S)\S(?:\s+\S)+(?!\S)")  # 한 글자씩 띄운 글("저 장", "등  록"): 단추 글을 넓게 보이려고 흔히 이렇게 쓴다
+
+
+_ACCEL_MARK = re.compile(r"\(\s*[&_]?[A-Za-z0-9]{1,3}\s*\)|&")
+
+
 def is_danger_text(text: str) -> bool:
-    return any(wd in (text or "") for wd in DANGER_WORDS)
+    t = text or ""
+    t = t + " " + _SPACED.sub(lambda m: re.sub(r"\s+", "", m.group(0)), _ACCEL_MARK.sub(" ", t))
+    return any(wd in t for wd in DANGER_WORDS)
 
 
 def load_app(app: str | Path) -> AppMap:

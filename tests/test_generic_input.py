@@ -82,7 +82,11 @@ def test_multiline_goes_into_standard_box_without_enter_or_approval(box):
 def test_multiline_that_needs_enter_keys_types_directly_with_real_input(box):
     """표준 입력칸이 아닌 곳의 여러 줄 글: 실제 입력이 꺼져 있으면 그렇다고 알리고, 켜져 있으면 묻지 않고 바로 친다(2026-12-15 사용자 결정)."""
     g, n = box
-    args = {"text": "안녕하세요\n확인 부탁드립니다", "control": n["button"]}
+    bad = g.call("win_type", {"text": "글", "control": n["button"]})  # 번호로 정한 것이 단추면 글을 넣지 않는다(5차 G5)
+    assert bad["error"]["code"] == "wrong_kind", bad
+    x, y, cw, ch = w.rect(g.ctrls[n["button"]])
+    g.last_point, g._last_point_win = (x + cw // 2, y + ch // 2), g.cur  # 표준 입력칸이 아닌 자리를 직전에 누른 상태
+    args = {"text": "안녕하세요\n확인 부탁드립니다"}
     g.allow_real = False
     r = g.call("win_type", args)  # 표준 입력칸이 아닌 곳의 줄바꿈은 창 메시지로 안 된다 → 글자를 넣기 전에 실제 입력이 필요하다고 알린다
     assert r["error"]["code"] == "needs_foreground" and r["error"]["retry_real"], r

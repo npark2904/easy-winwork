@@ -168,6 +168,21 @@ GlobalAlloc = _f(kernel32, "GlobalAlloc", wt.HGLOBAL, wt.UINT, ctypes.c_size_t)
 GetMenuItemCount = _f(user32, "GetMenuItemCount", ctypes.c_int, wt.HMENU)
 GetMenuState = _f(user32, "GetMenuState", wt.UINT, wt.HMENU, wt.UINT, wt.UINT)
 GetMenuStringW = _f(user32, "GetMenuStringW", ctypes.c_int, wt.HMENU, wt.UINT, wt.LPWSTR, ctypes.c_int, wt.UINT)
+GetMenu = _f(user32, "GetMenu", wt.HMENU, HWND)
+GetSubMenu = _f(user32, "GetSubMenu", wt.HMENU, wt.HMENU, ctypes.c_int)
+GetMenuItemID = _f(user32, "GetMenuItemID", wt.UINT, wt.HMENU, ctypes.c_int)
+IsHungAppWindow = _f(user32, "IsHungAppWindow", wt.BOOL, HWND)
+RealGetWindowClassW = _f(user32, "RealGetWindowClassW", wt.UINT, HWND, wt.LPWSTR, wt.UINT)
+
+
+def real_class(h) -> str:
+    """표준 컨트롤을 이름만 바꿔 만든 창(델파이 TEdit, VB6 ThunderTextBox 등)의 바탕 클래스 이름. 못 얻으면 빈 글자."""
+    buf = ctypes.create_unicode_buffer(128)
+    try:
+        n = RealGetWindowClassW(h, buf, 128)
+    except Exception:  # noqa: BLE001
+        return ""
+    return buf.value if n else ""
 PrintWindow = _f(user32, "PrintWindow", wt.BOOL, HWND, wt.HDC, wt.UINT)
 GetDC = _f(user32, "GetDC", wt.HDC, HWND)
 ReleaseDC = _f(user32, "ReleaseDC", ctypes.c_int, HWND, wt.HDC)
@@ -192,6 +207,7 @@ try:
     SetThreadDpiAwarenessContext = _f(user32, "SetThreadDpiAwarenessContext", ctypes.c_void_p, ctypes.c_void_p)
 except AttributeError:  # Windows 10 1607 이전
     SetThreadDpiAwarenessContext = None
+IsChild = _f(user32, "IsChild", wt.BOOL, HWND, HWND)
 IsUserAnAdmin = _f(ctypes.WinDLL("shell32"), "IsUserAnAdmin", wt.BOOL)
 GetDIBits = _f(gdi32, "GetDIBits", ctypes.c_int, wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p,
                ctypes.c_void_p, wt.UINT)
@@ -370,6 +386,17 @@ def client_size(h):
     r = RECT()
     GetClientRect(h, ctypes.byref(r))
     return r.right, r.bottom
+
+
+def screen_to_client(h, x, y):
+    p = POINT(int(x), int(y))
+    ScreenToClient(h, ctypes.byref(p))
+    return p.x, p.y
+
+
+def is_inside(h, parent) -> bool:
+    """h가 parent 창 안에 있는 자식(손자 포함) 창인가."""
+    return bool(IsChild(parent, h))
 
 
 def client_to_screen(h, x, y):
@@ -892,7 +919,7 @@ def type_unicode(text: str, delay=0.0):
             time.sleep(delay)
 
 
-def mouse_click(sx, sy, double=False):
+def mouse_click(sx, sy, double=False, right=False):
     vx, vy = GetSystemMetrics(76), GetSystemMetrics(77)
     vw, vh = GetSystemMetrics(78), GetSystemMetrics(79)
     ax = int((sx - vx) * 65535 / max(1, vw - 1))
@@ -904,6 +931,8 @@ def mouse_click(sx, sy, double=False):
         i.u.mi = MOUSEINPUT(ax, ay, 0, flags | f, 0, 0)
         return i
 
+    if right:
+        return _send_inputs([m(MOUSEEVENTF_MOVE), m(0x0008), m(0x0010)])  # 오른쪽 단추 누름·뗌
     items = [m(MOUSEEVENTF_MOVE), m(MOUSEEVENTF_LEFTDOWN), m(MOUSEEVENTF_LEFTUP)]
     if double:
         items += [m(MOUSEEVENTF_LEFTDOWN), m(MOUSEEVENTF_LEFTUP)]

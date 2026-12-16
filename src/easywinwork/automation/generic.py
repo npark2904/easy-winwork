@@ -31,6 +31,7 @@ from __future__ import annotations
 import base64
 import builtins
 import ctypes
+import re
 import time
 import traceback
 from contextlib import contextmanager
@@ -38,6 +39,8 @@ from contextlib import contextmanager
 from . import win32 as w
 from .adapters import detect_adapter, exe_name as adapter_exe_name, is_std_class
 from .safety import ActionLog, Approvals, StopSwitch
+from .finder import TYPE_KINDS
+from .generic_actions import DANGER_HIT_KINDS, UIA_PRESS_KINDS
 from .screenmap import is_danger_text
 
 GRANT_TTL = 600.0  # 클릭·입력 시작 승인의 유효 시간(초)
@@ -52,7 +55,8 @@ MOD_VK = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12}
 # 닫기·저장·전송·인쇄가 될 수 있는 조합키: 매번 승인. 낱개 Enter·Delete는 묻지 않는다(2026-12-15 사용자 결정)
 COMBO_NEEDS_APPROVAL = {"alt+f4", "ctrl+s", "ctrl+shift+s", "ctrl+enter", "ctrl+shift+enter", "alt+enter", "alt+s", "ctrl+w", "ctrl+p",
                         "ctrl+q", "ctrl+f4", "shift+delete"}
-ES_MULTILINE = 0x0004
+ES_MULTILINE, ES_PASSWORD = 0x0004, 0x0020
+EM_GETPASSWORDCHAR = 0x00D2
 PASTE_MIN = 30  # 이 글자 수부터(또는 여러 줄) 실제 입력에 붙여넣기를 쓴다
 PASTE_WAIT = 1.5  # 붙은 것을 읽어 확인할 수 없는 칸에서 클립보드를 되돌리기 전에 기다리는 시간(초)
 # 붙여넣지 않는 창: 명령 창(줄바꿈이 곧 실행), 원격 데스크톱·가상 PC(클립보드가 저쪽 것일 수 있음)
@@ -80,19 +84,47 @@ TOOL_SPECS = [
      "확대해서 다시 찍어라(region의 좌표는 **직전 그림** 기준).",
      _obj({"region": {"type": "array", "items": N, "description": "[x, y, 너비, 높이] 직전 win_screenshot 그림 좌표. 생략하면 창 전체"},
            "max_side": I})),
-    ("win_controls", "현재 창의 표준 컨트롤(입력칸, 버튼, 콤보, 목록 등)을 번호와 함께 나열한다. 번호는 win_read, win_type, win_click에 쓴다. "
-     "자체 그림으로 그려진 부분(kind=custom)은 win_screenshot으로 본다. pos는 창 그림 원본 크기 기준 [x, y, 너비, 높이] 픽셀이다"
-     "(win_screenshot이 줄여 보여 주면 같은 비율로 줄여 쓴다).", _obj({})),
-    ("win_read", "번호를 가진 컨트롤의 현재 내용을 읽는다(입력칸 글자, 체크 상태, 콤보 선택 항목 등). 비밀번호 칸은 읽지 않는다. "
-     "결과에 truncated가 있으면 뒷부분이 잘린 것이다(win_uia_text로 이어 읽는다).",
-     _obj({"control": I}, ["control"])),
-    ("win_click", "창 안의 한 점을 클릭한다. control(번호) 또는 x, y(직전 win_screenshot 그림의 좌표)로 위치를 준다. label에는 무엇을 누르는지 "
-     "사람이 알아볼 이름을 반드시 적는다(예: '검색 아이콘', '전송 버튼'). 처음 한 번은 사용자 승인이 필요하다. '전송·삭제·저장' 등이 들어간 "
-     "label은 그때마다 승인을 받는다. 클릭 뒤에는 win_screenshot으로 결과를 확인하라. "
-     "real=true는 창 메시지가 안 될 때만 실제 마우스로 누른다.",
-     _obj({"label": S, "control": I, "x": N, "y": N, "double": B, "real": B, "approval": S}, ["label"])),
-    ("win_type", "글자를 control(번호)의 입력칸에, 없으면 직전 클릭한 칸에 넣는다. replace=true면 기존 내용을 바꾼다. 여러 줄 글은 줄바꿈을 넣어 한 번에 보낸다. control을 주면 읽어서 확인한 값(verified)을 돌려준다. real=true는 실제 키보드(창 메시지가 안 될 때, 설정에서 허용한 경우)이고 긴 글은 붙여넣는다(안 먹으면 paste=false). newline은 그때의 줄바꿈 키(shift_enter 기본, enter).",
-     _obj({"text": S, "control": I, "replace": B, "real": B, "paste": B, "newline": S, "approval": S}, ["text"])),
+    ("win_find", "창 안의 컨트롤을 **이름으로 찾는다**(표준 컨트롤과 접근성 요소). query는 화면의 라벨·단추 글('거래처', '조회')이고 "
+     "입력칸은 옆·위의 라벨과 짝지어 찾는다. kind로 좁힌다(input, button, combo, list, checkbox, "
+     "tab, table, menu, item, label). 20개씩 주고 has_more면 page를 늘린다. query가 없으면 "
+     "전체와 종류별 수(counts). 번호(n)는 다른 win_* 도구의 control에 쓰며 다시 찾아도 같다. 그림을 찍기 전에 "
+     "이것부터 쓴다.",
+     _obj({"query": S, "kind": S, "page": I})),
+    ("win_controls", "표준 컨트롤을 번호와 함께 앞에서 80개까지 나열한다(입력칸에는 짝이 된 label). 찾는 것을 알면 win_find를 쓴다. "
+     "kind=custom(자체 그림)은 win_screenshot으로 본다. pos는 창 그림 원본 크기 기준 [x, y, 너비, "
+     "높이].",
+     _obj({})),
+    ("win_read", "컨트롤의 현재 내용(입력칸 글자, 체크 상태, 콤보·목록의 선택과 항목)을 읽는다. control(번호)이나 target(이름·라벨)으로 "
+     "정한다. 비밀번호 칸은 읽지 않는다. truncated면 뒤가 잘린 것이다(win_uia_text로 이어 읽는다). 표는 win_table.",
+     _obj({"control": I, "target": S})),
+    ("win_click", "컨트롤을 누른다. **target(단추 글·이름)이나 control(번호)이 기본**이고, 이름이 없는 자체 그림 화면에서만 "
+     "x, y(직전 win_screenshot 그림 좌표)와 label(무엇을 누르는지)을 쓴다. 좌표로 누르면 그 자리에 실제로 "
+     "있던 것(hit)을 돌려주니 의도한 것인지 본다. 처음 한 번과 '전송·삭제·저장' 등이 든 이름은 사용자 승인을 받는다. button='right'는 "
+     "오른쪽 단추(뜬 메뉴는 win_menu로 고른다). via는 쓴 통로(message·uia·real)이고 real=true는 "
+     "다른 통로가 안 될 때만 쓴다.",
+     _obj({"target": S, "control": I, "label": S, "x": N, "y": N, "double": B, "button": S, "real": B, "approval": S})),
+    ("win_type", "글자를 입력칸에 넣는다. **target(칸 이름·라벨)이나 control(번호)으로 칸을 정한다.** 정하지 않으면 직전에 "
+     "누른 자리(없으면 지금 글을 받는 칸)에 넣고, 어디인지 모르면 넣지 않는다. 정한 한 줄 칸은 값을 바꾸고(previous=이전 값) "
+     "여러 줄 칸·누른 자리는 이어 넣는다(replace로 바꿈). "
+     "여러 줄 글은 줄바꿈을 넣어 한 번에 보낸다. 넣은 뒤 읽은 값(value, verified)을 돌려준다. 콤보·목록·체크·날짜는 "
+     "win_select. real=true는 실제 키보드(다른 통로가 안 될 때만), paste=false는 붙여넣기 대신 타자, "
+     "newline: shift_enter(기본)·enter.",
+     _obj({"text": S, "target": S, "control": I, "replace": B, "real": B, "paste": B, "newline": S, "approval": S}, ["text"])),
+    ("win_select", "콤보·목록·탭·트리의 항목을 고르거나(item=항목 글자), 체크·라디오를 켜고 끄거나(checked), 날짜를 넣는다(date='2026-12-31'). "
+     "control이나 target으로 정한다. 프로그램이 알아채도록 통지까지 보내고 읽어 확인한다(verified). 항목이 없으면 "
+     "있는 항목(items)을 돌려준다. 트리는 '상위 > 하위'. 여러 개 고르는 목록은 checked=false로 푼다.",
+     _obj({"target": S, "control": I, "item": S, "checked": B, "date": S, "approval": S})),
+    ("win_table", "표·목록을 줄과 칸으로 읽는다(columns, rows). control이나 target으로 정하고 표가 하나뿐이면 생략한다. "
+     "max_rows(기본 50)줄씩, has_more면 offset을 늘린다. 화면을 움직이지 않으며 참조 전용 창에서도 쓴다.",
+     _obj({"target": S, "control": I, "offset": I, "max_rows": I})),
+    ("win_menu", "메뉴를 이름으로 실행한다. path는 '파일 > 내보내기'처럼 위에서부터. list=true면 실행하지 않고 그 단계의 항목만 본다(path 생략 시 맨 위 메뉴). "
+     "오른쪽 단추로 연 메뉴도 path에 항목 이름을 주면 고른다. 실행했으면 invoked를 돌려주니 **같은 메뉴를 다시 실행하지 않는다**. "
+     "'저장·삭제·끝내기' 같은 항목은 그때마다 승인을 받는다.",
+     _obj({"path": S, "list": B, "approval": S})),
+    ("win_wait", "조건이 될 때까지 기다린다. text(나타날 글), gone(사라질 글: '조회 중' 등), window(새로 뜰 창의 제목 "
+     "일부), control/target(쓸 수 있게 될 컨트롤) 중 준 것이 모두 되면 met=true. timeout 초(기본 "
+     "10, 최대 60). 프로그램이 멈춰 있으면 hung=true.",
+     _obj({"text": S, "gone": S, "window": S, "control": I, "target": S, "timeout": N})),
     ("win_key", "키나 조합키: enter, tab, escape, backspace, delete, 방향키(up/down/left/right), home, end, pageup, pagedown, space, f1~f12, "
      "글자, ctrl+a·shift+end·ctrl+shift+left처럼 ctrl/shift/alt+키. enter·delete(control 지정한 표준 입력칸의 delete 제외)와 "
      "alt+f4·ctrl+s·ctrl+enter 같은 닫기·저장·전송 조합은 매번 승인. Ctrl+글자 외의 조합은 real=true 필요.",
@@ -101,18 +133,17 @@ TOOL_SPECS = [
      "region은 그 창의 직전 win_screenshot·web_screenshot 그림 좌표(생략하면 전체). window로 캡처하면 처음에는 붙이지 않고 잘라낸 그림을 보여 준다: "
      "맞으면 같은 인자에 checked=true를 더해 다시 부르고(본 그림 그대로 원본 해상도로 붙음), 틀리면 region을 고쳐 다시.",
      _obj({"file": S, "window": S, "region": {"type": "array", "items": N}, "checked": B, "approval": S})),
-    ("win_uia_tree", "접근성(UI Automation) 요소를 이름·종류·값·가능한 동작과 함께 번호로 나열한다. 최신 앱(계산기, 설정, .NET 앱 등)은 "
-     "그림 대신 이 도구로 정확히 읽고 조작할 수 있다. query로 이름을 걸러 보고, 결과가 비어 있거나 요소가 거의 없으면 win_screenshot 방식을 쓴다. "
-     "번호는 다시 훑으면 바뀐다. 화면 밖 요소는 빠지고 수만 알려 준다(offscreen_skipped, 필요하면 include_offscreen=true). "
-     "긴 글을 읽는 데는 이 도구가 아니라 win_uia_text를 쓴다.",
+    ("win_uia_tree", "접근성(UI Automation) 요소를 이름·종류·값·가능한 동작과 함께 번호로 나열한다(win_find로 찾지 못한 것을 "
+     "볼 때). query로 이름을 거른다. 번호는 다시 훑으면 바뀐다. 화면 밖 요소는 수만 알린다(offscreen_skipped, "
+     "include_offscreen=true면 포함). 긴 글은 win_uia_text로 읽는다.",
      _obj({"query": S, "only_interactive": B, "limit": I, "include_offscreen": B})),
     ("win_uia_text", "창(또는 win_uia_tree의 element)의 글을 스크롤해야 보이는 부분까지 이어서 읽는다. 화면을 움직이지 않으며 참조 전용 창에서도 쓴다. "
      "한 번에 최대 max자(기본 6000)이고 has_more면 offset을 늘려 이어 읽는다. 자체 그림으로 그리는 프로그램이나 보이는 줄만 만드는 편집기·목록은 "
      "일부만 나올 수 있다.", _obj({"element": I, "offset": I, "max": I})),
     ("win_uia_read", "win_uia_tree의 번호로 요소의 현재 이름·값·토글 상태를 읽는다(비밀번호 칸 제외).", _obj({"element": I}, ["element"])),
-    ("win_uia_do", "win_uia_tree의 요소에 동작을 한다. action: click(누르기), toggle(체크 전환), select(목록 항목 선택), set(입력칸에 값 쓰기, text 필요). "
-     "마우스·키보드를 쓰지 않는다. label에 무엇을 하는지 적는다. 처음 한 번은 사용자 승인이 필요하고, '전송·삭제·저장' 등이 들어간 label은 그때마다 승인한다. "
-     "동작 뒤에는 win_uia_read나 win_uia_tree/win_screenshot으로 결과를 확인하라.",
+    ("win_uia_do", "win_uia_tree의 요소에 동작을 한다. action: click, toggle, select, set(text 필요). "
+     "마우스·키보드를 쓰지 않는다. label에 무엇을 하는지 적는다. 승인은 win_click과 같다. 동작 뒤 win_uia_read로 "
+     "확인한다.",
      _obj({"element": I, "action": S, "label": S, "text": S, "approval": S}, ["element", "action", "label"])),
     ("win_scroll", "창·목록을 스크롤해 가려진 부분을 보이게 한다(내용을 바꾸지 않음, 참조 전용 창에서도 됨). direction: down, up, left, right. element(win_uia_tree 번호)나 control 안을, 없으면 가장 큰 스크롤 영역을 pages쪽(1~10) 넘긴다.",
      _obj({"direction": S, "element": I, "control": I, "pages": I}, ["direction"])),
@@ -123,7 +154,7 @@ TOOL_SPECS = [
 ]
 TOOL_NAMES = [t[0] for t in TOOL_SPECS]
 READ_ONLY = {"win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window", "win_uia_tree",
-             "win_uia_read", "win_uia_text", "win_scroll"}
+             "win_uia_read", "win_uia_text", "win_scroll", "win_find", "win_table", "win_wait"}
 
 
 def _norm_class(cls: str) -> str:
@@ -145,25 +176,102 @@ def _caption_of(h) -> str:
     return ""
 
 
-def _danger_label(label: str, actual: str) -> str:
-    """위험 동작이면 승인 카드에 보일 이름(실제 글자가 있으면 그것을 앞에), 아니면 빈 글자."""
-    label, actual = (label or "").strip(), (actual or "").strip()
-    if not (is_danger_text(label) or (actual and is_danger_text(actual))):
+_EN_DANGER = re.compile(r"\b(?:save|delete|remove|erase|send|submit|publish|print|exit|quit|log ?out|sign ?out|uninstall|overwrite)\b", re.I)
+
+
+def is_danger_name(text: str) -> bool:
+    """단추·메뉴 이름이 되돌리기 어려운 동작인가. 한국어 위험 단어에 영어 프로그램의 같은 뜻 단어를 더한다."""
+    return is_danger_text(text) or bool(_EN_DANGER.search((text or "").replace("&", "")))
+
+
+def _danger_label(label: str, *actual: str) -> str:
+    """위험 동작이면 승인 카드에 보일 이름(실제 글자가 있으면 그것도), 아니면 빈 글자.
+    label은 AI가 적은 이름, actual은 실제 이름들(지금 화면의 글자, 찾는 데 쓴 말 등). 하나라도 위험하면 위험한 동작이다."""
+    label = (label or "").strip()
+    real = [a for a in dict.fromkeys((a or "").strip() for a in actual) if a and a != label]
+    if not any(is_danger_name(x) for x in (label, *real)):
         return ""
-    if actual and actual != label:
-        return "%s(실제 단추: %s)" % (label, actual) if label else actual
-    return label or actual
+    if not real:
+        return label
+    show = next((a for a in real if is_danger_name(a)), real[0])
+    return "%s(실제 단추: %s)" % (label, show) if label else show
 
 
-def _kind(cls: str, h: int) -> str:
+def _is_password(h: int) -> bool:
+    """비밀번호 칸인가. 클래스 이름으로 모르는 입력칸(이름만 바꾼 표준 컨트롤)은 종류를 물어서 안 뒤 다시 본다."""
+    if not h:
+        return False
+    if w.is_password(h):
+        return True
+    cls = w.class_name(h)
+    if _kind(cls, h, True) not in ("other", "custom") or _kind(cls, h) != "edit":
+        return False
+    try:
+        return bool(w.style(h) & ES_PASSWORD) or w.send(h, EM_GETPASSWORDCHAR, 0, 0, 300) != 0
+    except w.TargetHung:
+        return True  # 확인하지 못하면 비밀번호 칸으로 본다(읽지도 쓰지도 않는다)
+
+
+DLGC_ARROWS, DLGC_HASSETSEL, DLGC_RADIO, DLGC_STATIC, DLGC_BUTTON = 0x0001, 0x0008, 0x0040, 0x0100, 0x2000
+_BS_KIND = {2: "checkbox", 3: "checkbox", 5: "checkbox", 6: "checkbox", 4: "radio", 9: "radio"}
+_ask_off_until = 0.0  # 컨트롤에 묻다가 대답이 없었으면 잠깐 묻지 않는다(멈춘 프로그램에서 컨트롤마다 기다리지 않게)
+_asked: dict[tuple[int, str], str] = {}  # (창 번호, 클래스) → 물어서 안 종류. 훑을 때마다 다시 묻지 않는다
+
+
+def _ask_kind(h: int, cls: str) -> str:
+    """클래스 이름으로 종류를 모르는 컨트롤에 직접 물어 가린다(5차 G6). 모르면 빈 글자.
+
+    표준 컨트롤 위에 이름만 바꿔 만든 것(델파이 TEdit·파워빌더·VB6 등)을 알아보기 위한 것이다. 내용을 바꾸지 않는 물음만 보낸다:
+    ① 바탕 클래스(RealGetWindowClass, 메시지 없음) ② 대화 상자가 컨트롤 종류를 알려고 보내는 물음(WM_GETDLGCODE)
+    ③ 그 답이 가리키는 표준 컨트롤만 답하는 물음 하나(입력칸: 글자 수 한도, 콤보: 펼친 목록 너비, 목록 상자: 줄 높이).
+    '선택 범위를 받는다'는 답만으로는 입력칸이라 보지 않는다: 자체 편집기도 그렇게 답하지만 표준 입력칸 메시지는 받지 않는다."""
+    global _ask_off_until
+    key = (int(h), cls)
+    if key in _asked:
+        return _asked[key]
+    real = w.real_class(h)
+    if real and real.lower() != cls.lower():
+        k = _kind(real, h, True)
+        if k not in ("other", "custom"):
+            _asked[key] = k
+            return k
+    if time.time() < _ask_off_until:
+        return ""  # 잠깐 묻지 않는 동안의 답은 기억하지 않는다
+
+    def ask(msg):
+        return w.send(h, msg, 0, 0, 200)
+
+    kind = ""
+    try:
+        code = ask(0x0087)  # WM_GETDLGCODE
+        if code & DLGC_BUTTON:
+            kind = "radio" if code & DLGC_RADIO else _BS_KIND.get(w.style(h) & 0xF, "button")
+        elif code & DLGC_STATIC:
+            kind = "label"
+        elif code & DLGC_HASSETSEL:
+            kind = "edit" if 0 < ask(0x00D5) < 0x80000000 else ""  # EM_GETLIMITTEXT
+        elif code & DLGC_ARROWS:
+            if 0 < ask(0x015F) < 0x8000:  # CB_GETDROPPEDWIDTH
+                kind = "combo"
+            elif 0 < ask(0x01A1) < 0x8000:  # LB_GETITEMHEIGHT
+                kind = "list"
+    except Exception:  # noqa: BLE001 - 응답 없음·권한 부족: 모르는 것으로 두고 잠깐 묻지 않는다
+        _ask_off_until = time.time() + 3.0
+        return ""
+    if len(_asked) > 4000:
+        _asked.clear()
+    _asked[key] = kind
+    return kind
+
+
+def _kind(cls: str, h: int, _by_name: bool = False) -> str:
     c = _norm_class(cls)
     if c.startswith(("Edit", "RICHEDIT", "RichEdit")) or "TextBox" in c:
         return "edit"
     if "ComboBox" in c and "LBox" not in c:
         return "combo"
     if c.startswith("Button") or "CommandButton" in c or "CheckBox" in c or "OptionButton" in c:
-        st = w.style(h) & 0xF
-        return {2: "checkbox", 3: "checkbox", 5: "checkbox", 6: "checkbox", 4: "radio", 9: "radio"}.get(st, "button")
+        return _BS_KIND.get(w.style(h) & 0xF, "button")
     if c.startswith(("ListBox", "SysListView32")) or "ListBox" in c:
         return "list"
     if c.startswith("SysTreeView32"):
@@ -172,6 +280,12 @@ def _kind(cls: str, h: int) -> str:
         return "label"
     if c.startswith("SysTabControl32"):
         return "tab"
+    if "DateTimePick" in c or c.startswith("DTPicker"):
+        return "date"
+    if h and not _by_name:
+        k = _ask_kind(h, cls)  # 클래스 이름으로 모르겠으면 컨트롤에 묻는다
+        if k:
+            return k
     return "other" if is_std_class(c) else "custom"
 
 
@@ -199,7 +313,10 @@ def _sig_changed(a: list[int], b: list[int]) -> bool:
     return sum(1 for x, y in zip(a, b) if abs(x - y) > 40) > len(a) // 10
 
 
-class GenericToolbox:
+from .generic_actions import ActionsMixin  # noqa: E402 - 위의 도우미(_err·_kind 등)를 그 모듈이 쓴다
+
+
+class GenericToolbox(ActionsMixin):
     """화면 지도 없는 프로그램용 도구 모음. Toolbox와 같은 call()/에러 형식을 쓴다."""
 
     def __init__(self, log: ActionLog | None = None, approvals: Approvals | None = None, stop: StopSwitch | None = None):
@@ -214,6 +331,8 @@ class GenericToolbox:
         self.ctrls: dict[int, int] = {}
         self.wins: dict[int, int] = {}
         self.last_point: tuple[int, int] | None = None  # 직전 클릭의 화면 좌표
+        self._last_point_win = 0  # 그 클릭을 한 창(다른 창으로 옮긴 뒤에는 쓰지 않는다)
+        self._reset_items()
         self._adapter: dict | None = None
         self.allow_real = False  # 실제 키보드·마우스(SendInput) 허용(사용자 설정, 기본 금지)
         self.allow_paste = True  # 긴 글의 실제 입력에 클립보드 붙여넣기를 써도 되는가(사용자 설정)
@@ -241,6 +360,7 @@ class GenericToolbox:
         self._known = set(self._raw_windows())
         self._act_end = (0.0, 0)
         self.shot, self.ctrls, self.wins, self.last_point = None, {}, {}, None
+        self._reset_items()
         self.uia.elems = {}  # 이전 창의 UIA 요소 번호는 버린다(다른 창의 요소를 누르지 않게)
         self.grant_until = 0.0
         self._adapter = detect_adapter(hwnd)
@@ -440,14 +560,14 @@ class GenericToolbox:
                 if fg0 and w.IsWindow(fg0) and w.root_of(fg0) != w.root_of(self.cur) and w.root_of(w.fg()) == w.root_of(self.cur):
                     w.give_foreground(fg0)
 
-    def _real_click_at(self, sx: int, sy: int, double: bool):
+    def _real_click_at(self, sx: int, sy: int, double: bool, button: str = "left"):
         """화면 좌표 (sx, sy)를 실제 마우스로 클릭. 그 점이 대상 창이 아니면(가려짐) 하지 않는다."""
         pt = w.POINT(int(sx), int(sy))
         under = w.WindowFromPoint(pt)
         if not under or w.root_of(under) != w.root_of(self.cur):
             raise _Bad(_err("covered", "그 위치에는 다른 창이 있어 클릭하지 않았습니다. 대상 창이 가려져 있습니다."))
         with self._real_input():
-            w.mouse_click(int(sx), int(sy), double=bool(double))
+            w.mouse_click(int(sx), int(sy), double=bool(double), right=button == "right")
             self._cursor_put = w.cursor_pos()
             time.sleep(0.15)
 
@@ -465,6 +585,7 @@ class GenericToolbox:
             try:
                 if h and w.IsWindow(h):
                     w.focus(h)
+                self._refuse_secret_focus()
                 watch = w.InputWatch(self.cur)
                 if replace:
                     w.chord(w.VK_CONTROL, ord("A"))
@@ -529,10 +650,17 @@ class GenericToolbox:
         except w.TargetHung:
             return None
 
+    def _refuse_secret_focus(self) -> None:
+        """실제 키보드로 보내기 직전: 지금 글을 받는 곳이 비밀번호 칸이면 보내지 않는다."""
+        if self.uia.focused_secret(self.pid):
+            raise _Bad(_err("secret", "지금 글을 받는 곳이 비밀번호 칸이라 보내지 않았습니다. 사용자가 직접 입력해야 합니다."))
+
     def _real_key(self, h, vk: int):
         with self._real_input():
             if h and w.IsWindow(h):
                 w.focus(h)
+            if vk == 0x20 or (vk >= 0x30 and not 0x70 <= vk <= 0x7B):  # 글자 키(F1~F12 제외)
+                self._refuse_secret_focus()
             w.key(vk)
             time.sleep(0.15)
 
@@ -667,82 +795,14 @@ class GenericToolbox:
                 "title": w.caption(self.cur)}
 
     # ------------------------------------------------------------ 컨트롤
-    def t_controls(self) -> dict:
-        self.ctrls = {}
-        out = []
-        wx, wy, _, _ = w.rect(self.cur)
-        n = 0
-        for h in w.children(self.cur):
-            if not w.IsWindowVisible(h):
-                continue
-            sx, sy, cw, ch = w.rect(h)
-            x, y = sx - wx, sy - wy  # 창 그림(win_screenshot 원본) 기준 좌표. 제목 표시줄·테두리 포함
-            if cw < 4 or ch < 4:
-                continue
-            cls = w.class_name(h)
-            kind = _kind(cls, h)
-            if kind == "custom" and w.children(h):
-                continue  # 자체 그림 컨테이너(안에 또 창이 있음)는 소음
-            if kind in ("custom", "other") and not w.caption(h):
-                kind = "custom"
-            n += 1
-            if n > MAX_CONTROLS:
-                break
-            self.ctrls[n] = h
-            text = ""
-            if kind in ("edit", "combo", "button", "checkbox", "radio", "label", "tab") and not w.is_password(h):
-                try:
-                    text = w.get_text(h, 500)
-                except w.TargetHung:
-                    text = w.caption(h)
-            elif kind == "custom":
-                text = w.caption(h)
-            item = {"n": n, "kind": kind, "pos": [x, y, cw, ch]}
-            if not w.IsWindowEnabled(h):
-                item["enabled"] = False
-            if kind in ("custom", "other"):
-                item["class"] = cls  # 종류를 모를 때만 클래스 이름이 도움이 된다
-            if w.is_password(h):
-                item["secret"] = True
-            elif text:
-                item["text"] = text[:120]
-            out.append(item)
-        return {"controls": out, "truncated": n > MAX_CONTROLS}
-
-    def _ctl(self, n):
-        h = self.ctrls.get(int(n)) if n is not None else None
-        if not h or not w.IsWindow(h):
-            raise _Bad(_err("not_found", "그 번호의 컨트롤이 없습니다. win_controls로 다시 확인하세요(창이 바뀌면 번호가 달라집니다)."))
-        return h
-
-    def t_read(self, control: int) -> dict:
-        h = self._ctl(control)
-        if w.is_password(h):
-            return _err("secret", "비밀번호 칸은 읽지 않습니다.")
-        cls = w.class_name(h)
-        kind = _kind(cls, h)
-        res: dict = {"kind": kind}
-        if kind in ("checkbox", "radio"):
-            res["checked"] = w.send(h, 0x00F0, 0, 0) == 1  # BM_GETCHECK
-            res["text"] = w.caption(h)
-        elif kind == "combo":
-            res["text"] = w.get_text(h)
-            res["selected"] = w.combo_index(h)
-        else:
-            text = w.get_text(h)
-            res["text"] = text[:EDIT_MAX]
-            if len(text) > EDIT_MAX:
-                res["truncated"], res["total_chars"] = True, len(text)
-        return res
-
     # ------------------------------------------------------------ 입력(창 메시지)
-    def _point_target(self, sx: int, sy: int) -> tuple[int, int, int]:
-        """화면 좌표 → (가장 깊은 자식 창, 그 창의 클라이언트 x, y)."""
+    def _point_target(self, sx: int, sy: int, root: int = 0) -> tuple[int, int, int]:
+        """화면 좌표 → (가장 깊은 자식 창, 그 창의 클라이언트 x, y). root를 주면 그 창(팝업 등) 안에서 찾는다."""
         import ctypes
         import ctypes.wintypes as wt
 
         u = ctypes.windll.user32
-        hwnd = self.cur
+        hwnd = root or self.cur
         for _ in range(12):
             pt = wt.POINT(sx, sy)
             u.ScreenToClient(hwnd, ctypes.byref(pt))
@@ -750,9 +810,16 @@ class GenericToolbox:
             if not c or int(c) == hwnd:
                 break
             hwnd = int(c)
-        pt = wt.POINT(sx, sy)
-        u.ScreenToClient(hwnd, ctypes.byref(pt))
-        return hwnd, pt.x, pt.y
+        return (hwnd, *self._client_point(hwnd, sx, sy))
+
+    def _client_point(self, hwnd: int, sx: int, sy: int) -> tuple[int, int]:
+        """화면 좌표 → 그 창 안의 좌표. 마우스 메시지에 싣는 좌표는 받는 창이 보는 좌표여야 한다: 화면 배율을 스스로 처리하는 창은
+        물리 픽셀, 아닌 창은 논리 픽셀(배율 100%에서는 같다)."""
+        if w.window_dpi_awareness(hwnd) > 0:
+            px, py = self._to_physical(sx, sy)
+            with w.dpi_aware():
+                return w.screen_to_client(hwnd, px, py)
+        return w.screen_to_client(hwnd, sx, sy)
 
     def _resolve_point(self, control, x, y):
         """control 또는 직전 그림 좌표 → 화면 좌표."""
@@ -761,7 +828,7 @@ class GenericToolbox:
             sx, sy, cw, ch = w.rect(h)
             return sx + cw // 2, sy + ch // 2, None
         if x is None or y is None:
-            raise _Bad(_err("bad_args", "control(번호) 또는 x, y(직전 그림 좌표)를 주세요."))
+            raise _Bad(_err("bad_args", "target(이름)이나 control(번호), 또는 x, y(직전 그림 좌표)를 주세요."))
         s = self.shot
         if not s or s["hwnd"] != self.cur:
             raise _Bad(_err("need_screenshot", "좌표를 쓰려면 먼저 win_screenshot으로 그림을 찍으세요."))
@@ -774,60 +841,139 @@ class GenericToolbox:
         px, py = s["ox"] + float(x) * k, s["oy"] + float(y) * k
         return int(wx + px), int(wy + py), None
 
-    def t_click(self, label: str, control=None, x=None, y=None, double: bool = False, real: bool = False,
-                approval=None) -> dict:
+    def t_click(self, label: str = "", control=None, x=None, y=None, double: bool = False, real: bool = False,
+                approval=None, target=None, button: str = "left") -> dict:
         label = (label or "").strip()
-        if not label:
-            return _err("bad_args", "label(무엇을 누르는지)을 적어 주세요.")
-        sx, sy, _ = self._resolve_point(control, x, y)
+        button = "right" if str(button or "").lower() in ("right", "오른쪽") else "left"
+        it = None
+        asked = "" if target is None or control is not None else str(target).strip()
+        if control is not None or asked:
+            it = self._item_of(control, target)
+            if control is not None:
+                self._same_name(it)
+            if it.via == "uia":
+                return self._click_uia(it, label, bool(double), bool(real), button, approval, asked)
+            label = label or it.title() or asked or it.kind
+            if not w.IsWindowEnabled(it.h):
+                return _err("disabled", "'%s'은(는) 지금 꺼져 있어(회색) 누르지 않았습니다." % (it.title() or label), target=self._b(it))
+            sx, sy, cw, ch = w.rect(it.h)
+            sx, sy = sx + cw // 2, sy + ch // 2
+        else:
+            if not label:
+                return _err("bad_args", "좌표로 누를 때는 label(무엇을 누르는지)을 적어 주세요. 이름을 알면 target으로 누릅니다.")
+            sx, sy, _ = self._resolve_point(None, x, y)
         gate = self._session_gate(approval)
         if gate:
             return gate
         h, cx, cy = self._point_target(sx, sy)
-        shown = _danger_label(label, _caption_of(h))  # AI가 적은 이름이 아니라 실제 컨트롤 글자도 본다
+        if it is not None and h != it.h and not w.is_inside(h, it.h):
+            # 스크롤로 밀려났거나 다른 컨트롤이 덮은 자리: 그 자리에 있는 남의 컨트롤이 아니라 정한 컨트롤 자신에게 보낸다
+            if real:
+                return _err("not_visible", "이 컨트롤이 화면에서 가려져 있어 실제 마우스로 누르지 않았습니다. win_scroll로 보이게 하거나 "
+                                           "real 없이 다시 하세요.", target=self._b(it))
+            h, (cx, cy) = it.h, self._client_point(it.h, sx, sy)
+        hit = self._hit(sx, sy, h) if it is None else None  # 좌표로 누를 때: 그 자리에 실제로 있는 것
+        actual = [_caption_of(h), asked]
+        if it is not None:
+            actual += self._live_names(it)
+        elif hit and hit.get("via") == "uia" and hit["kind"] in DANGER_HIT_KINDS:
+            actual.append(hit.get("name", ""))  # 창 하나짜리 프로그램(WPF·Qt 등)은 접근성이 알려 준 이름으로 위험을 본다
+        shown = _danger_label(label, *actual)  # AI가 적은 이름이 아니라 실제 컨트롤 글자도 본다
         if shown:
             action = "win_click:'%s' 클릭" % shown.replace(":", " ")
             need = self._need(approval, action, "'%s'은(는) 되돌릴 수 없는 동작일 수 있어 그때마다 승인이 필요합니다." % shown)
             if need:
                 return need
         before = set(self._raw_windows())
+        via = "real" if real else "message"
         if real:
-            self._real_click_at(sx, sy, double)  # 허용·휴지 확인은 안에서(사용자가 쉴 때까지 기다림)
+            self._real_click_at(sx, sy, double, button)  # 허용·휴지 확인은 안에서(사용자가 쉴 때까지 기다림)
         else:
             self._defer_if_user_active()
-            w.post_click(h, cx, cy, double=bool(double))
-        self.last_point = (sx, sy)
+            pressed, unsure = False, ""
+            if hit and hit.get("via") == "uia" and hit["kind"] in UIA_PRESS_KINDS and button == "left" and not double:
+                pressed, unsure = self._press(hit["_elem"])
+            if unsure:
+                return self._unsure_press(label, unsure, before)
+            if pressed:
+                via = "uia"
+            else:
+                self._post_click(h, cx, cy, bool(double), button)
+        if hit:
+            hit.pop("_elem", None)
+            hit.pop("secret", None)
+        self.last_point, self._last_point_win = (sx, sy), self.cur
         time.sleep(0.4)
-        res = {"clicked": label, "target_class": w.class_name(h)}
+        res = {"clicked": label, "target_class": w.class_name(h), "via": via}
         if real:
             res["real"] = True
-        new = [h2 for h2 in self._raw_windows() if h2 not in before]
-        self._adopt(new)
-        new = [h2 for h2 in new if self.permitted(h2)]
-        if new:
-            self.t_windows()
-            res["new_windows"] = [{"n": n, "title": w.caption(h2)} for n, h2 in self.wins.items() if h2 in new]
-            res["hint"] = "새 창이 열렸습니다. win_use_window로 바꿔서 조작하세요."
-        return res
+        if it is not None:
+            res["target"] = self._b(it)
+            if it.kind in ("checkbox", "radio"):
+                try:
+                    res["checked"] = w.send(it.h, 0x00F0, 0, 0) == 1
+                except w.TargetHung:  # 누른 뒤 일을 하느라 답이 늦다: 눌린 것은 맞으니 실패로 알리지 않는다(다시 누르게 된다)
+                    res["busy"] = True
+        elif hit:
+            hit.pop("via", None)
+            res["hit"] = hit
+        return self._after_click(before, res)
 
-    def _typing_target(self, control) -> tuple[int, bool]:
+    def _key_target(self, control) -> tuple[int, bool]:
+        """키·붙여넣기를 받을 창: 번호를 준 컨트롤 → 이 창에서 직전에 누른 자리 → 이 창에서 지금 글을 받는 컨트롤 → 창 자신."""
         if control is not None:
-            return self._ctl(control), True
-        if self.last_point:
+            it = self._item_of(control=control)
+            if it.via == "win":
+                return (it.extra.get("edit") or it.h), True
+            own = self.uia.window_of(it.elem)  # 자기 창을 가진 요소면 그 창, 아니면 어느 칸에 들어갈지 정할 수 없다
+            if own and own != self.cur and own != w.root_of(self.cur):
+                return own, True
+            raise _Bad(_err("unsupported", "이 번호는 자기 창이 없는 접근성 요소라 키를 그 칸에만 보낼 수 없습니다. 글을 바꾸거나 지우는 것은 "
+                                           "win_type(control, text, replace=true)로, 키가 꼭 필요하면 win_click으로 그 칸을 누른 뒤 control 없이 "
+                                           "win_key를 쓰세요.", target=self._b(it)))
+        if self.last_point and self._last_point_win == self.cur:
             h, _, _ = self._point_target(*self.last_point)
             return h, False
+        try:
+            f = w.focused_in(self.cur)
+        except Exception:  # noqa: BLE001
+            f = 0
+        if f and f != self.cur and w.root_of(f) == w.root_of(self.cur):
+            return f, False
         return self.cur, False
 
-    def t_type(self, text: str, control=None, replace: bool = False, real: bool = False, paste: bool = True,
-               newline: str = "shift_enter", approval=None) -> dict:
+    def _typing_target(self, control, target=None):
+        """→ (창 핸들, 번호·이름으로 정했는가, 접근성 항목, 결과에 실을 대상 설명)."""
+        if control is not None or (target is not None and str(target).strip()):
+            it = self._item_of(control, target, None if control is not None else TYPE_KINDS)
+            if it.via == "uia":
+                return 0, True, it, None
+            if it.kind == "combo":
+                if not it.extra.get("edit"):
+                    raise _Bad(_err("wrong_kind", "글을 치는 콤보가 아니라 고르는 콤보입니다. win_select(item=...)를 쓰세요.", target=self._b(it)))
+                return it.extra["edit"], True, None, self._b(it)
+            if it.kind in ("checkbox", "radio", "list", "date", "tab", "tree", "button", "label"):
+                raise _Bad(_err("wrong_kind", "글을 넣는 칸이 아닙니다(%s). 고르기는 win_select, 누르기는 win_click을 쓰세요." % it.kind,
+                                target=self._b(it)))
+            return it.h, True, None, self._b(it)
+        h, it, info = self._focused_target()
+        return h, False, it, info
+
+    def t_type(self, text: str, control=None, replace=None, real: bool = False, paste: bool = True,
+               newline: str = "shift_enter", approval=None, target=None) -> dict:
         text = _lines(text if isinstance(text, str) else str(text))
         multi = "\n" in text
         if newline not in ("enter", "shift_enter"):
             return _err("bad_args", "newline은 shift_enter나 enter입니다.")
-        h, explicit = self._typing_target(control)
-        if w.is_password(h):
+        h, explicit, uia_item, into = self._typing_target(control, target)
+        if uia_item is not None:
+            return self._type_uia(uia_item, text, replace, bool(real), bool(paste), newline, approval, explicit)
+        if self._secret_target(h):
             return _err("secret", "비밀번호 칸에는 입력하지 않습니다. 사용자가 직접 입력해야 합니다.")
         std_edit = h != self.cur and _kind(w.class_name(h), h) == "edit"
+        before = self._edit_lines(h) if (explicit or std_edit) else None
+        if replace is None:  # 정해 준 한 줄 칸에 '넣는다'는 것은 값을 바꾸는 것이다. 여러 줄 글이나 누른 자리에는 이어 넣는다
+            replace = bool(explicit and std_edit and not w.style(h) & ES_MULTILINE)
         if multi and std_edit and not w.style(h) & ES_MULTILINE:
             return _err("bad_args", "한 줄짜리 입력칸이라 줄바꿈을 넣을 수 없습니다.")
         doc = multi and not std_edit and self._edit_kind(h) == "document"  # UI Automation으로 여러 줄 문서임이 확인됨
@@ -865,7 +1011,9 @@ class GenericToolbox:
                 for unit in _utf16(ch):
                     w.post(h, 0x0102, unit, 1)  # WM_CHAR
         time.sleep(0.3 + (0 if saved is not None else 0.01 * len(text)))
-        res: dict = {"typed": len(text), "target_class": w.class_name(h)}
+        res: dict = {"typed": len(text), "target_class": w.class_name(h), "via": "real" if real else "message"}
+        if into:
+            res["target" if explicit else "into"] = into  # 어디에 넣었는지(대상을 주지 않았으면 into)
         if real:
             res["real"] = True
         if saved is not None:
@@ -874,7 +1022,8 @@ class GenericToolbox:
             got = self._edit_lines(h)
             if got is not None:
                 res["value"] = got[:EDIT_MAX]
-                res["verified"] = (got == text) if replace else (text in got)
+                res["verified"] = got == text if replace else self._added(before, got, text)
+                self._note_previous(res, before, bool(replace))
                 if not res["verified"]:
                     res["warning"] = "입력 뒤 읽은 값이 기대와 다릅니다. win_screenshot으로 확인하세요."
                     if saved is not None:
@@ -888,6 +1037,24 @@ class GenericToolbox:
             else:
                 res["hint"] = "입력칸을 읽을 수 없는 대상이라 확인하지 못했습니다. win_screenshot으로 확인하세요."
         return res
+
+    @staticmethod
+    def _added(before: str | None, got: str, text: str) -> bool:
+        """이어 넣기가 됐는가: 앞의 글에 text가 한 덩어리로 더해졌을 때만. 원래 있던 같은 글을 넣은 것으로 착각하지 않는다."""
+        if before is None:
+            return text in got
+        n = len(got) - len(text)
+        return n == len(before) and any(got[:i] == before[:i] and got[i:i + len(text)] == text and got[i + len(text):] == before[i:]
+                                        for i in (n, 0, *range(1, n)) if got.startswith(text, i))
+
+    @staticmethod
+    def _note_previous(res: dict, before: str | None, replaced: bool) -> None:
+        """칸에 원래 글이 있었으면 알린다(바꿨으면 이전 값, 이어 넣었으면 그 사실)."""
+        if before:
+            if replaced:
+                res["previous"] = before[:200]
+            else:
+                res["note"] = "원래 있던 글에 이어 넣었습니다. 바꾸려던 것이면 replace=true로 다시 하세요."
 
     def _post_key(self, h, vk: int, ch):
         scan = w.MapVirtualKeyW(vk, 0)
@@ -942,7 +1109,9 @@ class GenericToolbox:
             KEYS_EXTRA = (vk, ch)
         else:
             KEYS_EXTRA = None
-        h, _ = self._typing_target(control)
+        h, _ = self._key_target(control)
+        if (k not in KEYS or k == "space") and self._secret_target(h):
+            return _err("secret", "비밀번호 칸에는 글자를 보내지 않습니다. 사용자가 직접 입력해야 합니다.")
         gate = self._session_gate(approval)
         if gate:
             return gate
@@ -977,8 +1146,8 @@ class GenericToolbox:
 
 
     def _key_combo(self, combo: str, mods: list[int], k: str, vk: int, control, real: bool, approval) -> dict:
-        h, _ = self._typing_target(control)
-        if w.is_password(h):
+        h, _ = self._key_target(control)
+        if self._secret_target(h):
             return _err("secret", "비밀번호 칸에는 키를 보내지 않습니다.")
         gate = self._session_gate(approval)
         if gate:
@@ -994,6 +1163,12 @@ class GenericToolbox:
         if not real and combo == "ctrl+a" and h != self.cur and _kind(w.class_name(h), h) == "edit":
             w.send(h, 0x00B1, 0, -1)  # 표준 입력칸: EM_SETSEL로 전체 선택(확실함)
             res["method"] = "select_all"
+        elif not real and ctrl_letter and w.class_name(h).startswith("Chrome_"):
+            # 크롬 엔진 창은 Ctrl 상태 없이 온 키를 글자로 받는다(실측 2026-12-16: Ctrl+H를 보냈더니 문서에 'h'가 들어갔다)
+            if not self.allow_real:
+                return _err("needs_foreground", "이 프로그램(크롬 엔진)은 창 메시지로 보낸 %s를 글자로 받아들여 내용이 바뀝니다. 실제 키보드 입력이 "
+                                                "필요합니다." % combo.upper(), setting="allow_real_input", retry_real=True)
+            return self._key_combo(combo, mods, k, vk, control, True, approval)
         elif not real and ctrl_letter:
             # 창 메시지로는 Ctrl 상태를 전할 수 없다 → 키 + 제어 글자(Ctrl+A=1, Ctrl+Z=26 …)를 보낸다. 받는 프로그램도 있고 아닌 것도 있다
             self._post_key(h, vk, ord(k) - 96)
@@ -1005,6 +1180,7 @@ class GenericToolbox:
             with self._real_input():
                 if h and w.IsWindow(h):
                     w.focus(h)
+                self._refuse_secret_focus()
                 w.chord(*mods, vk)
                 w.hands_down()
                 time.sleep(0.15)
@@ -1023,8 +1199,8 @@ class GenericToolbox:
             return _err("paste_off", "설정에서 클립보드 붙여넣기가 꺼져 있습니다.")
         if self._paste_blocked_here():
             return _err("paste_blocked", "명령 창·원격 창에는 붙여넣지 않습니다.")
-        h, _ = self._typing_target(None)
-        if w.is_password(h):
+        h, _ = self._key_target(None)
+        if self._secret_target(h):
             return _err("secret", "비밀번호 칸입니다.")
         if not self.allow_real:
             return _err("needs_foreground", "그림 붙여넣기(Ctrl+V)는 실제 키보드 입력이 필요합니다.", setting="allow_real_input", retry_real=True)
@@ -1039,6 +1215,7 @@ class GenericToolbox:
             with self._real_input():
                 if h and w.IsWindow(h):
                     w.focus(h)
+                self._refuse_secret_focus()
                 if not w.clipboard_put_image(data, str(mime)):
                     raise _Bad(_err("clipboard_busy", "클립보드를 쓸 수 없습니다(다른 프로그램이 사용 중이거나 그림 형식이 맞지 않음)."))
                 w.chord(w.VK_CONTROL, ord("V"))

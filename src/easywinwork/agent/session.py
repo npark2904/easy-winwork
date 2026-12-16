@@ -37,6 +37,8 @@ def known_apps(maps_dir: Path = MAPS_DIR) -> dict[str, dict]:
 
 WEB_WAIT = 3.0  # 브라우저 창을 대상으로 고를 때 확장이 연결되기를 기다리는 시간(초). 호스트는 0.5초마다 브리지를 찾는다
 READ_WEB_WAIT = 30.0  # 참조 창을 웹 모드로 붙일 때 허용 창을 기다리는 시간(초). 누르지 않으면 화면 읽기로
+CLOSE_WAIT = 8.0  # 앱을 끌 때 워커가 스스로 닫히기를 기다리는 시간(초). 넘으면 프로세스를 끝낸다
+CLOSING_WAIT = 6.0  # 새 창을 붙이기 전에, 뒤에서 닫는 중인 워커를 기다리는 시간(초). 비상정지 단축키는 워커 하나만 쥘 수 있다
 
 
 def is_browser_window(hwnd: int) -> bool:
@@ -85,10 +87,45 @@ def find_app_for_window(cls: str, title: str, maps_dir: Path = MAPS_DIR) -> str 
     return None
 
 
+class Conversation:
+    """지금 보는 대화를 가리키는 표. cid는 저장된 대화 번호(아직 저장 전이거나 기록을 끈 대화는 None)."""
+
+    def __init__(self, cid: str | None = None):
+        self.cid = cid
+
+
+class AttachJob:
+    """창 붙이기 한 건. 시작한 대화(conv)를 적어 두어, 붙는 사이 대화가 바뀌면 다른 대화에 넣지 않는다.
+    auto는 사용자가 방금 고른 것이 아니라 앱이 스스로 하는 연결(허용 창을 띄우지 않는다)."""
+
+    def __init__(self, conv: Conversation, hwnd: int = 0, title: str = "", auto: bool = False):
+        self.conv, self.hwnd, self.title, self.auto = conv, int(hwnd or 0), title or "창", auto
+        self.cancelled = False  # 기다리지 않기로 했다(늦게 끝나도 받지 않는다)
+        self.done = False  # 대상 목록에 들어갔다
+        self.my_browser = False  # 사용자가 허용 창을 누르기를 기다리는 연결(화면의 '연결 대기' 표시용)
+
+
+class AttachDropped(WorkerError):
+    """붙기는 했지만 그 사이 대화가 바뀌었거나 그만두기로 해서 대상에 넣지 않고 닫았다."""
+
+    def __init__(self):
+        super().__init__({"code": "conversation_changed", "message": "연결하는 사이 대화가 바뀌었거나 그만두어, 이 창을 추가하지 않았습니다."})
+
+
 class AgentSession:
     def __init__(self, io: UserIO, settings: Settings | None = None):
         self.io = io
         self.settings = settings or Settings()
+        # targets·clients·execu의 대상은 화면 스레드와 작업 스레드가 함께 고친다: _tlock 안에서만, 통째로 새 목록으로 바꾼다.
+        # _tlock 안에서는 워커를 부르거나 닫지 않는다(화면이 멈춘다). _browser_lock과 함께 잡을 때는 _browser_lock이 먼저다.
+        self._tlock = threading.RLock()
+        self.conv = Conversation()
+        self._local = threading.local()  # 이 스레드가 지금 하는 AttachJob
+        self._launching = 0  # 띄우는 중인 워커 수
+        self._starting: list[WorkerClient] = []  # 띄웠지만 아직 대상이 되지 않은 워커(앱을 끌 때 남기지 않으려고)
+        self._closing: dict[threading.Thread, list] = {}  # 뒤에서 닫는 중인 워커
+        self._closed = False
+        self.on_attach_dropped = None  # (AttachJob, Target): 대화가 바뀌어 넣지 않은 창을 알리는 콜백(작업 스레드에서 불린다)
         self.targets: list[Target] = []
         self.clients: list[WorkerClient] = []
         self._browsers: dict[str, WorkerClient] = {}  # 브라우저 종류 → 연결을 붙든 워커. 앱이 도는 동안 남긴다
@@ -99,6 +136,7 @@ class AgentSession:
         self.conversation_name = ""
         self.execu: ToolExecutor | None = None  # 동적 모드(GUI)에서만: 창을 더하고 빼도 유지되는 실행층
         self.on_windows_changed = None  # AI가 request_window로 창을 더했을 때 GUI에 알리는 콜백(없어도 됨)
+        self.extra_hwnds: set[int] = set()  # 평소 목록 규칙엔 안 맞지만 사용자가 창 추가 팝업에서 직접 고른 창(창 고르기 카드의 답으로 받아 준다, G8)
         self.attach_store = None  # 대화 단위 첨부 작업 폴더(AttachmentStore). attachments()가 처음 부를 때 만든다
         self.code_runner = None  # 제한 실행기(PythonRunner)
 
@@ -184,28 +222,183 @@ class AgentSession:
             i += 1
         return "%s %d" % (base, i)
 
+    # ------------------------------------------------------------ 창 붙이기와 대화(붙는 사이 대화가 바뀔 수 있다)
+    def start_conversation(self, cid: str | None = None) -> list[Target]:
+        """대화가 바뀌었다. 이때부터 앞 대화에서 시작한 연결은 들어오지 못한다. 바뀌는 순간의 대상 목록(앞 대화의 창)을 돌려준다."""
+        with self._tlock:
+            self.conv = Conversation(cid)
+            return list(self.targets)
+
+    def new_job(self, hwnd: int = 0, title: str = "", auto: bool = False) -> AttachJob:
+        return AttachJob(self.conv, hwnd, title, auto)
+
+    def accepts(self, job: AttachJob) -> bool:
+        """이 연결을 지금 대화에 넣어도 되는가: 그만두지 않았고, 시작한 대화를 지금도(또는 다시) 보고 있다."""
+        conv = self.conv
+        return not self._closed and not job.cancelled and (job.conv is conv or (job.conv.cid is not None and job.conv.cid == conv.cid))
+
+    def cancel(self, job: AttachJob) -> bool:
+        """더 기다리지 않는다(늦게 붙어도 닫는다). 이미 대상에 들어갔으면 False."""
+        with self._tlock:
+            if job.done:
+                return False
+            job.cancelled = True
+            return True
+
+    @contextlib.contextmanager
+    def running(self, job: AttachJob):
+        """이 블록 안에서(같은 스레드) 붙이는 창은 job의 것이다."""
+        before, self._local.job = self._job, job
+        try:
+            yield job
+        finally:
+            self._local.job = before
+
+    @property
+    def _job(self) -> AttachJob | None:
+        return getattr(self._local, "job", None)
+
+    def _mine(self) -> bool:
+        """이 스레드가 하는 일이 지금 대화의 것인가(일로 감싸지 않은 호출은 지금 대화의 것)."""
+        return self._job is None or self.accepts(self._job)
+
+    def _put(self, t: Target, replace_hwnd: int = 0) -> list[Target] | None:
+        """대상 목록·실행층에 넣는다. replace_hwnd를 주면 같은 창의 앞 대상을 빼고 넣는다(뺀 것을 돌려주니 부르는 쪽이 닫는다).
+        지금 대화의 것이 아니면 넣지 않고 None."""
+        with self._tlock:
+            if self._closed or not self._mine():
+                return None
+            gone = [x for x in self.targets if replace_hwnd and x.hwnd == replace_hwnd]
+            for x in gone:
+                self._take(x)
+            t.name = self.unique_name(t.name)
+            self.targets = [*self.targets, t]
+            self._starting = [c for c in self._starting if c is not t.client]
+            if self.execu is not None:
+                self.execu.add_target(t)
+            if self._job is not None:
+                self._job.done = True
+            return gone
+
+    def _drop(self, t: Target) -> None:
+        """넣지 못한 창: 연결을 닫고 알린다."""
+        with self._tlock:
+            self.clients = [c for c in self.clients if c is not t.client]
+        self._close_client(t.client)
+        if self.on_attach_dropped is not None and self._job is not None and not self._closed:
+            with contextlib.suppress(Exception):
+                self.on_attach_dropped(self._job, t)
+        raise AttachDropped()
+
     def _register(self, t: Target) -> Target:
-        t.name = self.unique_name(t.name)
-        self.targets.append(t)
-        if self.execu is not None:
-            self.execu.add_target(t)
+        if self._put(t) is None:
+            self._drop(t)
         return t
+
+    def _add_client(self, client) -> None:
+        with self._tlock:
+            if not any(c is client for c in self.clients):
+                self.clients = [*self.clients, client]
+
+    def _launch(self, mode: str, app: str) -> WorkerClient:
+        """워커를 띄운다. 띄우는 사이 앱을 끄기 시작했으면 바로 끝낸다(프로세스를 남기지 않게)."""
+        with self._tlock:
+            if self._closed:
+                raise WorkerError({"code": "closing", "message": "앱을 끝내는 중입니다."})
+            self._launching += 1
+        client = None
+        try:
+            client = launch_worker(mode, app)
+        finally:
+            with self._tlock:
+                self._launching -= 1
+                closed = self._closed
+                if client is not None:
+                    self._starting = [*self._starting, client]
+            if client is not None and closed:
+                self._kill(client)
+        if closed:
+            raise WorkerError({"code": "closing", "message": "앱을 끝내는 중입니다."})
+        return client
+
+    @staticmethod
+    def _kill(client) -> None:
+        proc = getattr(client, "proc", None)
+        if proc is not None:
+            with contextlib.suppress(Exception):
+                proc.kill()
+
+    def _close_client(self, client) -> None:
+        """워커 연결 하나를 닫는다(목록에서 먼저 뺀 뒤에 부른다). 내 브라우저의 창은 그 창만 떼는데, 그 사이 같은 창을
+        다시 붙였으면 떼지 않는다(워커는 창 번호로만 알아서 새로 붙인 것까지 떨어진다)."""
+        try:
+            if isinstance(client, BrowserWindowClient):
+                with self._browser_lock:
+                    again = any(isinstance(t.client, BrowserWindowClient) and t.client is not client and t.client.shared is client.shared
+                                and t.client.window == client.window for t in self.targets)
+                    if not again:
+                        client.close()
+            else:
+                client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            with self._tlock:
+                self._starting = [c for c in self._starting if c is not client]
+
+    def _close_later(self, clients: list) -> None:
+        """뒤에서 차례로 닫는다(워커가 스스로 끝나기까지 몇 초 걸릴 수 있어 화면 스레드에서 기다리지 않는다)."""
+        if not clients:
+            return
+
+        def work():
+            try:
+                for c in clients:
+                    self._close_client(c)
+            finally:
+                with self._tlock:
+                    self._closing.pop(th, None)
+
+        th = threading.Thread(target=work, daemon=True, name="eww-close")
+        with self._tlock:
+            self._closing[th] = clients
+            th.start()
+
+    def wait_closing(self, timeout: float) -> bool:
+        """뒤에서 닫는 중인 워커가 모두 닫힐 때까지 기다린다(최대 timeout초). 다 닫혔으면 True."""
+        end = time.time() + timeout
+        while True:
+            with self._tlock:
+                th = next(iter(self._closing), None)
+            if th is None:
+                return True
+            left = end - time.time()
+            if left <= 0:
+                return False
+            th.join(min(left, 0.2))
 
     def find_target(self, name: str) -> Target | None:
         return next((t for t in self.targets if t.name == name), None)
 
-    def remove_target(self, name: str) -> bool:
-        t = self.find_target(name)
-        if t is None:
-            return False
-        self.targets = [x for x in self.targets if x is not t]
-        self.clients = [c for c in self.clients if c is not t.client]
-        try:
-            t.client.close()
-        except Exception:  # noqa: BLE001
-            pass
-        if self.execu is not None:
-            self.execu.remove_target(name)
+    def _take(self, t: Target) -> None:
+        """대상 목록·실행층에서 뺀다(닫지는 않는다)."""
+        with self._tlock:
+            self.targets = [x for x in self.targets if x is not t]
+            self.clients = [c for c in self.clients if c is not t.client]
+            if self.execu is not None:
+                self.execu.remove_target(t.name)
+
+    def remove_target(self, name: str, wait: bool = True) -> bool:
+        """대상을 뺀다: 먼저 목록·실행층에서 빼고 연결을 닫는다. wait=False면 뒤에서 닫는다(화면 스레드)."""
+        with self._tlock:
+            t = self.find_target(name)
+            if t is None:
+                return False
+            self._take(t)
+        if wait:
+            self._close_client(t.client)
+        else:
+            self._close_later([t.client])
         return True
 
     def general_browser_blocked(self, t) -> bool:
@@ -213,13 +406,14 @@ class AgentSession:
         return t is not None and bool(t.browser) and not t.web and not self.settings.allow_general_browser
 
     def set_access(self, name: str, access: str) -> bool:
-        t = self.find_target(name)
-        if t is None:
-            return False
-        t.access = "read" if access == "read" or self.general_browser_blocked(t) else "write"
-        if self.execu is not None:
-            self.execu.set_access(name, t.access)
-        return True
+        with self._tlock:
+            t = self.find_target(name)
+            if t is None or not self._mine():  # 앞 대화에서 시작한 일이 이름이 같은 지금 대화의 창을 바꾸지 않게
+                return False
+            t.access = "read" if access == "read" or self.general_browser_blocked(t) else "write"
+            if self.execu is not None:
+                self.execu.set_access(name, t.access)
+            return True
 
     _apps: dict | None = None
 
@@ -228,9 +422,14 @@ class AgentSession:
         최소화된 창도 들어간다. 순서: 화면 지도가 있는 프로그램 먼저, 그다음 화면 위쪽(최근에 쓴) 창 순서.
         name은 칩·'@'에 보이고 입력창에 들어가는 이름(창 제목 — 프로그램)이다."""
         if wins is None:
-            from ..winpick.wininfo import list_windows
+            from ..winpick.wininfo import IsWindow, list_windows, window_info
 
             wins = list_windows()
+            seen = {w.hwnd for w in wins}
+            for h in sorted(self.extra_hwnds - seen):  # 사용자가 팝업에서 직접 고른, 평소 목록에 없는 창(살아 있을 때만)
+                with contextlib.suppress(OSError):
+                    if IsWindow(h):
+                        wins.append(window_info(h))
         if known is None:
             if AgentSession._apps is None:
                 AgentSession._apps = known_apps()
@@ -247,7 +446,8 @@ class AgentSession:
                          "badges": " · ".join(w.badges()), "minimized": bool(getattr(w, "minimized", False)),
                          "mapped": (known.get(app, {}).get("title", app) if app else ""),
                          "name": self.unique_name(self.display_name(w.title, program)),
-                         "label": "%s — %s" % (title, w.exe_name)})
+                         "label": "%s — %s" % (title, w.exe_name),
+                         "hidden": bool(getattr(w, "filtered", False))})  # 평소 목록에 없는 창('숨은 창도 보기'로만 보임)
         rows.sort(key=lambda r: not r["mapped"])  # 정렬은 안정적이라 같은 무리 안에서는 화면 위쪽 창 순서가 유지된다
         return rows
 
@@ -268,7 +468,17 @@ class AgentSession:
             seen.add(c["label"]); uniq.append(c)
         return uniq
 
+    def _check_not_stopped(self) -> None:
+        """사용자가 중지한 요청의 도구가 뒤늦게 창을 붙이거나 권한을 바꾸지 않게."""
+        if getattr(self.execu, "halted", False):
+            raise WorkerError({"code": "stopped", "message": "사용자가 작업을 중지해 창을 추가하지 않았습니다."})
+
     def attach(self, hwnd: int, access: str = "write") -> dict:
+        self._check_not_stopped()
+        with self.running(self._job or self.new_job(hwnd)):
+            return self._attach(hwnd, access)
+
+    def _attach(self, hwnd: int, access: str) -> dict:
         from ..winpick.wininfo import window_info
 
         w = window_info(int(hwnd))
@@ -288,15 +498,22 @@ class AgentSession:
     def upgrade(self, name: str) -> dict:
         """참조 전용 창을 조작으로 바꾼다(사용자가 확인한 뒤에 부른다). 화면 읽기로 붙어 있던 Chrome·Edge 창은
         내 브라우저 연결(웹 모드)로 바꿔 붙인다. 연결할 수 없으면 읽기 그대로 두고(설정에서 허용했으면 일반 모드로 조작) 이유를 note에 둔다."""
+        self._check_not_stopped()
         t = self.find_target(name)
         if t is None:
             raise KeyError("없는 대상입니다: %s" % name)
+        with self.running(self._job or self.new_job(t.hwnd, t.title)):
+            return self._upgrade(t, name)
+
+    def _upgrade(self, t: Target, name: str) -> dict:
         note = ""
         if t.generic and not (t.web or t.excel) and t.hwnd and (t.browser or browser_kind(t.hwnd)):
             self._announce_prompt(t.hwnd)
             try:
                 name = self.connect_my_browser(t.hwnd, t.title).get("name") or name
                 self.set_access(name, "write")
+            except AttachDropped:
+                raise
             except Exception as e:  # noqa: BLE001 - 연결에 실패하면 설정에 따라 일반 모드 조작 또는 읽기
                 self.set_access(name, "write")
                 if t.access == "write":
@@ -315,6 +532,55 @@ class AgentSession:
         if note:
             out["note"] = note
         return out
+
+    def reattach(self, hwnd: int, spec: dict, cls: str = "", title: str = "", needs_admin: bool = False, status_fn=None) -> dict:
+        """대화별 창 기억(G8): 대화를 다시 열 때, 적어 둔 창(agent/winmemo.py의 기록 spec)을 다시 붙인다.
+
+        사용자가 방금 고른 것이 아니라 앱이 스스로 하는 연결이라 더 조심한다. 권한은 적어 둔 것(spec["access"])을 넘지 않는다.
+        사용자 확인 창이 뜨는 연결(관리자 권한 확인, 브라우저의 허용 창)과 새 프로그램을 띄우는 연결(꺼져 있는 전용 웹 브라우저)은
+        하지 않고 {"skipped": 이유}를 돌려준다(사용자가 '창 추가'로 직접 고르게 둔다). 붙였으면 add_target과 같은 결과.
+        """
+        job = self._job or self.new_job(hwnd, title)
+        job.auto = True
+        with self.running(job):
+            return self._reattach(hwnd, spec, cls, title, needs_admin, status_fn)
+
+    def _reattach(self, hwnd: int, spec: dict, cls: str, title: str, needs_admin: bool, status_fn) -> dict:
+        from .winmemo import WEB_BROWSER
+
+        access = "write" if spec.get("access") == "write" else "read"
+        if spec.get("kind") == WEB_BROWSER:
+            from ..web.browser import profile_dir, running_port
+
+            if running_port(profile_dir()) is None:
+                return {"skipped": WEB_BROWSER}
+            res = self.open_web_browser(None)  # 떠 있는 전용 브라우저에 붙기만 한다(새 창·새 탭을 열지 않는다)
+            if access == "read":
+                self.set_access(res["name"], "read")
+                res["access"] = "read"
+            return res
+        if needs_admin:
+            return {"skipped": "admin"}
+        kind = browser_kind(hwnd)
+        if kind:
+            from ..web import mybrowser as MB
+
+            opened = self.browser_open(hwnd, status_fn)
+            try:
+                ready = (status_fn or MB.status)(kind)["state"] == "ready"
+            except Exception:  # noqa: BLE001 - 모르면 허용 창이 뜰 수 있는 쪽으로 본다
+                ready = True
+            if ready and not opened:  # 지금 연결하면 브라우저에 허용 창이 뜬다
+                return {"skipped": "browser"}
+            if opened and (spec.get("kind") == "web" or (access == "read" and self._reads_web(hwnd))):
+                try:  # wait=0: 이미 열린 연결이 실제로 살아 있을 때만 붙는다. 끊겨 있으면 다시 연결하지 않는다(허용 창이 뜬다)
+                    return self.connect_my_browser(hwnd, title, wait=0, status_fn=status_fn, access=access)
+                except WorkerError as e:
+                    if e.code in ("not_allowed", "browser_not_ready"):
+                        return {"skipped": "browser"}
+                    if isinstance(e, AttachDropped) or spec.get("kind") == "web":
+                        raise
+        return self.add_target(hwnd, find_app_for_window(cls, title), False, title_hint=title, access=access)
 
     # ------------------------------------------------------------ 대상
     def add_target(self, hwnd: int, app: str | None, elevated: bool = False, name: str | None = None,
@@ -339,7 +605,7 @@ class AgentSession:
             mark("마무리")
 
     def _add_target(self, hwnd, app, elevated, name, title_hint, access, mark) -> dict[str, Any]:
-        old = next((t for t in self.targets if t.hwnd and t.hwnd == int(hwnd)), None)
+        old = next((t for t in self.targets if t.hwnd and t.hwnd == int(hwnd)), None) if self._mine() else None
         if old is not None:  # 이미 쓰는 창이면 새로 연결하지 않고 권한만 바꾼다
             self.set_access(old.name, access)
             return {"title": title_hint, "name": old.name, "access": old.access, "already": True,
@@ -349,6 +615,7 @@ class AgentSession:
             mark("브라우저 읽기 연결")
             if res is not None:
                 return res
+        self.wait_closing(CLOSING_WAIT)
         program = self.window_name(int(hwnd), app) or app or ""  # 프로그램 이름(화면 지도 앱 id 또는 exe 이름)
         if name is None:  # 창 이름은 '창 제목 — 프로그램'(열린 창 목록에 보이는 글과 같게)
             name = self.display_name(title_hint, program)
@@ -366,14 +633,13 @@ class AgentSession:
             web_client, web_res = self._try_web(hwnd, name, title_hint, elevated, access)
             mark("웹 확장 연결")
             if web_res is not None:
-                web_res["name"] = self.targets[-1].name
                 return web_res
         if self.settings.allowed_apps and (generic or app not in self.settings.allowed_apps):
             if web_client is not None:
-                web_client.close()  # 웹 모드로 붙지 못하고 남은 워커를 닫는다
+                self._close_client(web_client)  # 웹 모드로 붙지 못하고 남은 워커를 닫는다
             raise WorkerError({"code": "app_not_allowed",
                                "message": "설정의 '허용 앱 목록'에 없는 프로그램입니다: %s" % (app or title_hint)})
-        client = web_client or launch_worker("admin" if elevated else "normal", "generic" if generic else app)
+        client = web_client or self._launch("admin" if elevated else "normal", "generic" if generic else app)
         mark("워커 띄우기")
         try:
             res = client.request("attach_generic", hwnd=hwnd) if generic else client.request("attach", hwnd=hwnd)
@@ -382,21 +648,20 @@ class AgentSession:
                 res["adapter"] = ("평소 브라우저는 읽기 위주(정확도 보통). 직접 조작하려면 상단 '웹 열기'로 전용 브라우저를 쓰세요. — "
                                   + str(res.get("adapter", "")))
         except Exception:
-            client.close()
+            self._close_client(client)
             raise
-        self.clients.append(client)
+        self._add_client(client)
         self._send_input_options(client)
         title = res.get("title", title_hint)
         limited = False
         if generic:
             desc = "창 '%s' (일반 모드, 화면 지도 없음. 조작 방식: %s%s)" % (
                 title, res.get("adapter", ""), (". 입력 점검: " + res["input_check"]) if res.get("input_check") else "")
-            t = self._register(Target(name or "프로그램", client, desc, generic=True, access=access, hwnd=int(hwnd), title=title,
-                                      program=program, browser=(browser_kind(hwnd) or "") if browser_win else "",
-                                      com=str(res.get("com") or "")))
+            t = Target(name or "프로그램", client, desc, generic=True, access=access, hwnd=int(hwnd), title=title,
+                       program=program, browser=(browser_kind(hwnd) or "") if browser_win else "", com=str(res.get("com") or ""))
             if access != "read" and self.general_browser_blocked(t):
-                self.set_access(t.name, "read")
-                limited = True
+                t.access, limited = "read", True
+            self._register(t)
         else:
             t = self._register(Target(name or app, client, "창 '%s' (화면 지도: %s)" % (title, app), access=access, hwnd=int(hwnd), title=title,
                                       program=program or app))
@@ -414,16 +679,16 @@ class AgentSession:
         self.last_excel_note = ""
         if self.settings.allowed_apps and "excel" not in [a.lower() for a in self.settings.allowed_apps]:
             return None
-        client = launch_worker("admin" if elevated else "normal", "generic")
+        client = self._launch("admin" if elevated else "normal", "generic")
         try:
             r = client.request("attach_excel", hwnd=int(hwnd))
         except Exception as e:  # noqa: BLE001
             r = {"connected": False, "adapter": str(e)}
         if not r.get("connected"):
             self.last_excel_note = str(r.get("adapter") or "")
-            client.close()
+            self._close_client(client)
             return None
-        self.clients.append(client)
+        self._add_client(client)
         self._push_code_options(client)
         desc = ("엑셀 통합 문서 '%s' (엑셀 모드: COM으로 셀을 직접 읽고 씀, 화면 지도 없음. 시트: %s)"
                 % (r.get("workbook", ""), ", ".join(r.get("sheets", [])[:12])))
@@ -434,12 +699,19 @@ class AgentSession:
 
     def _try_reading_web(self, hwnd: int, title_hint: str):
         """참조 창: 브라우저 연결이 켜져 있으면 웹 모드(읽기 전용)로 붙인다. 안 되면 None(안내 없이 화면 읽기로 넘어간다)."""
-        if self.settings.use_web_extension or self.settings.allowed_apps or not browser_kind(hwnd):
+        if not self._reads_web(hwnd):
             return None
-        try:
-            return self.connect_my_browser(hwnd, title_hint, wait=READ_WEB_WAIT, access="read")
+        try:  # 앱이 스스로 하는 연결이면 허용 창이 뜨지 않게 기다리지 않는다(이미 열린 연결만 쓴다)
+            wait = 0 if self._job is not None and self._job.auto else READ_WEB_WAIT
+            return self.connect_my_browser(hwnd, title_hint, wait=wait, access="read")
+        except AttachDropped:
+            raise
         except Exception:  # noqa: BLE001 - 설정이 꺼져 있거나 허용하지 않음
             return None
+
+    def _reads_web(self, hwnd: int) -> bool:
+        """참조로 고른 창을 웹 모드로 읽어 볼 수 있는 브라우저인가."""
+        return not self.settings.use_web_extension and not self.settings.allowed_apps and bool(browser_kind(hwnd))
 
     def _announce_prompt(self, hwnd: int) -> None:
         """AI가 요청한 창에서 브라우저의 허용 창이 뜨게 될 때 대화창에 알린다(직접 고른 창은 화면이 알린다)."""
@@ -453,18 +725,19 @@ class AgentSession:
     def _try_web(self, hwnd: int, name: str | None, title_hint: str, elevated: bool, access: str = "write"):
         """브라우저 창: 확장이 연결돼 있으면 web 모드로 대상에 넣는다. (워커 클라이언트, 결과 또는 None). 결과가 None이면
         워커는 일반 모드 연결에 그대로 쓴다(확장 없음·연결 실패)."""
-        client = launch_worker("admin" if elevated else "normal", "generic")
+        client = self._launch("admin" if elevated else "normal", "generic")
         try:
             r = client.request("attach_web", wait=WEB_WAIT, allow_screenshots=bool(self.settings.allow_screenshots))
         except Exception:  # noqa: BLE001 - 확장 쪽 문제는 일반 모드로 돌아간다
             r = {"connected": False}
         if not r.get("connected"):
             return client, None
-        self.clients.append(client)
+        self._add_client(client)
         self._send_input_options(client)
         desc = "브라우저 탭 (웹 모드: 확장으로 DOM을 읽고 조작, 화면 지도 없음. 브라우저: %s)" % ((r.get("extension") or {}).get("browser") or "?")
-        self._register(Target(name or "브라우저", client, desc, generic=True, web=True, access=access, hwnd=int(hwnd), title="브라우저",
-                              program="브라우저"))
+        t = self._register(Target(name or "브라우저", client, desc, generic=True, web=True, access=access, hwnd=int(hwnd), title="브라우저",
+                                  program="브라우저"))
+        r["name"], r["access"] = t.name, t.access
         return client, r
 
     def connect_my_browser(self, hwnd: int, title_hint: str = "", wait: float = 90.0, status_fn=None, access: str = "write") -> dict:
@@ -472,10 +745,11 @@ class AgentSession:
 
         브라우저의 허용 스위치가 켜져 있어야 한다(앱이 대신 켜지 않는다). 브라우저에 처음 연결할 때 허용 창이 뜨므로
         사용자가 누를 때까지 최대 wait초 기다린다. 같은 브라우저의 다른 창은 그 연결을 함께 쓴다. 명세: doc/WEB_BROWSER.md
+        wait=0이면 이미 열린 연결이 살아 있을 때만 붙는다(새로 접속하지 않아 허용 창이 뜨지 않는다).
         """
         from ..web import mybrowser as MB
 
-        old = next((t for t in self.targets if t.hwnd and t.hwnd == int(hwnd)), None)
+        old = next((t for t in self.targets if t.hwnd and t.hwnd == int(hwnd)), None) if self._mine() else None
         if old is not None and old.web:
             self.set_access(old.name, access)
             return {"title": title_hint, "name": old.name, "access": old.access, "already": True}
@@ -486,37 +760,45 @@ class AgentSession:
         if st["state"] != "ready":
             raise WorkerError({"code": "browser_not_ready", "state": st["state"],
                                "message": "%s에서 원격 디버깅 허용을 아직 켜지 않았거나 브라우저가 꺼져 있습니다(상태: %s)." % (st["name"], st["state"])})
-        with self._browser_lock:
-            shared, res = self._attach_browser(kind, st, int(hwnd), float(wait))
-        if not res.get("connected"):
-            raise WorkerError({"code": res.get("error") or "browser_unreachable", "message": res.get("adapter", "내 브라우저에 연결하지 못했습니다")})
-        if old is not None:  # 화면 읽기로 붙어 있던 같은 창은 웹 모드 연결로 바꾼다
-            self.remove_target(old.name)
-        if shared not in self.clients:
-            self.clients.append(shared)  # 중지·재개·설정은 이 워커에도 보낸다
-            self._send_input_options(shared)
-        client = BrowserWindowClient(shared, int(hwnd))
+        self.wait_closing(CLOSING_WAIT)
         program = st["name"]
-        desc = ("내 브라우저 창 (웹 모드: 로그인된 평소 브라우저에서 이 창의 탭만 페이지 요소(DOM)로 읽고 조작, 화면 지도 없음. 브라우저: %s)"
-                % res.get("extension", {}).get("browser", program))
-        t = self._register(Target(self.display_name(title_hint, program), client, desc, generic=True, web=True, access=access,
-                                  hwnd=int(hwnd), title=title_hint, program=program))
+        with self._browser_lock:  # 붙이기와 목록에 넣기를 한 번에: 사이에 다른 스레드의 떼기가 끼어들면 방금 붙인 창이 떨어진다
+            shared, res = self._attach_browser(kind, st, int(hwnd), float(wait))
+            if not res.get("connected"):
+                raise WorkerError({"code": res.get("error") or "browser_unreachable", "message": res.get("adapter", "내 브라우저에 연결하지 못했습니다")})
+            if not any(c is shared for c in self.clients):
+                self._add_client(shared)  # 중지·재개·설정은 이 워커에도 보낸다
+                self._send_input_options(shared)
+            desc = ("내 브라우저 창 (웹 모드: 로그인된 평소 브라우저에서 이 창의 탭만 페이지 요소(DOM)로 읽고 조작, 화면 지도 없음. 브라우저: %s)"
+                    % res.get("extension", {}).get("browser", program))
+            t = Target(self.display_name(title_hint, program), BrowserWindowClient(shared, int(hwnd)), desc, generic=True, web=True,
+                       access=access, hwnd=int(hwnd), title=title_hint, program=program)
+            gone = self._put(t, replace_hwnd=int(hwnd))  # 화면 읽기로 붙어 있던 같은 창은 웹 모드 연결로 바꾼다
+        if gone is None:
+            self._drop(t)
+        for x in gone:
+            self._close_client(x.client)
         res["name"], res["access"] = t.name, t.access
         return res
 
     def _attach_browser(self, kind: str, st: dict, hwnd: int, wait: float) -> tuple:
-        """그 브라우저의 연결을 붙든 워커(없거나 죽었으면 새로 띄움)에 창 하나를 붙인다."""
+        """그 브라우저의 연결을 붙든 워커(없거나 죽었으면 새로 띄움)에 창 하나를 붙인다. wait가 0이면 새로 띄우지 않는다."""
         for attempt in (0, 1):
             held = self._browsers.get(kind)
-            worker = held or launch_worker("normal", "generic")
-            self._browsers[kind] = worker  # 창 고르기에 실패해도 허용받은 연결은 둔다
+            if held is None and not wait:
+                return None, {"connected": False, "error": "not_allowed", "adapter": "브라우저에 열려 있는 연결이 없습니다."}
+            worker = held or self._launch("normal", "generic")
+            with self._tlock:
+                self._browsers[kind] = worker  # 창 고르기에 실패해도 허용받은 연결은 둔다
+                self._starting = [c for c in self._starting if c is not worker]
             try:
                 return worker, worker.request("attach_mybrowser", port=st["port"], path=st["path"], hwnd=hwnd,
                                               allow_screenshots=bool(self.settings.allow_screenshots), wait=wait)
             except (OSError, EOFError):  # 워커가 끝나 있었다
-                self._browsers.pop(kind, None)
-                self.clients = [c for c in self.clients if c is not worker]
-                worker.close()
+                with self._tlock:
+                    self._browsers.pop(kind, None)
+                    self.clients = [c for c in self.clients if c is not worker]
+                self._close_client(worker)
                 if attempt or not held:
                     raise
         raise AssertionError("unreachable")
@@ -542,18 +824,22 @@ class AgentSession:
         from ..web.browser import launch
 
         info = launch(url or None)
-        old = next((t for t in self.targets if t.web and t.name.startswith("웹 브라우저")), None)
-        if old is not None:  # 다시 열면 이전 연결(창이 닫혔을 수 있음)을 걷어내고 새로 붙인다
-            self.remove_target(old.name)
-        client = launch_worker("normal", "generic")
+        with self._tlock:  # 다시 열면 이전 연결(창이 닫혔을 수 있음)을 걷어내고 새로 붙인다. 그 사이 대화가 바뀌었으면 그 대화의 것은 두고
+            old = next((t for t in self.targets if t.web and t.name.startswith("웹 브라우저")), None) if self._mine() else None
+            if old is not None:
+                self._take(old)
+        if old is not None:
+            self._close_client(old.client)
+        self.wait_closing(CLOSING_WAIT)
+        client = self._launch("normal", "generic")
         try:
             res = client.request("attach_cdp", port=info["port"], allow_screenshots=bool(self.settings.allow_screenshots))
             if not res.get("connected"):
                 raise WorkerError({"code": "browser_unreachable", "message": res.get("adapter", "전용 브라우저에 연결하지 못했습니다")})
         except Exception:
-            client.close()
+            self._close_client(client)
             raise
-        self.clients.append(client)
+        self._add_client(client)
         desc = "전용 웹 브라우저 (웹 모드: 페이지 요소(DOM)를 직접 읽고 조작, 화면 지도 없음. 브라우저: %s)" % info.get("browser", "")
         t = self._register(Target("웹 브라우저", client, desc, generic=True, web=True, title="전용 웹 브라우저", program="웹 브라우저"))
         res["name"], res["access"] = t.name, t.access
@@ -561,19 +847,17 @@ class AgentSession:
         return res
 
     def clear_targets(self) -> None:
-        kept = list(self._browsers.values())  # 내 브라우저 연결은 남긴다(새 대화에서 허용 창이 다시 뜨지 않게)
-        for t in self.targets:
-            if isinstance(t.client, BrowserWindowClient):
-                t.client.close()
-        for c in self.clients:
-            if c in kept:
-                continue
-            try:
-                c.close()
-            except Exception:  # noqa: BLE001
-                pass
-        self.clients, self.targets = [], []
-        self.execu = None
+        for c in self._take_all():
+            self._close_client(c)
+
+    def _take_all(self) -> list:
+        """모든 대상을 목록·실행층에서 빼고, 닫을 연결을 돌려준다. 내 브라우저 연결은 남긴다(새 대화에서 허용 창이 다시 뜨지 않게)."""
+        with self._tlock:
+            targets, clients = self.targets, self.clients
+            self.targets, self.clients, self.execu = [], [], None
+            kept = list(self._browsers.values())
+        return ([t.client for t in targets if isinstance(t.client, BrowserWindowClient)]
+                + [c for c in clients if not any(c is k for k in kept)])
 
     def _push_code_options(self, client) -> None:
         """AI가 쓴 코드 실행 허용 설정(엑셀·웹·COM)을 워커에 알린다. 실행층이 아니라 워커가 막는다."""
@@ -604,7 +888,9 @@ class AgentSession:
                 pass
         if dynamic:
             if self.execu is None:
-                self.execu = ToolExecutor(self.targets, self.io, catalogs=self.catalogs())
+                catalogs = self.catalogs()
+                with self._tlock:  # 만드는 사이 붙은 창이 빠지지 않게
+                    self.execu = ToolExecutor(self.targets, self.io, catalogs=catalogs)
                 self.execu.windows = self
                 try:  # AI 동작으로 열린 다른 프로그램 창 알아보기(새 창 자동 추가·추천)
                     from ..automation import win32 as _w
@@ -670,16 +956,34 @@ class AgentSession:
                 pass
 
     def close(self) -> None:
+        """앱을 끝낼 때: 워커가 모두 닫히기를 기다리고(최대 CLOSE_WAIT초), 그래도 남은 워커는 끝낸다(프로세스를 남기지 않게)."""
+        with self._tlock:
+            self._closed = True  # 이 뒤로 붙는 창은 받지 않고 닫는다
+            starting = list(self._starting)
         if self.attach_store is not None:
             self.attach_store.clear()
             import shutil
 
             shutil.rmtree(self.attach_store.root, ignore_errors=True)
-        self.clear_targets()
-        for worker in self._browsers.values():
-            proc = getattr(worker, "proc", None)
-            if self._browser_lock.locked() and proc is not None:  # 허용 창을 기다리는 중이면 90초를 붙잡지 않는다
-                proc.kill()
-            with contextlib.suppress(Exception):
-                worker.close()
+        end = time.time() + CLOSE_WAIT
+        for c in starting:  # 붙는 중인 워커는 요청을 붙잡고 있어 닫기를 듣지 못한다
+            self._kill(c)
+        if self._browser_lock.locked():  # 허용 창을 기다리는 중이면 90초를 붙잡지 않는다
+            for worker in list(self._browsers.values()):
+                self._kill(worker)
+        windows, browsers = [], list(self._browsers.values())
+        for c in self._take_all():
+            if isinstance(c, BrowserWindowClient):
+                windows.append(c)
+            else:
+                self._close_later([c])
+        self._close_later(windows + browsers)  # 창을 먼저 떼고 연결을 붙든 워커를 닫는다
+        while self._launching and time.time() < end:  # 띄우는 중인 워커는 뜨자마자 끝난다(_launch)
+            time.sleep(0.05)
+        if not self.wait_closing(max(0.0, end - time.time())):
+            with self._tlock:
+                left = [c for cs in self._closing.values() for c in cs]
+            for c in left:
+                self._kill(c)
+            self.wait_closing(1.0)
         self._browsers = {}

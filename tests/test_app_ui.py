@@ -155,6 +155,14 @@ def test_window_ask_card_plain_question_vertical_list():
     run("window_ask")
 
 
+def test_conversation_remembers_its_windows_and_same_conversation_click_is_noop():
+    run("conv_windows")
+
+
+def test_window_picker_show_hidden_windows_only_while_checked():
+    run("hidden_windows")
+
+
 def test_real_window_watch_lists_open_windows():
     run("window_watch_real")
 

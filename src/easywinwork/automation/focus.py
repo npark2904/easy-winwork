@@ -65,10 +65,30 @@ def _generic_boxes(worker, hint: dict) -> tuple[list[dict], int]:
     if not frame or not w.IsWindow(frame):
         return boxes, 0
     label = hint.get("label") or ""
-    if hint.get("control") is not None:
-        h = g.ctrls.get(int(hint["control"]))
-        if h and w.IsWindow(h):
-            boxes.append({"rect": list(_phys(h)), "label": label or "컨트롤 %s" % hint["control"]})
+    if hint.get("control") is not None or hint.get("name"):
+        it = None
+        try:
+            if hint.get("control") is not None:
+                it = g._items.get(int(hint["control"]))
+            else:  # 이름으로 정한 대상: 이미 훑어 둔 항목에서만 찾는다(표시하려고 창을 다시 훑지 않는다)
+                from .finder import pick
+
+                it, _ = pick([i for i in g._items.values() if i.extra.get("win") == g.cur], str(hint["name"]))
+        except (TypeError, ValueError):
+            it = None
+        if it is not None and it.extra.get("win") == g.cur:
+            name = label or it.title() or "컨트롤 %s" % it.extra.get("n", "")
+            if it.via == "win":
+                if w.IsWindow(it.h):
+                    boxes.append({"rect": list(_phys(it.h)), "label": name})
+            else:
+                try:
+                    with w.dpi_aware():
+                        r = it.elem.CurrentBoundingRectangle
+                        if r.right > r.left and r.bottom > r.top:
+                            boxes.append({"rect": [int(r.left), int(r.top), int(r.right), int(r.bottom)], "label": name})
+                except Exception:  # noqa: BLE001 - 요소가 사라짐
+                    pass
     elif hint.get("element") is not None:
         try:
             e = g.uia.get(int(hint["element"]))

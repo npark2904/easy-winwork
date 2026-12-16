@@ -2372,6 +2372,262 @@ def s_hostile_text(tmp):
     ctl.shutdown()
 
 
+def _g8_fake_windows(ctl, wins, programs, tmp):
+    """G8 시험용: 가짜 열린 창 목록과 가짜 연결. (added, gate, alive)를 돌려준다. gate를 닫아 두면 연결이 끝나지 않는다."""
+    import threading
+
+    from easywinwork.app import controller as C
+
+    C.ATTACH_LOG = tmp / "attach.jsonl"  # 연결 시간 기록은 시험 폴더에
+    alive = {w.hwnd for w in wins}
+    added, gate = [], threading.Event()
+    gate.set()
+    ctl._lister = lambda: list(wins)
+    ctl._alive = lambda h: h in alive
+
+    def fake_add(hwnd, app, elevated=False, name=None, title_hint="", access="write"):
+        gate.wait(10)
+        added.append((hwnd, access))
+        program = programs.get(hwnd, "notepad")
+        t = ctl.session._register(Target(name or ctl.session.display_name(title_hint, program), FakeClient(), "창 '%s'" % title_hint,
+                                         generic=True, access=access, hwnd=hwnd, title=title_hint, program=program))
+        return {"title": title_hint, "generic": True, "adapter": "가짜", "name": t.name, "access": t.access}
+
+    ctl.session.add_target = fake_add
+    ctl.session.window_name = staticmethod(lambda h, app=None: programs.get(h, "notepad"))
+    return added, gate, alive
+
+
+def s_conv_windows(tmp):
+    """G8: 대화마다 고른 창을 기억한다. 지금 보는 대화를 다시 누르면 아무 일도 없고, 대화를 바꾸면 그 대화의 창으로 바뀐다.
+    알림은 실제 상태(AI 기억·창)를 적고, 창을 다시 찾을 때 여럿이면 붙이지 않으며, 대화 전환으로 권한이 넓어지지 않는다."""
+    gui, ctl = make_gui(tmp)
+    wins = [FakeWin(101, "시험관리 - 접수", "fiti.exe", cls="FitiFrm"), FakeWin(102, "메모장", "notepad.exe", cls="Notepad"),
+            FakeWin(103, "계산기", "calc.exe", cls="Calc")]
+    for w in wins:
+        w.pid = 9000 + w.hwnd
+    added, gate, alive = _g8_fake_windows(ctl, wins, {101: "fiti", 103: "calc"}, tmp)
+    FITI, NOTE, CALC = "시험관리 - 접수 — fiti", "메모장 — notepad", "계산기 — calc"
+    toasts, runners = [], []
+    ctl.toast.connect(toasts.append)
+
+    def make_runner(stream=True, **kw):
+        r = FakeRunner(lambda r, t, i: asyncio.sleep(0))
+        r.session_ref, r.resume = "sess-%d" % (len(runners) + 1), kw.get("resume", "")
+        runners.append(r)
+        return r
+
+    ctl.session.make_runner = make_runner
+    chips = lambda: [(r["name"], r["access"]) for r in ctl.use.items]  # noqa: E731
+    recs = lambda cid: [(s["exe"], s["access"]) for s in ctl._store.windows(cid)]  # noqa: E731
+
+    def settle():
+        pump(lambda: not ctl._restoring and not ctl.attachingHwnds, 8, "창 다시 연결")
+        for _ in range(5):
+            QCoreApplication.processEvents()
+            time.sleep(0.01)
+
+    ctl.refreshWindows()
+    pump(lambda: len(ctl.openwins.items) == 3, 5, "열린 창 목록")
+    ctl.useWindow(101, "write")
+    pump(lambda: len(ctl.use.items) == 1, 5, "첫 창")
+    ctl.useWindow(102, "read")
+    pump(lambda: len(ctl.use.items) == 2, 5, "둘째 창")
+    assert ctl.send("가 대화")
+    pump(lambda: not ctl.busy, what="가 대화 끝")
+    cid_a = ctl._conv_id
+    # 기록은 다시 찾을 수 있는 정보(프로그램·클래스·제목·권한)다
+    assert [(s["exe"], s["cls"], s["title"], s["access"], s["kind"]) for s in ctl._store.windows(cid_a)] == [
+        ("fiti.exe", "FitiFrm", "시험관리 - 접수", "write", "generic"), ("notepad.exe", "Notepad", "메모장", "read", "generic")]
+
+    # 지금 보고 있는 대화를 다시 누르면 아무 일도 하지 않는다(화면·AI 연결·창 그대로, 알림도 없음)
+    n_items, runner_a, puts, orig_put = ctl.chat.rowCount(), ctl._runner, [], ctl.core.put
+    ctl.core.put = lambda cmd: (puts.append(cmd[0]), orig_put(cmd))[1]
+    ctl.openConversation(cid_a)
+    for _ in range(10):
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    assert ctl.chat.rowCount() == n_items and puts == [] and ctl._runner is runner_a and runner_a is not None and not ctl._need_seed
+    assert chips() == [(FITI, "write"), (NOTE, "read")] and added == [(101, "write"), (102, "read")]
+
+    # 새 대화는 지금 창을 그대로 쓴다. 여기서 창을 빼고 더해도 '가 대화'의 기록은 바뀌지 않는다
+    ctl.newChat()
+    assert chips() == [(FITI, "write"), (NOTE, "read")]
+    ctl.releaseWindow(NOTE)
+    ctl.useWindow(103, "write")
+    pump(lambda: chips() == [(FITI, "write"), (CALC, "write")], 5, "나 대화의 창")
+    assert ctl.send("나 대화")
+    pump(lambda: not ctl.busy, what="나 대화 끝")
+    cid_b = ctl._conv_id
+    assert recs(cid_b) == [("fiti.exe", "write"), ("calc.exe", "write")] and recs(cid_a) == [("fiti.exe", "write"), ("notepad.exe", "read")]
+
+    # 대화를 바꾸면 그 대화의 창으로 바뀐다: 두 대화가 같이 쓰는 창은 그대로 두고, 아닌 창은 떼고, 없는 창은 찾아서 다시 붙인다
+    gate.clear()  # 연결이 끝나지 않게 잡아 둔다
+    ctl.openConversation(cid_a)
+    first = ctl.chat.items[-1]
+    assert ctl._conv_id == cid_a and ctl._restoring and first["kind"] == "notice" and first["level"] == "info", first
+    assert first["text"].startswith("이전 대화를 불러왔습니다. AI 기억: 다음 요청 때 AI가 이 대화를 이어받습니다"), first["text"]
+    assert "연결된 창: '%s'(조작 가능)." % FITI in first["text"] and "창 1개를 다시 연결하는 중" in first["text"], first["text"]
+    assert "연결되어 있지 않으니" not in first["text"] and "첨부" not in first["text"]  # 사실과 다른 옛 문구는 없다(첨부도 없던 대화)
+    assert chips() == [(FITI, "write")] and ctl.attachingHwnds == [102]  # 뼈대 칩으로 '연결 중'이 보인다
+    # 다시 연결하는 동안에는 보내기·대화 바꾸기·새 대화를 막는다(창 없이 AI가 시작하거나 창이 뒤섞이지 않게)
+    assert ctl.send("아직") is False and toasts[-1].startswith("이 대화의 창을 다시 연결하는 중"), toasts
+    ctl.openConversation(cid_b)
+    ctl.newChat()
+    assert ctl._conv_id == cid_a and ctl.chat.items[-1] is first
+    gate.set()
+    settle()
+    assert chips() == [(FITI, "write"), (NOTE, "read")] and added[3:] == [(102, "read")], (chips(), added)  # 접수 창은 다시 붙이지 않았다
+    assert ctl.chat.items[-1]["text"] == "창 다시 연결이 끝났습니다. 연결된 창: '%s'(조작 가능), '%s'(참조 전용)." % (FITI, NOTE)
+    assert ctl.send("이어서")
+    pump(lambda: not ctl.busy, what="이어받은 요청 끝")
+    assert runners[-1].resume == "sess-1"  # 알림에 적은 대로 AI 기억을 이어받았다
+    shot(gui, "conv_windows")
+
+    # 권한은 대화마다 적힌 대로다. 대화 전환으로 '보기만'이 '조작'으로 넓어지지 않는다
+    ctl.setAccess(FITI, "read")
+    assert recs(cid_a) == [("fiti.exe", "read"), ("notepad.exe", "read")]
+    ctl.openConversation(cid_b)
+    settle()
+    assert chips() == [(FITI, "write"), (CALC, "write")]  # 나 대화에 적힌 권한
+    ctl.openConversation(cid_a)
+    settle()
+    assert chips() == [(FITI, "read"), (NOTE, "read")] and added[-1] == (102, "read")
+
+    # 다시 찾기: 조건(프로그램·클래스·제목)에 맞는 창이 여럿이면 붙이지 않고 알린다(추측 금지)
+    ctl.openConversation(cid_b)
+    settle()
+    alive.discard(102)
+    wins[:] = [w for w in wins if w.hwnd != 102] + [FakeWin(202, "메모장", "notepad.exe", cls="Notepad"),
+                                                    FakeWin(203, "메모장", "notepad.exe", cls="Notepad")]
+    alive.update({202, 203})
+    n_added = len(added)
+    ctl.openConversation(cid_a)
+    settle()
+    note = ctl.chat.items[-1]
+    assert note["level"] == "warn" and "'%s' 창은 같은 프로그램·같은 제목의 창이 2개라" % NOTE in note["text"], note
+    assert chips() == [(FITI, "read")] and len(added) == n_added
+    # 정확히 하나면 그 창에 붙인다(프로그램을 다시 켜서 창 번호가 바뀐 경우). 권한은 적힌 대로
+    ctl.openConversation(cid_b)
+    settle()
+    alive.discard(203)
+    wins[:] = [w for w in wins if w.hwnd != 203]
+    ctl.openConversation(cid_a)
+    settle()
+    assert added[-1] == (202, "read") and chips() == [(FITI, "read"), (NOTE, "read")], (added, chips())
+    assert [s["hwnd"] for s in ctl._store.windows(cid_a)] == [101, 202]  # 기록의 창 번호도 새 것으로
+    # 없으면(프로그램이 꺼짐) 알린다. 기록은 남아 있다(다시 켜면 찾으려고)
+    ctl.openConversation(cid_b)
+    settle()
+    alive.discard(202)
+    wins[:] = [w for w in wins if w.hwnd != 202]
+    ctl.openConversation(cid_a)
+    settle()
+    note = ctl.chat.items[-1]
+    assert note["level"] == "warn" and "'%s' 창은 지금 열려 있지 않거나 제목이 바뀌어 찾지 못했습니다." % NOTE in note["text"], note
+    assert recs(cid_a) == [("fiti.exe", "read"), ("notepad.exe", "read")]
+    ctl.releaseWindow(FITI)  # 사용자가 직접 뺀 창은 기록에서도 지운다
+    assert recs(cid_a) == [("notepad.exe", "read")] and chips() == []
+
+    # 창 기록이 없는 옛 대화: 지금 창을 그대로 두고 그렇게 알린다. AI 기억도 있는 그대로 적는다
+    cid_c = ctl._store.new_conversation("옛 대화")
+    ctl._store.append(cid_c, "user", {"text": "옛 요청", "attachments": ["접수.xlsx"]})
+    assert ctl._store.windows(cid_c) is None
+    ctl.openConversation(cid_b)
+    settle()
+    assert chips() == [(FITI, "write"), (CALC, "write")]
+    ctl.openConversation(cid_c)
+    text = ctl.chat.items[-1]["text"]
+    assert "AI 기억: 이어받을 AI 쪽 대화 기록이 없습니다" in text and "이 대화에는 창 기록이 없어 지금 쓰던 창을 그대로 둡니다." in text, text
+    assert "이전에 첨부한 파일은 연결되어 있지 않으니" in text
+    assert chips() == [(FITI, "write"), (CALC, "write")] and not ctl._restoring and recs(cid_c) == [("fiti.exe", "write"), ("calc.exe", "write")]
+    ctl._store.set_cli_session(cid_c, {"provider": "other_cli", "id": "zz"})
+    ctl.openConversation(cid_a)
+    settle()
+    assert chips() == [] and "지금 연결된 창은 없습니다." in ctl.chat.items[-1]["text"]
+    ctl.openConversation(cid_c)
+    settle()
+    assert any("다른 AI 연결로 한 것이라 이어받지 못합니다" in (it.get("text") or "") for it in ctl.chat.items if it["kind"] == "notice")
+    assert chips() == [(FITI, "write"), (CALC, "write")]
+
+    # 연결이 끝나지 않으면 한도까지만 기다리고 화면을 풀어 준다. 늦게 붙은 창은 받지 않는다(그 사이 대화가 바뀌었을 수 있다)
+    ctl.openConversation(cid_a)
+    settle()
+    ctl.RESTORE_WAIT_MS = 300
+    gate.clear()
+    ctl.openConversation(cid_b)
+    assert ctl._restoring
+    pump(lambda: not ctl._restoring, 5, "기다림 한도")
+    assert "오래 걸려 더 기다리지 않습니다" in ctl.chat.items[-1]["text"]
+    gate.set()
+    pump(lambda: not ctl.attachingHwnds, 8, "늦은 연결 정리")
+    for _ in range(20):
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    assert chips() == [] and ctl.session.targets == [] and recs(cid_b) == [("fiti.exe", "write"), ("calc.exe", "write")]
+    check_qml(gui)
+    ctl.shutdown()
+
+
+def s_hidden_windows(tmp):
+    """G8: 창 추가 팝업의 '숨은 창도 보기' — 평소 목록의 규칙은 그대로이고, 켠 동안만 걸러진 창이 팝업에 보이며, 닫으면 다시 꺼진다."""
+    gui, ctl = make_gui(tmp)
+    wins = [FakeWin(101, "시험관리 - 접수", "fiti.exe"), FakeWin(102, "찾기", "fiti.exe"), FakeWin(103, "도구 상자", "fiti.exe")]
+    wins[1].filtered = wins[2].filtered = True  # 평소 규칙에서 걸러지는 창
+    added, gate, alive = _g8_fake_windows(ctl, wins, {101: "fiti", 102: "fiti", 103: "fiti"}, tmp)
+    listed = lambda: [r["hwnd"] for r in ctl.openwins.items]  # noqa: E731
+    ctl.refreshWindows()
+    pump(lambda: listed() == [101], 5, "평소 목록")
+    dlg = gui.window.findChild(QObject, "winPickDlg")
+    ctl.addWindowDialog()
+    pump(lambda: dlg.property("opened") is True, 5, "창 추가 팝업")
+    chk = gui.window.findChild(QObject, "winPickHidden")
+    assert chk is not None and chk.property("checked") is False and chk.property("text") == "숨은 창도 보기"
+    QMetaObject.invokeMethod(chk, "toggle", Qt.ConnectionType.DirectConnection)
+    pump(lambda: listed() == [101, 102, 103], 5, "숨은 창도 보임")
+    assert ctl.showHiddenWindows and [r["hidden"] for r in ctl.openwins.items] == [False, True, True]
+    assert [g["hwnd"] for g in ctl.mentionSearch("") if g["kind"] == "open"] == [101]  # '@' 목록은 평소 규칙 그대로
+    lst = gui.window.findChild(QObject, "winPickList")
+    pump(lambda: lst.property("count") == 3, 5, "팝업 목록")
+
+    def marked(hwnd):  # 그 줄에 '숨은 창' 표시가 있는가(줄은 목록이 그려진 뒤에 생긴다)
+        row, texts = find_item(lst, "winPickRow_%d" % hwnd), []
+
+        def walk(it):
+            for c in it.childItems():
+                texts.append(str(c.property("text") or ""))
+                walk(c)
+        if row is not None:
+            walk(row)
+        return any(t.startswith("숨은 창") for t in texts)
+
+    pump(lambda: marked(102) and marked(103), 5, "걸러진 창이라는 표시")
+    assert not marked(101)
+    shot(gui, "window_picker_hidden")
+    check_qml(gui)
+    dlg.setProperty("curHwnd", 102)
+    QMetaObject.invokeMethod(gui.window.findChild(QObject, "winPickRead"), "click", Qt.ConnectionType.DirectConnection)
+    pump(lambda: added == [(102, "read")] and len(ctl.use.items) == 1, 5, "숨은 창을 참조로 추가")
+    pump(lambda: dlg.property("visible") is False and ctl.showHiddenWindows is False, 5, "닫으면 다시 꺼짐")
+    pump(lambda: listed() == [101], 5, "평소 목록으로 돌아옴")
+    ctl.addWindowDialog()
+    pump(lambda: dlg.property("opened") is True, 5, "다시 열기")
+    assert chk.property("checked") is False and ctl.showHiddenWindows is False  # 열 때마다 꺼진 채로 시작
+    # AI가 창을 묻는 중(창 고르기 카드)에 숨은 창을 고르면, 실행층이 그 창을 답으로 받아 주게 알린다
+    QMetaObject.invokeMethod(chk, "toggle", Qt.ConnectionType.DirectConnection)
+    pump(lambda: listed() == [101, 103], 5, "숨은 창 다시 보임")
+    answers = []
+    ctl.io.window_answer = lambda card_id, value, label="": answers.append((card_id, value))
+    ctl._window_cards.append("card-1")
+    ctl.useWindow(103, "write")
+    assert answers == [("card-1", "103")] and ctl.session.extra_hwnds == {103}
+    ctl._window_cards.clear()
+    QMetaObject.invokeMethod(dlg, "close")
+    pump(lambda: dlg.property("visible") is False and ctl.showHiddenWindows is False, 5, "닫힘")
+    check_qml(gui)
+    ctl.shutdown()
+
+
 if __name__ == "__main__":
     tmp = Path(tempfile.mkdtemp(prefix="eww-ui-"))
     globals()["s_" + SCEN](tmp)

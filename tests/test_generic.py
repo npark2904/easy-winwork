@@ -136,8 +136,8 @@ def test_screenshot_and_coordinate_click_maps_to_control(gen):
     r = g.call("win_click", {"label": "입력칸", "x": px, "y": py, "approval": tok})
     assert r["ok"], r
     # 클릭한 칸이 가장 깊은 자식 창으로 맞았는지: 직전 클릭 위치로 typing 대상을 풀면 그 칸이어야 한다
-    h, explicit = g._typing_target(None)
-    assert h == g.ctrls[ed["n"]]
+    h, explicit = g._typing_target(None)[:2]
+    assert h == g.ctrls[ed["n"]] and explicit is False
     r = g.call("win_type", {"text": "좌표입력"})
     assert r["ok"] and "좌표입력" in r.get("value", "")
 

@@ -59,6 +59,9 @@ class HistoryStore:
         if "cli" not in cols:  # AI(CLI) 쪽 대화 번호: 옛 대화를 열면 CLI의 이어받기(resume)로 잇는다(R2)
             self._db.execute("ALTER TABLE conv ADD COLUMN cli BLOB")
             self._db.commit()
+        if "wins" not in cols:  # 이 대화가 쓰던 창(다시 찾을 수 있는 정보). 창 제목이 들어 있어 내용처럼 암호화한다(G8)
+            self._db.execute("ALTER TABLE conv ADD COLUMN wins BLOB")
+            self._db.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -108,6 +111,22 @@ class HistoryStore:
             except Exception:  # noqa: BLE001
                 pass
         return out
+
+    def set_windows(self, cid: str, specs: list[dict]) -> None:
+        """이 대화가 쓰던 창 목록(agent/winmemo.py의 기록). 빈 목록도 '창 없음'으로 적는다(적은 적 없음과 구별)."""
+        with self._lock:
+            self._db.execute("UPDATE conv SET wins=? WHERE id=?", (_seal(list(specs)), cid))
+            self._db.commit()
+
+    def windows(self, cid: str) -> list[dict] | None:
+        """이 대화가 쓰던 창 목록. 적은 적이 없으면(이 기능 전의 대화) None."""
+        with self._lock:
+            row = self._db.execute("SELECT wins FROM conv WHERE id=?", (cid,)).fetchone()
+        try:
+            got = _open(row[0]) if row and row[0] else None
+        except Exception:  # noqa: BLE001 - 읽을 수 없으면 기록이 없는 것으로 본다
+            return None
+        return [s for s in got if isinstance(s, dict)] if isinstance(got, list) else None
 
     def append(self, cid: str, kind: str, data: dict) -> None:
         now = time.time()

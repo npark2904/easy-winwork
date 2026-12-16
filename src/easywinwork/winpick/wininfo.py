@@ -76,6 +76,7 @@ GWL_EXSTYLE = -20
 DWMWA_CLOAKED = 14
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 
+DIALOG_CLASS = '#32770'  # Windows 표준 대화상자(메시지 상자·파일 열기 등)
 # 고를 필요가 없는 셸 창
 SHELL_CLASSES = {'Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'Windows.UI.Core.CoreWindow',
                  'ApplicationFrameWindow_Hidden', 'NotifyIconOverflowWindow', 'TopLevelWindowForOverflowXamlIsland'}
@@ -219,6 +220,7 @@ class WinInfo:
     minimized: bool = False
     rect: tuple[int, int, int, int] = (0, 0, 0, 0)
     child_count: int = field(default=-1, repr=False)
+    filtered: bool = False  # 평소 목록 규칙(is_pickable)에서는 빠지는 창('숨은 창도 보기'를 켰을 때만 목록에 나온다)
 
     @property
     def exe_name(self) -> str:
@@ -252,9 +254,10 @@ _proc_cache: dict[int, tuple[str, bool | None, bool | None]] = {}
 
 def window_info(h: int, count_children: bool = False) -> WinInfo:
     pid = pid_of(h)
-    if pid not in _proc_cache:
-        _proc_cache[pid] = (process_path(pid), process_is32(pid), process_elevated(pid))
-    path, is32, elev = _proc_cache[pid]
+    proc = _proc_cache.get(pid)
+    if proc is None:  # 다른 스레드의 목록 조회가 그 사이 지울 수 있으니 넣은 것을 다시 읽지 않는다
+        proc = _proc_cache[pid] = (process_path(pid), process_is32(pid), process_elevated(pid))
+    path, is32, elev = proc
     info = WinInfo(hwnd=hv(h), title=text_of(h), cls=class_of(h), pid=pid, exe_path=path, is32=is32,
                    elevated=elev, hung=bool(IsHungAppWindow(h)), minimized=bool(IsIconic(h)), rect=window_rect(h))
     if count_children:
@@ -269,6 +272,27 @@ def window_info(h: int, count_children: bool = False) -> WinInfo:
     return info
 
 
+def _on_screen(h) -> bool:
+    """사람 눈에 보이는 창인지: 보임 표시가 있고 크기가 있다(최소화된 창은 크기가 없어도 있는 것으로 친다)."""
+    if not IsWindowVisible(h):
+        return False
+    l, t, r, b = window_rect(h)
+    return (r - l) > 1 and (b - t) > 1 or bool(IsIconic(h))
+
+
+def _has_main_window(owner: int) -> bool:
+    """크기 0인 주인(Delphi의 TApplication 등)이 표준 대화상자가 아닌 본 창도 갖고 있는지."""
+    found = [False]
+
+    def cb(h, _):
+        if hv(GetWindow(h, GW_OWNER)) == owner and class_of(h) != DIALOG_CLASS and text_of(h).strip() and _on_screen(h):
+            found[0] = True
+        return not found[0]
+
+    EnumWindows(WNDENUMPROC(cb), 0)
+    return found[0]
+
+
 def is_pickable(h) -> bool:
     """작업 표시줄에 나오는 보통 프로그램 창인지."""
     if not IsWindowVisible(h) or is_cloaked(h):
@@ -281,9 +305,14 @@ def is_pickable(h) -> bool:
     if ex & WS_EX_NOACTIVATE and not ex & WS_EX_APPWINDOW:
         return False
     owner = hv(GetWindow(h, GW_OWNER))
-    # 주인 창이 있으면 보통 대화상자라 뺀다. 단 주인이 숨은 창이면(VB6의 ThunderRT6Main, Delphi의 TApplication 등)
-    # 그 창이 프로그램의 본 창이므로 넣는다. (검사기 v3은 이 경우를 빼서 Fiti 본 창이 목록에 안 나왔음)
-    if owner and not ex & WS_EX_APPWINDOW and IsWindowVisible(owner):
+    # 주인 창이 있으면 보통 대화상자라 뺀다. 단 주인이 사람 눈에 안 보이는 창이면 그 창이 프로그램의 본 창이므로 넣는다:
+    # 숨은 주인(VB6의 ThunderRT6Main — 검사기 v3은 이 경우를 빼서 Fiti 본 창이 목록에 안 나왔음),
+    # 보임 표시는 있지만 크기가 0인 주인(Delphi의 TApplication 등 — G8: 이 경우를 빼서 본 창이 목록에 안 나왔음).
+    if owner and not ex & WS_EX_APPWINDOW and _on_screen(owner):
+        return False
+    # 크기 0인 주인을 둔 표준 대화상자(메시지 상자·파일 열기 등)는, 그 프로그램의 본 창이 따로 있으면 뺀다.
+    # 대화상자를 프로그램이 직접 그린 창은 본 창과 구별할 확실한 표시가 없어 그대로 보인다(본 창을 빼는 것보다 낫다).
+    if owner and not ex & WS_EX_APPWINDOW and IsWindowVisible(owner) and class_of(h) == DIALOG_CLASS and _has_main_window(owner):
         return False
     if not text_of(h).strip():
         return False
@@ -291,8 +320,21 @@ def is_pickable(h) -> bool:
     return (r - l) > 1 and (b - t) > 1 or bool(IsIconic(h))
 
 
-def list_windows(exclude_pids: set[int] | None = None) -> list[WinInfo]:
-    """고를 수 있는 창 목록. 화면 위쪽(최근에 쓴) 창이 먼저 온다."""
+def is_hidden_candidate(h) -> bool:
+    """평소 목록(is_pickable)에서는 빠지지만 '숨은 창도 보기'를 켜면 보일 창인지(G8).
+    보임 표시가 있는 창 가운데 제목과 크기가 있거나(대화상자·도구 창·다른 가상 데스크톱의 창 등), 제목이 없어도 큰 창이다.
+    보임 표시가 없는 창(프로그램이 속으로만 쓰는 창이 수백 개다)과 바탕 화면·작업 표시줄은 여기서도 뺀다."""
+    if not IsWindowVisible(h) or class_of(h) in SHELL_CLASSES:
+        return False
+    l, t, r, b = window_rect(h)
+    if text_of(h).strip() and ((r - l) > 1 and (b - t) > 1 or bool(IsIconic(h))):
+        return True
+    return (r - l) >= 200 and (b - t) >= 100
+
+
+def list_windows(exclude_pids: set[int] | None = None, include_hidden: bool = False) -> list[WinInfo]:
+    """고를 수 있는 창 목록. 화면 위쪽(최근에 쓴) 창이 먼저 온다.
+    include_hidden이면 평소 규칙에서 걸러진 창(is_hidden_candidate)도 filtered=True 표시를 달아 넣는다."""
     exclude = {os.getpid()} if exclude_pids is None else set(exclude_pids)
     hs: list[int] = []
 
@@ -305,13 +347,18 @@ def list_windows(exclude_pids: set[int] | None = None) -> list[WinInfo]:
     out = []
     for h in hs:
         try:
+            extra = False
             if not is_pickable(h):
-                continue
+                if not (include_hidden and is_hidden_candidate(h)):
+                    continue
+                extra = True
             pid = pid_of(h)
             live.add(pid)
             if pid in exclude:
                 continue
-            out.append(window_info(h))
+            info = window_info(h)
+            info.filtered = extra
+            out.append(info)
         except OSError:
             continue
     for pid in list(_proc_cache):

@@ -48,8 +48,9 @@ Popup {
         previewMsg = controller.previewWindow(appWindow, curHwnd, (p.x + 6) * k, (p.y + 6) * k,
                                               (preview.width - 12) * k, (preview.height - 12) * k)
     }
-    onOpened: { filter = ""; filterField.text = ""; curHwnd = 0; filterField.forceActiveFocus() }
-    onClosed: stopPreview()
+    // '숨은 창도 보기'는 열 때마다 꺼진 채로 시작한다(평소 목록의 규칙은 그대로, 켠 동안만 걸러진 창도 보인다)
+    onOpened: { filter = ""; filterField.text = ""; curHwnd = 0; controller.setShowHiddenWindows(false); filterField.forceActiveFocus() }
+    onClosed: { stopPreview(); controller.setShowHiddenWindows(false) }
     onCurHwndChanged: { if (!curHwnd) stopPreview(); updatePreview() }
     Timer { interval: 400; repeat: true; running: dlg.opened && dlg.curHwnd !== 0; onTriggered: dlg.updatePreview() }
 
@@ -77,7 +78,7 @@ Popup {
             textFormat: Text.PlainText
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.sub; font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
             text: "AI는 여기서 고른 창만 볼 수 있습니다. '참조'는 읽기만, '조작'은 입력·클릭까지 허용합니다(위험한 동작은 항상 승인을 받습니다). "
-                  + "목록에 없으면 '화면에서 클릭해서 고르기'로 그 창을 직접 누르세요."
+                  + "목록에 없으면 '숨은 창도 보기'를 켜거나 '화면에서 클릭해서 고르기'로 그 창을 직접 누르세요."
         }
 
         RowLayout {
@@ -137,7 +138,7 @@ Popup {
                                            font.pixelSize: Theme.fsSmall + 1; font.family: Theme.fontFamily; font.bold: row.sel }
                                     Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; color: Theme.sub
                                            font.pixelSize: Theme.fsSmall - 1; font.family: Theme.fontFamily
-                                           text: (row.adding ? ["추가 중…"] : []).concat([model.exe]).concat(model.mapped ? ["화면 지도: " + model.mapped] : [])
+                                           text: (row.adding ? ["추가 중…"] : []).concat(model.hidden ? ["숨은 창"] : []).concat([model.exe]).concat(model.mapped ? ["화면 지도: " + model.mapped] : [])
                                                  .concat(model.minimized ? ["최소화"] : []).concat(model.badges ? [model.badges] : []).join("  ·  ") }
                                 }
                             }
@@ -146,6 +147,16 @@ Popup {
                     Text { textFormat: Text.PlainText; anchors.centerIn: parent; visible: winList.count === 0; color: Theme.sub
                            font.pixelSize: Theme.fsSmall; font.family: Theme.fontFamily
                            text: "고를 수 있는 열린 창이 없습니다. 프로그램을 연 뒤 다시 보세요." }
+                }
+                AppCheckBox {
+                    objectName: "winPickHidden"
+                    text: "숨은 창도 보기"
+                    font.pixelSize: Theme.fsSmall + 1
+                    checked: controller.showHiddenWindows
+                    onCheckedChanged: controller.setShowHiddenWindows(checked)
+                    Accessible.name: "숨은 창도 보기: 평소 목록에 나오지 않는 창(대화상자, 도구 창, 다른 가상 데스크톱의 창 등)도 목록에 넣습니다"
+                    ToolTip.visible: hovered; ToolTip.delay: 600
+                    ToolTip.text: "평소 목록에 나오지 않는 창(대화상자·도구 창·다른 가상 데스크톱의 창 등)도 목록에 넣습니다. 이 화면을 닫으면 다시 꺼집니다."
                 }
                 RowLayout {
                     Layout.fillWidth: true
