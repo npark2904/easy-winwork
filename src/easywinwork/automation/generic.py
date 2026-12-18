@@ -39,6 +39,7 @@ from contextlib import contextmanager
 from . import win32 as w
 from .adapters import detect_adapter, exe_name as adapter_exe_name, is_std_class
 from .filedialog import FileDialogMixin
+from .generic_find import FindMixin, log_view
 from .safety import ActionLog, Approvals, StopSwitch
 from .finder import TYPE_KINDS, norm
 from .generic_actions import (DANGER_HIT_KINDS, KNOWN_NOTE, UIA_PRESS_KINDS, UNCHANGED_NOTE, WINDOW_NOTE, class_key,
@@ -99,6 +100,10 @@ TOOL_SPECS = [
      "전체와 종류별 수(counts). 번호(n)는 다른 win_* 도구의 control에 쓰며 다시 찾아도 같다. 그림을 찍기 전에 "
      "이것부터 쓴다.",
      _obj({"query": S, "kind": S, "page": I})),
+    ("win_find_text", "화면 글자를 Windows 글자 인식으로 찾아 위치를 픽셀로 잡는다(이름·번호 없는 단추, 라벨 옆 칸). text를 주면 found(n·match·line·box)와 "
+     "비슷한 near, 안 주면 글자 줄 목록(lines). box는 직전 win_screenshot 그림 좌표(같은 글자가 여럿이면 위치로 고름). 누르기는 win_click(found=n). "
+     "숫자·코드 값 확인은 win_read(인식 오류 가능). region은 win_screenshot과 같다.",
+     _obj({"text": S, "region": {"type": "array", "items": N}})),
     ("win_controls", "표준 컨트롤을 번호와 함께 80개까지 나열한다(입력칸에는 짝이 된 label). 찾는 것을 알면 win_find. "
      "kind=custom(자체 그림)은 win_screenshot으로 본다. pos는 창 그림 원본 기준 [x, y, 너비, 높이].",
      _obj({})),
@@ -106,10 +111,10 @@ TOOL_SPECS = [
      "정한다. 비밀번호 칸은 읽지 않는다. truncated면 뒤가 잘린 것이다(win_uia_text로 이어 읽는다). 표는 win_table.",
      _obj({"control": I, "target": S})),
     ("win_click", "컨트롤을 누른다. **target(단추 글·이름)이나 control(번호)이 기본**이고, 이름이 없는 자체 그림 화면에서만 "
-     "x, y(직전 win_screenshot 그림 좌표)와 label(무엇을 누르는지)을 쓴다. 좌표로 누르면 그 자리에 실제로 "
+     "found(win_find_text 번호)나 x, y(직전 win_screenshot 그림 좌표)와 label(무엇을 누르는지)을 쓴다. 좌표로 누르면 그 자리에 실제로 "
      "있던 것(hit)을 돌려주니 의도한 것인지 본다. button='right'는 "
      "오른쪽 단추(뜬 메뉴는 win_menu로 고른다). real=true는 다른 통로가 안 될 때만.",
-     _obj({"target": S, "control": I, "label": S, "x": N, "y": N, "double": B, "button": S, "real": B, "approval": S})),
+     _obj({"target": S, "control": I, "label": S, "found": I, "x": N, "y": N, "double": B, "button": S, "real": B, "approval": S})),
     ("win_type", "글자를 입력칸에 넣는다. **target(칸 이름·라벨)이나 control(번호)으로 칸을 정한다.** 정하지 않으면 직전에 "
      "누른 자리(없으면 지금 글을 받는 칸)에 넣고, 어디인지 모르면 넣지 않는다. 정한 한 줄 칸은 값을 바꾸고(previous=이전 값) "
      "여러 줄 칸·누른 자리는 이어 넣는다(replace로 바꿈). "
@@ -180,7 +185,7 @@ TOOL_SPECS = [
 ]
 TOOL_NAMES = [t[0] for t in TOOL_SPECS]
 READ_ONLY = {"win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window", "win_uia_tree",
-             "win_uia_read", "win_uia_text", "win_scroll", "win_find", "win_table", "win_wait", "win_changes"}
+             "win_uia_read", "win_uia_text", "win_scroll", "win_find", "win_find_text", "win_table", "win_wait", "win_changes"}
 # 창의 내용을 바꾸는 동작: 예상하지 못한 창이 떠 있으면 하기 전에 멈춘다(5차 G23)
 ACT_TOOLS = {"win_click", "win_type", "win_key", "win_select", "win_menu", "win_paste_image", "win_paste_rich", "win_paste_from", "win_uia_do",
              "win_do"}
@@ -434,7 +439,7 @@ def _sig_changed(a: list[int], b: list[int]) -> bool:
 from .generic_actions import ActionsMixin  # noqa: E402 - 위의 도우미(_err·_kind 등)를 그 모듈이 쓴다
 
 
-class GenericToolbox(ActionsMixin, FileDialogMixin):
+class GenericToolbox(ActionsMixin, FileDialogMixin, FindMixin):
     """화면 지도 없는 프로그램용 도구 모음. Toolbox와 같은 call()/에러 형식을 쓴다."""
 
     def __init__(self, log: ActionLog | None = None, approvals: Approvals | None = None, stop: StopSwitch | None = None):
@@ -446,6 +451,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         self.cur = 0  # 지금 조작 중인 창
         self.grant_until = 0.0
         self.shot: dict | None = None
+        self.found: dict | None = None  # 직전 win_find_text 결과(창·창 사각형·번호별 상자와 둘레 서명). 창을 바꾸면 비운다
         self.ctrls: dict[int, int] = {}
         self.wins: dict[int, int] = {}
         self.last_point: tuple[int, int] | None = None  # 직전 클릭의 화면 좌표
@@ -496,7 +502,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         self._changes = []
         self._act_end = (0.0, 0)
         self._steps_resume = None
-        self.shot, self.ctrls, self.wins, self.last_point = None, {}, {}, None
+        self.shot, self.ctrls, self.wins, self.last_point, self.found = None, {}, {}, None, None
         self._reset_items()
         self.uia.elems = {}  # 이전 창의 UIA 요소 번호는 버린다(다른 창의 요소를 누르지 않게)
         self.grant_until = 0.0
@@ -610,7 +616,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             res.setdefault("how", HOW)
         if outer and isinstance(res, dict):
             res.pop("_before", None)  # 기록용 값은 결과에 싣지 않는다
-        self.log.write(name, args, res, time.time() - t0)
+        self.log.write(name, args, log_view(res) if name == "win_find_text" else res, time.time() - t0)  # 화면 글자는 기록에 개수만
         return res
 
     # ------------------------------------------------------------ 예상하지 못한 창(5차 G23)
@@ -828,7 +834,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                   "wait": "win_wait", "read": "win_read"}
     STEP_NEED = {"type": [("text",)], "select": [("target", "control")], "click": [("target", "control")], "key": [("key",)],
                  "menu": [("path",)], "wait": [("text", "gone", "window", "control", "target")], "read": [("target", "control")]}
-    STEP_FORBID = {"click": ("x", "y")}  # 좌표 클릭은 목록에 넣지 않는다(그림을 보고 따로)
+    STEP_FORBID = {"click": ("x", "y", "found")}  # 좌표·찾은 글자 클릭은 목록에 넣지 않는다(그림을 보고 따로)
     STEP_ALONE = {"paste", "paste_image", "paste_rich", "paste_from", "file", "file_dialog", "dialog", "uia_do", "use_window", "window", "screenshot",
                   "scroll", "run", "code", "mouse"}
     STEP_LOCATORS = ("target", "control")
@@ -1291,7 +1297,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         if not h:
             return _err("not_found", "그 번호의 창이 없습니다. win_windows로 다시 확인하세요.")
         self.cur = h
-        self.shot, self.ctrls, self.last_point = None, {}, None
+        self.shot, self.ctrls, self.last_point, self.found = None, {}, None, None
         self.uia.elems = {}  # 이전 창의 UIA 요소 번호는 버린다
         return {"window": w.caption(h)}
 
@@ -1309,12 +1315,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                 return _err("screen_changed", "AI가 보고 좌표를 잡은 뒤 창 내용이 바뀌었습니다(스크롤·창 크기 변경 등). "
                             "win_screenshot으로 다시 찍고 그 그림의 좌표로 다시 하세요.")
         if region:
-            rx, ry, rw, rh = [float(v) for v in region]
-            if not s or s["hwnd"] != self.cur:
-                return _err("need_screenshot", "region은 직전 win_screenshot 그림의 좌표입니다. 먼저 전체 그림을 찍으세요.")
-            k = s["src_w"] / s["shown_w"]  # 직전 그림 → 창 픽셀
-            ox, oy = int(s["ox"] + rx * k), int(s["oy"] + ry * k)
-            cw, ch = max(1, int(rw * k)), max(1, int(rh * k))
+            ox, oy, cw, ch = self._region_px(region)  # win_find_text와 같은 계산
             cw, ch, part = w.crop(W, H, img, ox, oy, cw, ch)
             if cw <= 0 or ch <= 0:
                 return _err("bad_args", "region이 창 밖입니다.")
@@ -1358,8 +1359,10 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                 return w.screen_to_client(hwnd, px, py)
         return w.screen_to_client(hwnd, sx, sy)
 
-    def _resolve_point(self, control, x, y):
-        """control 또는 직전 그림 좌표 → 화면 좌표."""
+    def _resolve_point(self, control, x, y, found=None, label=""):
+        """control, 직전 그림 좌표, 또는 win_find_text가 찾은 자리(found) → 화면 좌표. 세 번째 값은 찾은 자리(found일 때만)."""
+        if found is not None:
+            return self._resolve_found(found, label)
         if control is not None:
             h = self._ctl(control)
             sx, sy, cw, ch = w.rect(h)
@@ -1379,8 +1382,11 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         return int(wx + px), int(wy + py), None
 
     def t_click(self, label: str = "", control=None, x=None, y=None, double: bool = False, real: bool = False,
-                approval=None, target=None, button: str = "left") -> dict:
+                approval=None, target=None, button: str = "left", found=None) -> dict:
         label = (label or "").strip()
+        fnd = None
+        if found is not None and (control is not None or x is not None or y is not None or (target is not None and str(target).strip())):
+            return _err("bad_args", "found(win_find_text 번호)는 target·control·x·y와 함께 쓰지 않습니다. 하나만 주세요.")
         button = "right" if str(button or "").lower() in ("right", "오른쪽") else "left"
         it = None
         asked = "" if target is None or control is not None else str(target).strip()
@@ -1396,9 +1402,13 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             sx, sy, cw, ch = w.rect(it.h)
             sx, sy = sx + cw // 2, sy + ch // 2
         else:
-            if not label:
-                return _err("bad_args", "좌표로 누를 때는 label(무엇을 누르는지)을 적어 주세요. 이름을 알면 target으로 누릅니다.")
-            sx, sy, _ = self._resolve_point(None, x, y)
+            if found is not None:
+                sx, sy, fnd = self._resolve_point(None, None, None, found=found, label=label)
+                label = label or fnd["text"]  # 비우면 찾은 글자가 이름(비슷한 글자 approx는 위에서 label을 꼭 받는다)
+            else:
+                if not label:
+                    return _err("bad_args", "좌표로 누를 때는 label(무엇을 누르는지)을 적어 주세요. 이름을 알면 target으로 누릅니다.")
+                sx, sy, _ = self._resolve_point(None, x, y)
         gate = self._session_gate(approval)
         if gate:
             return gate
@@ -1411,6 +1421,9 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             h, (cx, cy) = it.h, self._client_point(it.h, sx, sy)
         hit = self._hit(sx, sy, h) if it is None else None  # 좌표로 누를 때: 그 자리에 실제로 있는 것
         actual = [_caption_of(h), asked]
+        if fnd is not None:
+            # 인식한 글자, AI가 찾으려던 말(잘못 읽힌 '식제'가 '삭제'를 찾은 결과여도 걸리게), 맞은 글자 둘레의 줄 글자(짧게)도 위험 판단에 쓴다
+            actual += [fnd["text"][:40], (fnd.get("query") or "")[:40], fnd.get("ctx", "")]
         if it is not None:
             actual += self._live_names(it)
         elif hit and hit.get("via") == "uia" and hit["kind"] in DANGER_HIT_KINDS:
@@ -1471,6 +1484,8 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         elif hit:
             hit.pop("via", None)
             res["hit"] = hit
+        if fnd is not None:
+            res["found"] = {"n": int(found), "text": fnd["text"]}
         return self._after_click(before, res)
 
     def _key_target(self, control) -> tuple[int, bool]:
@@ -2336,7 +2351,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                 w.send(h, 0x0115 if vertical else 0x0114, 2 if direction in ("up", "left") else 3, 0)  # WM_V/HSCROLL 한 쪽
             res = {"scrolled": direction, "by": "scrollbar"}
         time.sleep(0.3)
-        self.shot, self.last_point = None, None  # 옛 그림 좌표로 누르지 않게
+        self.shot, self.last_point, self.found = None, None, None  # 옛 그림·글자 자리로 누르지 않게
         res["hint"] = "화면이 바뀌었으니 필요하면 win_screenshot·win_controls·win_uia_tree로 다시 확인하세요."
         return res
 

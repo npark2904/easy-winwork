@@ -109,6 +109,17 @@ def _generic_boxes(worker, hint: dict) -> tuple[list[dict], int]:
             boxes.append({"rect": [round(px - 14), round(py - 14), round(px + 14), round(py + 14)], "label": label or "클릭 위치"})
         except Exception:  # noqa: BLE001
             pass
+    elif hint.get("found") is not None:  # win_find_text로 찾은 글자(캡처 픽셀 상자)
+        try:
+            fd = g.found
+            it = fd["items"].get(int(hint["found"])) if fd and fd.get("hwnd") == g.cur else None
+            if it:
+                with w.dpi_aware():
+                    l, t, _, _ = w.screen_rect(g.cur)
+                bx, by, bw, bh = it["box"]
+                boxes.append({"rect": [l + bx, t + by, l + bx + bw, t + by + bh], "label": label or it["text"][:20]})
+        except Exception:  # noqa: BLE001
+            pass
     elif hint.get("window"):
         boxes.append({"rect": list(_phys(g.cur)), "label": label or "창"})
     return boxes, frame

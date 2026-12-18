@@ -124,7 +124,7 @@ NEVER = {"run_python", "web_run", "xl_run", "com_run", "xl_plan", "com_plan", "x
 # 공통 곁일이 받는 이름(허용 목록, 모든 창 종류가 붙은 연결 기준). 바꾸면 도구 분류 표(doc/specs/agent.md 5-5)도 고친다
 GENERAL = {"get_state", "read_field", "read_grid", "read_dialog", "list_options", "screenshot", "wait_for", "web_state", "web_snapshot",
            "web_outline", "web_read_blocks", "web_text", "web_wait", "web_screenshot", "web_blocks", "win_screenshot", "win_changes",
-           "win_state", "win_read", "win_find", "win_controls", "win_table", "win_uia_read", "win_uia_text", "win_uia_tree", "win_windows",
+           "win_state", "win_read", "win_find", "win_find_text", "win_controls", "win_table", "win_uia_read", "win_uia_text", "win_uia_tree", "win_windows",
            "win_scroll", "win_wait", "xl_state", "xl_read", "com_state", "read_material", "view_attachment",
            "set_field", "set_fields", "set_date", "select_option", "toggle", "lookup", "set_dialog_field", "click", "answer_dialog",
            "web_fill", "web_select", "web_check", "web_click", "web_press", "web_type", "web_mouse", "web_dialog", "web_do",

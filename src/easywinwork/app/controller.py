@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from PySide6.QtCore import (QBuffer, QByteArray, QIODevice, QObject, Property, Qt, QTimer, QUrl, Signal, Slot)
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QPainter
 
 from .choices import find_choices
 from ..agent import attach_store as S
@@ -46,7 +46,7 @@ from .wizard import SetupWizard
 TOOL_LABEL = {
     # 일반 창
     "win_state": "창 상태 보기", "win_screenshot": "화면 캡처", "win_controls": "화면 구성 보기", "win_read": "글 읽기",
-    "win_find": "이름으로 찾기", "win_table": "표 읽기", "win_paste_rich": "서식 붙여넣기", "win_paste_from": "다른 창에서 복사해 붙이기", "win_changes": "바꾼 값 기록 보기", "win_file_dialog": "파일 열기·저장", "win_do": "여러 동작 실행",
+    "win_find": "이름으로 찾기", "win_find_text": "화면 글자 찾기", "win_table": "표 읽기", "win_paste_rich": "서식 붙여넣기", "win_paste_from": "다른 창에서 복사해 붙이기", "win_changes": "바꾼 값 기록 보기", "win_file_dialog": "파일 열기·저장", "win_do": "여러 동작 실행",
     "win_windows": "창 목록 보기", "win_use_window": "창 바꾸기", "win_set_text": "글 입력", "win_select": "목록 선택",
     "win_check": "체크 바꾸기", "win_click": "클릭", "win_type": "글자 치기", "win_key": "키 누르기", "win_menu": "메뉴 고르기",
     "win_scroll": "스크롤", "win_wait": "기다리는 중", "win_uia_tree": "화면 요소 보기", "win_uia_read": "글 읽기",
@@ -71,6 +71,7 @@ TOOL_LABEL = {
 WRITE_TOOLS = {"set_field", "set_fields", "select_option", "toggle", "set_date", "lookup", "click",
                "set_dialog_field", "answer_dialog", "open_screen"}
 MAX_IMG_SIDE = 1568
+SHRINK_TO_JPEG_BYTES = 3 * 1024 * 1024  # 이보다 큰 그림 파일은 JPEG로 바꿔 보낸다(보내기 상한 4.5MB 아래로)
 _apps_cache: dict = {}
 
 
@@ -119,11 +120,23 @@ def _qimage_loader(path: str) -> tuple[str, bytes]:
 
 
 def _qimage_shrink(mime: str, data: bytes) -> tuple[str, bytes]:
-    """스캔 PDF 쪽 그림을 AI에 보내기 좋게 줄인다(긴 변 1568px 이하). 이미 작으면 그대로."""
+    """첨부 그림·PDF 쪽 그림을 AI에 보내기 좋게 줄인다(긴 변 1568px 이하). 이미 작으면 그대로.
+    크기는 작아도 파일이 큰 그림(사진·컬러 스캔 쪽의 PNG)은 보낼 수 있는 상한(4.5MB)을 넘지 않게 JPEG로 바꾼다."""
     img = QImage.fromData(data)
-    if img.isNull() or max(img.width(), img.height()) <= MAX_IMG_SIDE:
+    if img.isNull():
         return mime, data
-    img = img.scaled(MAX_IMG_SIDE, MAX_IMG_SIDE, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    if max(img.width(), img.height()) <= MAX_IMG_SIDE:
+        if len(data) <= SHRINK_TO_JPEG_BYTES:
+            return mime, data
+    else:
+        img = img.scaled(MAX_IMG_SIDE, MAX_IMG_SIDE, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    if img.hasAlphaChannel():  # 투명 바탕은 JPEG에서 검게 되므로 흰 바탕에 얹는다
+        flat = QImage(img.size(), QImage.Format.Format_RGB32)
+        flat.fill(Qt.GlobalColor.white)
+        p = QPainter(flat)
+        p.drawImage(0, 0, img)
+        p.end()
+        img = flat
     ba = QByteArray()
     buf = QBuffer(ba)
     buf.open(QIODevice.OpenModeFlag.WriteOnly)

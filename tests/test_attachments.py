@@ -147,6 +147,7 @@ def test_scanned_pdf_preview_and_view_attachment_images(tmp_path):
     pr = A.prepare(A.check(p))
     assert pr.preview_image and pr.preview_image[0] == "image/jpeg"  # 첫 쪽이 스캔이면 칩 미리보기 그림
     store = AttachmentStore(tmp_path / "w")
+    store.render_pdf = False  # 쪽 그리기(15번)를 끄고 물러나는 길(쪽에 든 스캔 그림 꺼내기)을 시험한다
     it = store.add(A.check(p))
     assert "4쪽" in it.meta and "Receipt" not in it.meta  # 목록에는 내용이 없다
     text, imgs = store.view(1, [1, 2, 3, 4])
@@ -168,12 +169,14 @@ def test_view_limits_and_unsupported_filter(tmp_path):
     j = _jpeg_bytes(50, 50)
     (tmp_path / "many.pdf").write_bytes(build_pdf([{"image": ("jpeg", 50, 50, j)} for _ in range(S.MAX_VIEW_PAGES + 3)]))
     store = S.AttachmentStore(tmp_path / "w")
+    store.render_pdf = False  # 물러나는 길 시험(쪽 그리기는 test_15_pdf_pages)
     store.add(A.check(tmp_path / "many.pdf"))
     _, imgs = store.view(1, list(range(1, 9)))
     assert len(imgs) == S.MAX_VIEW_PAGES  # 한 번에 볼 수 있는 쪽 수 상한
     bad = build_pdf([{"image": ("jpeg", 50, 50, j)}]).replace(b"/DCTDecode", b"/CCITTFaxDecode")
     (tmp_path / "ccitt.pdf").write_bytes(bad)
     store2 = S.AttachmentStore(tmp_path / "w2")
+    store2.render_pdf = False
     store2.add(A.check(tmp_path / "ccitt.pdf"))
     text, imgs = store2.view(1)
     assert imgs == [] and "지원하지 않는 그림 방식" in text

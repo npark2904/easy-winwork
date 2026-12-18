@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import attachments as A
 from . import docpics
+from . import pdfpages
 
 MAX_UNCOMPRESSED = 600 * 1024 * 1024  # 압축을 풀었을 때 합계 상한(넘으면 내용 확인 생략 + 경고)
 MAX_XML_FOR_LIST = 2 * 1024 * 1024  # 목록을 만들려고 통째로 읽는 XML 크기 상한(workbook.xml 등)
@@ -83,6 +84,8 @@ class AttachmentStore:
         self.items: list[StoredAtt] = []
         self._lock = threading.Lock()
         self.shrinker = None  # (mime, bytes) -> (mime, bytes): 큰 그림을 AI에 보내기 좋게 줄이는 함수(GUI가 지정)
+        self.runner = None    # 제한 실행기(PythonRunner): PDF 쪽 그리기를 격리해서 돌린다. 세션이 지정하고, 없으면 처음 쓸 때 이 작업 폴더로 만든다
+        self.render_pdf = True  # False면 PDF 쪽을 그리지 않고 쪽에 든 스캔 그림만 꺼낸다(시험·진단용)
         self.to_png = None    # (bytes) -> bytes: bmp·tif·ico·svg 같은 그림을 PNG로 바꾸는 함수(GUI가 지정, Qt). 없으면 앱 밖이라 바꿀 수 없다고 알린다
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "out").mkdir(exist_ok=True)
@@ -245,30 +248,118 @@ class AttachmentStore:
     def _view_pdf_or_other(self, it: StoredAtt, pages: list[int] | None) -> tuple[str, list[tuple[str, str]]]:
         no = it.no
         if it.kind == "pdf":
-            from pypdf import PdfReader
-
-            reader = PdfReader(str(it.path), strict=False)
-            total = len(reader.pages)
-            want = [p for p in (pages or [1]) if 1 <= p <= total][:MAX_VIEW_PAGES]
-            if not want:
-                return "쪽 번호가 범위 밖입니다(전체 %d쪽)." % total, []
-            imgs, notes = [], []
-            for p in want:
-                img, why = A.scan_image_of_page(reader.pages[p - 1])
-                if img is not None and self.shrinker:
-                    try:
-                        img = self.shrinker(*img)
-                    except Exception:  # noqa: BLE001
-                        pass
-                if img is None:
-                    notes.append("%d쪽: 그림으로 꺼낼 수 없음(%s). 글자 쪽이면 run_python과 pypdf로 읽으세요." % (p, why))
-                elif len(img[1]) > MAX_VIEW_BYTES:
-                    notes.append("%d쪽: 그림이 너무 큼" % p)
-                else:
-                    imgs.append((img[0], base64.b64encode(img[1]).decode("ascii")))
-                    notes.append("%d쪽: 그림 첨부됨" % p)
-            return "첨부%d PDF — %s" % (no, "; ".join(notes)), imgs
+            return self._view_pdf(it, pages)
         return "첨부%d은(는) 그림으로 볼 수 없는 형식입니다. run_python으로 읽으세요." % no, []
+
+    def _pdf_runner(self):
+        if self.runner is None:
+            from .pyrun import PythonRunner
+
+            self.runner = PythonRunner(self.root)
+        return self.runner
+
+    def _view_pdf(self, it: StoredAtt, pages: list[int] | None) -> tuple[str, list[tuple[str, str]]]:
+        """PDF 쪽을 그림으로: 격리 실행기에서 PDFium으로 쪽을 그대로 그린다(도표·벡터·스캔 모두). 못 하면 쪽에 든 스캔 그림만 꺼낸다."""
+        no = it.no
+        req: list[int] = []
+        for p in pages or [1]:
+            if p not in req:
+                req.append(p)
+        head: list[str] = []
+        if len(req) > MAX_VIEW_PAGES:
+            head.append("한 번에 %d쪽까지라 앞 %d쪽만 봅니다. 나머지는 다시 부르세요." % (MAX_VIEW_PAGES, MAX_VIEW_PAGES))
+            req = req[:MAX_VIEW_PAGES]
+        r = None
+        if self.render_pdf:
+            r = pdfpages.render_pages(self._pdf_runner(), it.stored, self.root, no, [p for p in req if p >= 1])
+        if r is not None and r.fatal == "password":
+            return "첨부%d PDF — 암호가 걸려 있어 볼 수 없습니다. 사용자에게 암호를 푼 파일을 달라고 하세요." % no, []
+        if r is not None and r.fatal:
+            head.append("쪽을 그대로 그리지 못해(%s) 쪽에 든 스캔 그림만 꺼냅니다." % r.detail)
+            r = None
+        if r is None:
+            return self._view_pdf_scan(it, req, head)
+        total = r.total or 0
+        valid = [p for p in req if 1 <= p <= total]
+        if not valid:
+            return "쪽 번호가 범위 밖입니다(전체 %d쪽)." % total, []
+        gone = [p for p in req if p not in valid]
+        if gone:
+            head.append("쪽 번호가 범위 밖입니다(전체 %d쪽): %s" % (total, ", ".join(map(str, gone))))
+        imgs: list[tuple[str, str]] = []
+        notes: list[str] = []
+        scan_reader = None
+        for p in valid:
+            info = r.pages.get(p)
+            if info is None:  # 이 쪽만 그리지 못함: 쪽에 든 스캔 그림이 있으면 그것으로
+                why = {"extreme": "쪽 모양이 너무 길쭉함", "empty": "쪽 크기가 없음"}.get(r.page_errors.get(p, ""), "그리지 못함")
+                if scan_reader is None:
+                    scan_reader = _open_pdf_reader(it.path)
+                img = None
+                if scan_reader is not None:
+                    try:
+                        img, _ = A.scan_image_of_page(scan_reader.pages[p - 1])
+                    except Exception:  # noqa: BLE001
+                        img = None
+                self._add_scan_note(p, img, "그림으로 그리지 못함(%s)" % why, imgs, notes, "(이 쪽은 그리지 못함: %s)" % why)
+                continue
+            saved = self.root / info["file"]
+            try:
+                data = saved.read_bytes()
+            except OSError:
+                notes.append("%d쪽: 그린 그림 파일을 읽지 못함" % p)
+                continue
+            mime, small = self._shrunk("png", data)
+            rel = Path(info["file"]).as_posix()
+            if len(small) > MAX_VIEW_BYTES:
+                notes.append("%d쪽: 그림이 너무 커서(%.1fMB) 보여 주지 못함(파일은 작업 폴더 %s에 둠)" % (p, len(small) / 1048576, rel))
+                continue
+            imgs.append((mime, base64.b64encode(small).decode("ascii")))
+            notes.append("%d쪽: 그림 보냄(%d×%d) — 작업 폴더 %s (붙이기 도구의 그림 이름으로 줄 수 있음)" % (p, info["w"], info["h"], rel))
+        return "첨부%d PDF(전체 %d쪽)\n%s" % (no, total, "\n".join(head + notes)), imgs
+
+    def _add_scan_note(self, p: int, img, why: str, imgs: list, notes: list, ok_note: str = "") -> None:
+        if img is not None and self.shrinker:
+            try:
+                img = self.shrinker(*img)
+            except Exception:  # noqa: BLE001
+                pass
+        if img is None:
+            notes.append("%d쪽: %s. 글자 쪽이면 run_python과 pypdf로 읽으세요." % (p, why))
+        elif len(img[1]) > MAX_VIEW_BYTES:
+            notes.append("%d쪽: 그림이 너무 큼" % p)
+        else:
+            imgs.append((img[0], base64.b64encode(img[1]).decode("ascii")))
+            notes.append("%d쪽: 쪽에 든 스캔 그림 첨부됨%s" % (p, ok_note))
+
+    def _view_pdf_scan(self, it: StoredAtt, req: list[int], head: list[str]) -> tuple[str, list[tuple[str, str]]]:
+        """물러나는 길: 쪽에 든 스캔 그림(JPEG·Flate)만 pypdf로 꺼낸다."""
+        reader = _open_pdf_reader(it.path)
+        if reader is None:
+            return "첨부%d PDF\n%s" % (it.no, "\n".join(head + ["열 수 없습니다(깨졌거나 암호가 걸림)."])), []
+        total = len(reader.pages)
+        want = [p for p in req if 1 <= p <= total]
+        if not want:
+            return "쪽 번호가 범위 밖입니다(전체 %d쪽)." % total, []
+        imgs: list[tuple[str, str]] = []
+        notes: list[str] = []
+        for p in want:
+            img, why = A.scan_image_of_page(reader.pages[p - 1])
+            self._add_scan_note(p, img, "그림으로 꺼낼 수 없음(%s)" % why, imgs, notes)
+        return "첨부%d PDF\n%s" % (it.no, "\n".join(head + notes)), imgs
+
+
+def _open_pdf_reader(path: Path):
+    try:
+        from pypdf import PdfReader
+
+        r = PdfReader(str(path), strict=False)
+        if r.is_encrypted:
+            return None
+        len(r.pages)
+        return r
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # ---------------------------------------------------------------------------------------------- 목록 정보
@@ -518,7 +609,8 @@ def _describe_pdf(p: Path) -> str:
             sample = 0
             for page in list(r.pages)[:3]:
                 sample += len((page.extract_text() or "").strip())
-            layer = "글자 층 있음" if sample >= 5 else "글자 층 없음(스캔본일 수 있음 — view_attachment로 그림을 보세요)"
+            layer = ("글자 층 있음 — 글은 run_python으로 읽고, 도표·그림·스캔 쪽은 view_attachment(pages)로 봅니다" if sample >= 5 else
+                     "글자 층 없음(스캔본일 수 있음 — view_attachment(pages)로 쪽 그림을 보세요)")
             box["s"] = "%d쪽, %s" % (n, layer)
         except Exception as e:  # noqa: BLE001
             box["s"] = "(PDF 정보를 읽지 못함: %s)" % type(e).__name__

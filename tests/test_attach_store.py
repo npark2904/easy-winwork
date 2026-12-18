@@ -155,6 +155,7 @@ def test_view_pdf_without_scan_image_explains(store, tmp_path):
     p = tmp_path / "t.pdf"
     p.write_bytes(_pdf("only text"))
     store.add(A.check(p))
+    store.render_pdf = False  # 물러나는 길(쪽에 든 스캔 그림 꺼내기): 글자만 있는 쪽은 꺼낼 그림이 없다
     text, imgs = store.view(1, [1, 7])
     assert imgs == [] and "그림으로 꺼낼 수 없음" in text
 

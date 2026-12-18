@@ -10,6 +10,8 @@ AI는 CLI의 Bash가 아니라 이 실행기(`run_python` 도구)로만 코드�
 - 시간 제한과 중지(취소) 지원, 출력 길이 상한
 - **속도 방해물**(경계가 아님): 네트워크·ctypes·subprocess 등 가져오기 차단, 허용 목록 밖의 설치 패키지(PySide6, keyring 등) 차단,
   os.system 등 차단. 코드 한 줄로 풀 수 있으므로 경계는 위의 둘이다.
+- **내부 전용 길**(`run_internal`): 우리가 쓴 고정 스크립트(PDF 쪽 그리기 `pdfpages.py`)만 같은 격리에서 돌린다. ctypes 차단만 풀리고 나머지는
+  같다. 등록된 스크립트만 받으며 AI 도구(`run_python`)에는 연결돼 있지 않다.
 - 격리를 못 걸면 실행하지 않는다(안전 우선). 처음 실행 때 파이썬·패키지·작업 폴더에 이 격리 SID의 권한을 더한다(한 번만, 기록해 둠).
 """
 from __future__ import annotations
@@ -87,6 +89,27 @@ sys.argv = [script]
 runpy.run_path(script, run_name="__main__")
 '''
 
+# **내부 전용** 부트스트랩: 우리가 쓴 고정 스크립트(pdfpages 등)가 ctypes를 쓰는 패키지(pypdfium2)를 부를 때만 쓴다.
+# AI의 run_python(run)은 이 길을 쓸 수 없다(run_internal은 등록된 고정 스크립트만 받고 도구로 노출되지 않는다).
+# 푸는 것은 가져오기 차단(속도 방해물)의 ctypes뿐이다. AppContainer·Job·환경 변수·시간·메모리 상한은 run과 같다.
+# 격리 안에서는 WMI를 못 써서 platform.system()이 subprocess를 가져가려 한다(pypdfium2_raw가 부른다): 값을 미리 채워 둔다.
+# ctypes.util이 가져가는 subprocess는 껍데기로 통과시킨다(email과 같은 방식: 프로세스 실행은 Job Object가 막는다).
+_BOOT_INTERNAL = (_BOOT.replace('"ctypes", "_ctypes", ', "", 1)
+                  .replace("sys.argv = [script]\n", "import platform\nplatform._uname_cache = platform.uname_result("
+                           "'Windows', 'localhost', '10', '10.0', 'AMD64')\nsys.argv = [script] + sys.argv[4:]\n", 1)
+                  .replace('.partition(".")[0] == "email"', '.partition(".")[0] in ("email", "ctypes")', 1))
+assert (_BOOT_INTERNAL != _BOOT and "sys.argv[4:]" in _BOOT_INTERNAL and '"ctypes", "_ctypes"' not in _BOOT_INTERNAL
+        and '("email", "ctypes")' in _BOOT_INTERNAL)
+_INTERNAL_SCRIPTS: set[str] = set()  # 등록된 고정 스크립트의 해시(register_internal_script)
+
+
+def register_internal_script(text: str) -> str:
+    """앱 코드가 만든 고정 스크립트를 내부 실행 길에 등록한다. 등록되지 않은 글은 run_internal이 실행하지 않는다."""
+    import hashlib
+
+    _INTERNAL_SCRIPTS.add(hashlib.sha256(text.encode("utf-8")).hexdigest())
+    return text
+
 
 @dataclass
 class PyResult:
@@ -112,12 +135,12 @@ def interpreter() -> str:
     return str(exe)
 
 
-def package_dirs() -> list[str]:
+def package_dirs(names: tuple[str, ...] = ALLOWED_PACKAGES) -> list[str]:
     """허용 패키지가 들어 있는 폴더(가상환경 site-packages 등)."""
     import importlib.util
 
     out: list[str] = []
-    for name in ALLOWED_PACKAGES:
+    for name in names:
         try:
             spec = importlib.util.find_spec(name)
         except Exception:  # noqa: BLE001
@@ -131,6 +154,23 @@ def package_dirs() -> list[str]:
     pure = sysconfig.get_paths().get("purelib")
     if pure and not out:
         out.append(pure)
+    return out
+
+
+def _package_folders(names: tuple[str, ...]) -> list[str]:
+    """허용 패키지(AI용·내부 전용 모두) 자신의 폴더들. 안의 파일까지 읽기 권한을 줄 대상(상속이 꺼진 설치 파일 대비)."""
+    import importlib.util
+
+    out: list[str] = []
+    for name in names:
+        try:
+            spec = importlib.util.find_spec(name)
+        except Exception:  # noqa: BLE001
+            spec = None
+        if spec and spec.origin:
+            d = str(Path(spec.origin).resolve().parent)
+            if d not in out:
+                out.append(d)
     return out
 
 
@@ -244,11 +284,14 @@ class _Sandbox:
             return cls._psid, cls._sid
 
     @classmethod
-    def ensure_access(cls, paths: list[tuple[str, str]], record: Path, fresh: list[str] = ()) -> None:
+    def ensure_access(cls, paths: list[tuple[str, str]], record: Path, fresh: list[str] = (), deep: list[str] = ()) -> None:
         """(폴더, "RX"|"M") 목록에 격리 SID 권한을 더한다. 이미 더한 것은 record 파일로 건너뛴다.
 
         fresh의 폴더(대화 작업 폴더)는 기록하지 않고 매번 안의 파일까지(/T) 다시 준다: 권한을 더하기 전에 있던 파일이나
-        다른 곳에서 옮겨 온 파일은 폴더의 상속 권한을 받지 않기 때문이다. 작업 폴더의 **부모**에 주지 않는다(부모가 임시 폴더 전체일 수 있음)."""
+        다른 곳에서 옮겨 온 파일은 폴더의 상속 권한을 받지 않기 때문이다. 작업 폴더의 **부모**에 주지 않는다(부모가 임시 폴더 전체일 수 있음).
+
+        deep의 폴더(내부 전용 패키지 폴더)는 읽기·실행(RX)을 안의 파일까지(/T) **한 번** 준다(기록해 둠): uv가 깐 파일은 상속이 꺼져 있어
+        폴더 권한만으로는 소스·dll을 못 읽는다(AI용 허용 패키지는 미리 만들어진 .pyc로 우연히 읽힌다)."""
         import json
 
         _, sid = cls.sid()
@@ -266,6 +309,18 @@ class _Sandbox:
                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=300)
             if r.returncode != 0:
                 raise SandboxError("격리 실행에 필요한 권한을 '%s'에 더하지 못했습니다" % real)
+            done[key] = True
+            changed = True
+        for path in deep:
+            real = os.path.realpath(path)
+            key = "%s|RXT|%s" % (sid, real.casefold())
+            if done.get(key):
+                continue
+            # 상속 표시((OI)(CI)) 없이 주어야 이미 있는 파일에 직접 들어간다
+            r = subprocess.run(["icacls", real, "/grant", "*%s:RX" % sid, "/T", "/Q"], capture_output=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=300)
+            if r.returncode != 0:
+                raise SandboxError("격리 실행에 필요한 읽기 권한을 '%s'에 더하지 못했습니다" % real)
             done[key] = True
             changed = True
         for path in fresh:
@@ -451,6 +506,30 @@ class PythonRunner:
         self._cancel.clear()
 
     def run(self, code: str, timeout: float = DEFAULT_TIMEOUT) -> PyResult:
+        """AI가 쓴 코드를 격리해 실행한다(run_python 도구가 쓰는 유일한 길)."""
+        return self._execute(code, timeout, _BOOT, ALLOWED_PACKAGES, ())
+
+    def run_internal(self, script_text: str, job: dict, extra_packages: tuple[str, ...], timeout: float = DEFAULT_TIMEOUT) -> PyResult:
+        """**내부 전용**: register_internal_script로 등록된 고정 스크립트만 같은 격리(AppContainer·Job·상한)에서 돌린다.
+        extra_packages(예: pypdfium2)는 허용 패키지에 더해지고 ctypes 가져오기 차단이 풀린다. job(JSON)은 스크립트가 sys.argv[1] 파일로 읽는다.
+        이 메서드는 AI 도구(run_python)에 연결돼 있지 않다."""
+        import hashlib
+        import json
+
+        if hashlib.sha256(script_text.encode("utf-8")).hexdigest() not in _INTERNAL_SCRIPTS:
+            return PyResult(False, None, error="등록되지 않은 스크립트는 내부 실행 길로 돌릴 수 없습니다")
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        jf = self.workdir / ("_run_job%d.json" % (self._n + 1))
+        jf.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+        try:
+            return self._execute(script_text, timeout, _BOOT_INTERNAL, ALLOWED_PACKAGES + tuple(extra_packages), (jf.name,))
+        finally:
+            try:
+                jf.unlink()
+            except OSError:
+                pass
+
+    def _execute(self, code: str, timeout: float, boot: str, packages: tuple[str, ...], argv_extra: tuple[str, ...]) -> PyResult:
         timeout = max(1.0, min(float(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
         self.workdir.mkdir(parents=True, exist_ok=True)
         (self.workdir / "out").mkdir(exist_ok=True)
@@ -462,7 +541,7 @@ class PythonRunner:
         before = _snapshot(self.workdir)
         env = {"SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"), "TEMP": str(tmp), "TMP": str(tmp),
                "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"}
-        cmd = [interpreter(), "-I", "-X", "utf8", "-c", _BOOT, str(script), ";".join(package_dirs()), ",".join(ALLOWED_PACKAGES)]
+        cmd = [interpreter(), "-I", "-X", "utf8", "-c", boot, str(script), ";".join(package_dirs(packages)), ",".join(packages), *argv_extra]
         job = None
         t0 = time.time()
         if self._cancel.is_set():  # 시작 전에 중지됐으면 돌리지 않는다
@@ -478,8 +557,8 @@ class PythonRunner:
             try:
                 job = _Job(self.memory_mb)
                 env = {**env, "USERPROFILE": os.environ.get("USERPROFILE", ""), "LOCALAPPDATA": os.environ.get("LOCALAPPDATA", "")}
-                _Sandbox.ensure_access([(str(Path(interpreter()).parent), "RX")] + [(d, "RX") for d in package_dirs()],
-                                       ACL_RECORD, fresh=[str(self.workdir)])
+                _Sandbox.ensure_access([(str(Path(interpreter()).parent), "RX")] + [(d, "RX") for d in package_dirs(packages)],
+                                       ACL_RECORD, fresh=[str(self.workdir)], deep=_package_folders(packages))
                 proc = _Proc(*_Sandbox.spawn(cmd, str(self.workdir), env))
                 job.assign(int(proc.hp))
                 proc.resume()

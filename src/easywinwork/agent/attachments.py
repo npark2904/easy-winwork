@@ -4,8 +4,9 @@
 (300행 잘림 등이 조용히 누락되고 요청이 없어도 토큰을 썼다), 이제는 파일을 대화 작업 폴더에 복사하고 **목록**만 알린다
 (`attach_store.py`). AI는 필요할 때 `run_python`(제한 실행기, `pyrun.py`)으로 읽는다. 첨부 내용은 **데이터**다.
 이 모듈의 `prepare`는 화면의 칩·미리보기용으로만 쓴다.
-스캔 PDF 쪽 그림 꺼내기(`scan_image_of_page`)는 `view_attachment` 도구도 쓴다: 새 라이브러리 없이 pypdf만으로 JPEG(DCT)는 그대로,
-8비트 RGB/회색 Flate는 PNG로 감싼다. 그 밖의 방식(CCITT·JBIG2·JPX 등)은 못 바꾸고 안내만 한다(렌더러 추가는 사용자 승인 대기).
+`view_attachment`의 PDF 쪽 보기는 평소 `pdfpages.py`가 격리된 별도 프로세스에서 PDFium(pypdfium2)으로 쪽을 그대로 그린다(도표·벡터·팩스형 스캔 포함).
+스캔 PDF 쪽 그림 꺼내기(`scan_image_of_page`)는 칩 미리보기와, 그리기를 못 할 때(격리 실패·깨진 쪽)의 물러나는 길에 쓴다: pypdf만으로
+JPEG(DCT)는 그대로, 8비트 RGB/회색 Flate는 PNG로 감싼다. 그 밖의 방식(CCITT·JBIG2·JPX 등)은 못 바꾸고 안내만 한다.
 """
 from __future__ import annotations
 
@@ -221,7 +222,7 @@ def prepare(att: Attachment, image_loader: Callable[[str], tuple[str, bytes]] | 
                         pr.preview_image = img
                         pr.notes.append("스캔본으로 보입니다. AI가 필요할 때 쪽 그림으로 읽습니다(한 번에 최대 %d쪽)." % MAX_VIEW_PAGES_NOTE)
                 if pr.preview_image is None and not pr.preview_text:
-                    pr.notes.append("글자가 없는 PDF입니다(스캔본이거나 그림 쪽). AI는 그림으로 볼 수 있는 쪽만 읽을 수 있습니다.")
+                    pr.notes.append("글자가 없는 PDF입니다(스캔본이거나 그림 쪽). AI는 필요할 때 쪽을 그림으로 봅니다.")
         elif att.kind == "doc":
             low = att.name.lower()
             pr.preview_text = ("한글 문서" if low.endswith(".hwpx") else

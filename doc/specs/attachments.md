@@ -87,6 +87,7 @@
 | `m7q-3.html` … | 실행층(서식째 옮기기, G15) | `web_read_blocks(as_file=true)`로 읽은 서식 글. AI에게는 이름만 주고 붙이기 도구가 이름으로 가져다 쓴다 |
 | `downloads/`, `pictures/`, `excel-backups/` | 웹 받기·그림 가져오기·엑셀 사본 | 각 도구 설명([tools.md](tools.md)). **웹 편집기에 그림으로 넣을 때(5차 G25)**: 실행층은 `web_grab_image`가 받은 그림의 경로와 내용(지문)을 그 대화 동안 기억한다. 그 그림은 첫 조작 승인만으로 넣고, 그 밖의 작업 폴더 파일(첨부 사본, `downloads/`·`exports/`·`out/`의 파일, 이름만 `pictures/`로 옮기거나 내용을 바꾼 파일)은 파일 올리기처럼 넣을 때마다 승인을 받는다([WEB_BROWSER.md](../WEB_BROWSER.md) '그림 파일 함께 넣기') |
 | `pictures/att<N>/pic<그림번호>.<확장자>` | `view_attachment`(문서 속 그림 보기, 10장) | 첨부 N의 문서에서 꺼내 본 그림. EMF·WMF·bmp·tif·svg는 PNG 파일로 남는다. 붙이기·넣기 도구가 이 이름을 그대로 받는다 |
+| `pages/att<N>/p<쪽>.png` | `view_attachment`(PDF 쪽 보기, 10장) | 첨부 N의 PDF에서 그려 본 쪽. 붙이기·넣기 도구가 이 이름을 그대로 받는다 |
 | `att<N>_files/` | 첨부 html(10장) | 첨부한 html 옆 폴더의 그림 파일(상대 경로)을 첨부할 때 옮긴 사본 |
 | `exports/` | 일반 창의 저장 대화상자(`win_file_dialog` save, 5차 G19) | 프로그램의 내보내기로 쓴 파일. 실행층이 이 폴더를 정하고 같은 이름이 있으면 번호를 붙여 덮어쓰지 않는다. AI는 `run_python`으로 `exports/이름`을 읽는다. 가져오기(open)는 이 폴더를 포함해 작업 폴더 안의 어느 파일이든 쓸 수 있다([tools.md](tools.md) '파일로 주고받기') |
 | (작업 폴더 **밖**) `<작업 폴더 이름>.editbackup/` | 실행층(편집 전 백업, 4차 F9) | AI가 웹 탭을 처음 바꾸기 직전의 글쓰기 영역(HTML·글·주소·탭 제목). 대화마다 최근 5개. **작업 폴더 안에 두지 않는다**: 실행기(`run_python`)와 `web_upload`가 닿지 않게(AI 코드가 백업을 고쳐 되돌리기를 속이지 못하게). 작업 폴더를 지울 때 같이 지운다. 화면의 [보기]·[복사]·[자동 되돌리기]가 쓰고 AI에게는 이름만 준다([WEB_BROWSER.md](../WEB_BROWSER.md) '편집 전 백업') |
@@ -100,6 +101,13 @@
 **받는 형식**: 그림 파일은 png·jpg·gif·webp·bmp·tif·tiff·ico·svg(따로 된 emf·wmf 파일, HEIC는 받지 않는다). 문서는 xlsx·docx·pptx·hwpx에 **html·htm·mht·mhtml**이 더해졌다(종류 '문서'). 옛 형식은 그대로 바꿔 읽는다.
 
 **그림 파일 보기**: 내용 앞부분으로 형식을 알아내(확장자는 믿지 않는다) AI가 받는 형식(png·jpeg·gif·webp)이면 그대로, 아니면 **항상 PNG로 바꿔** 보여 준다(앱이 넣는 `AttachmentStore.to_png` = Qt 그림 읽기, svg는 `svgpng.render_png`, 가로×세로 1억 화소 상한). 앱 밖(시험·콘솔)에서 변환 함수가 없으면 그렇다고 알린다. 그 뒤 긴 변 1568px·4.5MB 이하로 줄인다(`shrinker`).
+
+**PDF 쪽 보기** (`view_attachment(att, pages=[…])`, 코드 `agent/pdfpages.py`·`attach_store._view_pdf`): 요청한 쪽(1부터, 한 번에 최대 5쪽)을 **PDFium(pypdfium2)으로 쪽 그대로 그려** 보여 준다. 글자 있는 PDF 속 도표·벡터 그림, 팩스형(CCITT)·JBIG2·JPX·팔레트 색 스캔도 보인다. 글은 `run_python`(pypdf)으로 읽고, 도표·그림·스캔 쪽은 이 도구로 본다(목록 정보도 그렇게 안내한다).
+- **격리**: 첨부 PDF는 믿을 수 없는 파일이고 PDFium은 C 코드라 **앱 프로세스 안에서 그리지 않는다.** 우리가 쓴 고정 스크립트를 `run_python`과 같은 격리(AppContainer + Job Object: 네트워크·작업 폴더 밖 파일·자식 프로세스·클립보드 차단, 메모리 1.5GB·시간 30초 상한, 키 없는 환경)에서 돌린다. 이 길은 `PythonRunner.run_internal`이다: **등록된 고정 스크립트만** 받고(`register_internal_script` 해시), 도구로 노출되지 않으며, AI의 `run_python`에는 `pypdfium2`가 허용 패키지에 없어 가져오기도 막힌다. 내부 길에서만 풀리는 것은 가져오기 차단(속도 방해물) 중 `ctypes`뿐이고(pypdfium2가 PDFium dll을 부르는 데 필요), AppContainer·Job·환경 변수·시간·메모리 상한은 같다. 처음 쓸 때 pypdfium2 패키지 폴더(`pypdfium2`·`pypdfium2_raw`·`pypdfium2_cfg`)에 격리 SID의 읽기·실행 권한을 안의 파일까지 한 번 더한다(uv가 깐 파일은 상속이 꺼져 있어 폴더 권한만으로는 소스·dll을 못 읽는다).
+- **입출력**: 입력은 작업 폴더의 첨부 사본, 출력은 `pages/att<N>/p<쪽>.png`(결과 글에 경로가 있어 붙이기 도구에 그림 이름으로 줄 수 있음). 격리 프로세스는 쪽 수·크기·오류 코드만 출력하고 쪽 글자 내용은 싣지 않는다.
+- **크기**: 쪽마다 긴 변 1568px(앱의 AI 전송 상한과 같아 다시 줄이지 않는다), 한 쪽 가로×세로 400만 화소 상한(넘으면 배율을 낮춤), 흰 바탕, 주석·양식 칸도 그린다. PNG는 표준 라이브러리 `zlib`로 직접 쓴다(Pillow·numpy 없음). A4·Letter 한 쪽은 약 1,210×1,568px로 대략 2,500토큰(가로×세로÷750). 앱이 줄이기 함수를 한 번 더 거치고 4.5MB를 넘으면 그 쪽은 못 보내고 파일 경로만 알린다.
+- **실패와 물러나기**: 암호가 걸린 PDF는 "암호가 걸려 있어 볼 수 없습니다"로 끝낸다(물러나지 않음). 격리를 못 걸었거나 시간(30초)을 넘겼거나 사용자가 중지했거나 PDF가 깨졌거나 엔진을 쓸 수 없으면 한 줄 이유를 알리고 **기존 스캔 JPEG 꺼내기**(`attachments.scan_image_of_page`, pypdf)로 물러난다. 한 쪽만 못 그리면 그 쪽만 그 방식으로. 쪽 번호가 범위 밖이면 전체 쪽 수와 함께 알린다. `AttachmentStore.render_pdf=False`는 그리기를 끄는 시험·진단용 스위치다.
+- 한계: 글꼴이 없는 PDF는 글자가 빈칸으로 그려질 수 있다. 쪽마다 새로 그려 같은 쪽을 다시 부르면 다시 그린다. 실제 업무 PDF(스캔·도면)로는 확인하지 못했다(시험은 코드로 만든 색 사각형 PDF).
 
 **문서 속 그림 보기**: `view_attachment(att)`는 목록(그림N 번호, 문서 안 파일 이름, 형식, 가로×세로, 크기, 위치)과 앞 5장, `pictures=[번호…]`는 그 그림들(최대 5장)을 준다. 오피스는 필요 없다(압축 파일 속 XML과 관계 파일 `_rels`를 읽는다).
 | 문서 | 위치로 알려 주는 것 |

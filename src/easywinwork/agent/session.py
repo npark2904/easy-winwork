@@ -153,6 +153,7 @@ class AgentSession:
 
             self.attach_store = AttachmentStore(DEFAULT_ROOT / ("%d-%s" % (int(time.time()), uuid.uuid4().hex[:6])))
             self.code_runner = PythonRunner(self.attach_store.root)
+            self.attach_store.runner = self.code_runner  # PDF 쪽 그리기도 같은 실행기(같은 중지·같은 격리)로
         return self.attach_store
 
     def reset_attachments(self) -> None:
