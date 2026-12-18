@@ -251,10 +251,18 @@ _SPACED = re.compile(r"(?<!\S)\S(?:\s+\S)+(?!\S)")  # 한 글자씩 띄운 글("
 _ACCEL_MARK = re.compile(r"\(\s*[&_]?[A-Za-z0-9]{1,3}\s*\)|&")
 
 
+_SEND_WORD = re.compile(r"(?<!내)보내기")  # '보내기'는 위험, 바로 앞이 '내'인 '내보내기'(파일로 내보내기)는 아니다
+
+
+def has_danger_word(text: str) -> bool:
+    """글에 위험 단어가 그대로 들어 있나(띄어쓰기·단축키 표시를 다듬지 않은 단순 포함 검사)."""
+    return any(wd in text for wd in DANGER_WORDS) or bool(_SEND_WORD.search(text))
+
+
 def is_danger_text(text: str) -> bool:
     t = text or ""
     t = t + " " + _SPACED.sub(lambda m: re.sub(r"\s+", "", m.group(0)), _ACCEL_MARK.sub(" ", t))
-    return any(wd in t for wd in DANGER_WORDS)
+    return has_danger_word(t)
 
 
 def load_app(app: str | Path) -> AppMap:

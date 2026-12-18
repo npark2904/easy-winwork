@@ -1085,7 +1085,8 @@ def clipboard_put(items: list[tuple[int, bytes]]) -> bool:
 
 
 def png_to_dib(png: bytes) -> bytes | None:
-    """8비트 RGB/RGBA PNG(비월 아님)를 CF_DIB(BITMAPINFOHEADER + 아래에서 위로 BGR 줄)로. 그 밖의 형식은 None."""
+    """PNG를 CF_DIB(BITMAPINFOHEADER + 아래에서 위로 BGR 줄, 24비트)로. 색상표·흑백·16비트·비월 PNG도 바꾼다(imgutil.png_decode).
+    투명한 곳은 흰 바탕에 섞는다(24비트 DIB에는 투명이 없다). PNG가 아니거나 깨졌으면 None."""
     from ..imgutil import png_decode
 
     dec = png_decode(png)
@@ -1095,6 +1096,13 @@ def png_to_dib(png: bytes) -> bytes | None:
     pad = (4 - (W * 3) % 4) % 4
     out = bytearray()
     for line in reversed(rows):
+        if bpp == 4 and min(line[3::4]) < 255:
+            line = bytearray(line)
+            for i in range(0, W * 4, 4):
+                a = line[i + 3]
+                if a < 255:
+                    for c in (i, i + 1, i + 2):
+                        line[c] = (line[c] * a + 255 * (255 - a) + 127) // 255
         bgr = bytearray(W * 3)
         bgr[0::3] = line[2::bpp]
         bgr[1::3] = line[1::bpp]
@@ -1103,21 +1111,21 @@ def png_to_dib(png: bytes) -> bytes | None:
     return struct.pack("<IiiHHIIiiII", 40, W, H, 1, 24, 0, len(out), 2835, 2835, 0, 0) + bytes(out)
 
 
+def image_clip_items(data: bytes, mime: str = "image/png") -> list[tuple[int, bytes]] | None:
+    """그림을 클립보드에 올릴 [(형식, 내용)]: 'PNG'(오피스·브라우저) + CF_DIB(일반 프로그램·스토어 앱). CF_DIB를 만들지 못하면 None.
+    (실행층이 모든 그림을 8비트 RGBA PNG로 바꿔 보내므로 PNG만 받는다. JPEG·GIF 바이트는 여기서 DIB로 바꿀 수 없어 None.)"""
+    if mime != "image/png":
+        return None
+    dib = png_to_dib(data)
+    if not dib:
+        return None
+    return [(RegisterClipboardFormatW("PNG"), data), (8, dib)]  # 8 = CF_DIB
+
+
 def clipboard_put_image(data: bytes, mime: str = "image/png") -> bool:
-    """그림을 클립보드에 넣는다: PNG 형식(오피스·브라우저가 받음) + 가능하면 CF_DIB(일반 프로그램)."""
-    items: list[tuple[int, bytes]] = []
-    if mime == "image/png":
-        items.append((RegisterClipboardFormatW("PNG"), data))
-        dib = png_to_dib(data)
-        if dib:
-            items.append((8, dib))  # CF_DIB
-    elif mime == "image/jpeg":
-        items.append((RegisterClipboardFormatW("JFIF"), data))
-    elif mime == "image/gif":
-        items.append((RegisterClipboardFormatW("GIF"), data))
-    if not items:
-        return False
-    return clipboard_put(items)
+    """그림을 클립보드에 넣는다. CF_DIB를 만들지 못하면 False(아무것도 올리지 않고, 성공으로 치지 않는다)."""
+    items = image_clip_items(data, mime)
+    return bool(items) and clipboard_put(items)
 
 
 def clipboard_put_text(text: str) -> bool:

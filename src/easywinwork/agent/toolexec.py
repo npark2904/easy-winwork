@@ -184,10 +184,13 @@ ATTACH_SPECS = [
                  "timeout_s": {"type": "integer", "description": "시간 제한(초), 기본 60"}},
               "required": ["code"]}),
     ToolSpec("view_attachment",
-             "첨부한 그림 또는 스캔 PDF의 쪽을 그림으로 본다(글자 층이 있는 PDF·문서·표는 run_python으로 읽는다). "
-             "att는 첨부 번호, PDF는 pages에 볼 쪽 번호(1부터, 최대 5쪽).",
+             "첨부한 그림(png·jpg·gif·webp·bmp·tif·ico·svg), 스캔 PDF의 쪽, 문서(docx·xlsx·pptx·hwpx·html·mht) 속 그림을 그림으로 본다"
+             "(글자·표는 run_python으로 읽는다). att는 첨부 번호. PDF는 pages에 볼 쪽 번호(1부터, 최대 5쪽). "
+             "문서는 pictures 없이 부르면 그림 목록(번호·크기·위치, 도표는 그림이 아니라 따로 표시)과 앞 5장을, pictures=[번호…]로 부르면 그 그림들(최대 5장)을 "
+             "본다. 본 그림은 작업 폴더 pictures/att<번호>/ 아래 파일로 남아 붙이기 도구에 그 이름을 줄 수 있다.",
              {"type": "object", "properties": {
-                 "att": {"type": "integer"}, "pages": {"type": "array", "items": {"type": "integer"}}},
+                 "att": {"type": "integer"}, "pages": {"type": "array", "items": {"type": "integer"}},
+                 "pictures": {"type": "array", "items": {"type": "integer"}, "description": "문서 속 그림 번호(목록의 그림N)"}},
               "required": ["att"]}),
     ToolSpec("export_file",
              "run_python이 out/ 아래에 만든 결과 파일을 사용자가 저장하게 한다. 사용자에게 확인 카드가 뜨고 저장 위치는 사용자가 저장 창에서 고른다. "
@@ -2044,7 +2047,20 @@ class ToolExecutor:
 
     def _image_source(self, args: dict, web: bool = False) -> dict:
         """web_paste_image·win_paste_image의 file 또는 window+region을 그림 바이트(base64)로 바꾼다. web이면 받아 둔 그림이 아닌 작업 폴더 파일에
-        source_file(작업 폴더 기준 이름)을 붙인다: 워커가 파일 올리기처럼 승인받는다(5차 G25 검토 7). AI가 준 source_file은 버린다."""
+        source_file(작업 폴더 기준 이름)을 붙인다: 워커가 파일 올리기처럼 승인받는다(5차 G25 검토 7). AI가 준 source_file은 버린다.
+        win_paste_image(web=False)는 어떤 그림이든 8비트 RGBA PNG로 바꿔 넘긴다(워커가 클립보드 CF_DIB를 만들 수 있게, `agent/imgnorm.py`).
+        웹은 브라우저가 형식을 다루므로 원본 바이트 그대로 둔다(움직이는 GIF 등을 해치지 않음). 지문 비교(`_is_grabbed`)는 항상 정규화 전 원본으로 한다."""
+        out = self._image_source_raw(args, web)
+        if not web and out.get("png_base64"):
+            import base64
+
+            from .imgnorm import normalize_png
+
+            png = normalize_png(base64.b64decode(out["png_base64"]))  # 열 수 없으면 ValueError → 호출한 곳이 bad_image 오류로
+            out.update(png_base64=base64.b64encode(png).decode("ascii"), mime="image/png")
+        return out
+
+    def _image_source_raw(self, args: dict, web: bool = False) -> dict:
         import base64
 
         out = {k: v for k, v in args.items() if k in ("ref", "block")}
@@ -2123,12 +2139,13 @@ class ToolExecutor:
             except (TypeError, ValueError):
                 return _err_out("bad_args", "att는 첨부 번호(정수)여야 합니다.")
             pages = [int(x) for x in (args.get("pages") or []) if str(x).lstrip("-").isdigit()]
+            pics = [int(x) for x in (args.get("pictures") or []) if str(x).lstrip("-").isdigit()]
             try:
-                msg, imgs = self.store.view(no, pages or None)
+                res = self.store.view_info(no, pages or None, pics or None)
             except Exception as e:  # noqa: BLE001
                 return _err_out("view_failed", "그림을 만들지 못했습니다: %s" % type(e).__name__)
-            return ToolOutput(json.dumps({"ok": bool(imgs), "message": msg, "images": len(imgs)}, ensure_ascii=False), imgs,
-                              is_error=not imgs)
+            return ToolOutput(json.dumps({"ok": res.ok, "message": res.message, "images": len(res.images)}, ensure_ascii=False), res.images,
+                              is_error=not res.ok)
         if name == "export_file":
             return self._export_file(args)
         if not self.allow_code:

@@ -20,7 +20,7 @@ from . import inputs
 from . import win32 as w
 from .driver import (_CONTAINER_FIELD, DriverError, _row_sorted, button_label, control_kind, pair_labels,
                      scan_dialog)
-from .screenmap import DANGER_WORDS, Field, Locate, ToolButton, norm
+from .screenmap import Field, Locate, ToolButton, has_danger_word, norm
 from .tools import Toolbox
 
 MAX_NAMED = 12  # 이름(query)을 줄 때 돌려줄 후보 수
@@ -55,7 +55,7 @@ def button_is_danger(label: str) -> bool:
     t = button_label(label or "")
     if not t:
         return True
-    if any(wd in t for wd in DANGER_WORDS + ("확인", "제출", "추가", "복사")):
+    if has_danger_word(t) or any(wd in t for wd in ("확인", "제출", "추가", "복사")):
         return True
     return not any(x in t for x in SAFE_BUTTON_WORDS)
 

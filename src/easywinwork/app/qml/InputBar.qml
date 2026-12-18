@@ -262,7 +262,7 @@ Item {
         id: fileDlg
         title: "첨부할 파일 고르기"
         fileMode: FileDialog.OpenFiles
-        nameFilters: ["지원 파일 (*.xlsx *.csv *.tsv *.pdf *.docx *.pptx *.txt *.md *.png *.jpg *.jpeg *.gif *.webp *.bmp)", "모든 파일 (*)"]
+        nameFilters: ["지원 파일 (*.xlsx *.csv *.tsv *.pdf *.docx *.pptx *.hwpx *.html *.htm *.mht *.mhtml *.txt *.md *.png *.jpg *.jpeg *.gif *.webp *.bmp *.tif *.tiff *.ico *.svg)", "모든 파일 (*)"]
         onAccepted: controller.addFiles(selectedFiles)
     }
 

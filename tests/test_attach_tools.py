@@ -113,7 +113,12 @@ def test_run_python_does_not_consume_plan_preapproval(tmp_path):
 
 def test_view_attachment_errors_and_images(tmp_path):
     ex, _, store = with_store(tmp_path)
-    out = ex.run("view_attachment", {"att": 1})
+    out = ex.run("view_attachment", {"att": 1})  # 엑셀: 문서 속 그림 목록(그림이 없으면 없다고, 오류는 아님)
+    assert not out.is_error and "그림이 없습니다" in json.loads(out.text)["message"]
+    t = store.root.parent / "t.txt"
+    t.write_text("x", encoding="utf-8")
+    store.add(A.check(t))
+    out = ex.run("view_attachment", {"att": 2})
     assert out.is_error and "그림으로 볼 수 없는 형식" in json.loads(out.text)["message"]
     out = ex.run("view_attachment", {"att": "abc"})
     assert out.is_error and json.loads(out.text)["error"]["code"] == "bad_args"

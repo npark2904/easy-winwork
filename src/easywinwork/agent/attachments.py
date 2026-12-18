@@ -26,9 +26,10 @@ MAX_VIEW_PAGES_NOTE = 5  # attach_store.MAX_VIEW_PAGES와 같게(순환 import �
 PREVIEW_READ_BYTES = 256 * 1024  # 미리보기를 위해 읽는 앞부분 크기(큰 파일을 통째로 읽지 않는다)
 
 IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
-             ".webp": "image/webp", ".bmp": "image/bmp"}
+             ".webp": "image/webp", ".bmp": "image/bmp", ".tif": "image/tiff", ".tiff": "image/tiff",
+             ".ico": "image/x-icon", ".svg": "image/svg+xml"}  # 앞 다섯(png·jpeg·gif·webp)만 AI가 바로 받는다. 나머지는 view가 PNG로 바꿔 보여 준다
 TEXT_EXT = {".txt", ".md", ".log", ".json", ".csv", ".tsv"}
-DOC_EXT = {".docx", ".pptx", ".hwpx"}
+DOC_EXT = {".docx", ".pptx", ".hwpx", ".html", ".htm", ".mht", ".mhtml"}  # html·mht(웹 문서)도 문서로 받는다: 글·표는 run_python, 그림은 view_attachment
 LEGACY_EXT = {".xls": "sheet", ".doc": "doc", ".ppt": "doc", ".hwp": "doc"}  # 그 PC의 오피스·한글로 바꿔 읽는다(agent/legacy.py)
 KIND_LABEL = {"image": "이미지", "sheet": "표", "text": "글", "pdf": "PDF", "doc": "문서"}
 
@@ -77,7 +78,7 @@ def check(path: str | Path, already: int = 0) -> Attachment:
     elif ext in LEGACY_EXT:
         kind = LEGACY_EXT[ext]
     else:
-        raise AttachmentError("지원하지 않는 파일 형식입니다(%s). xlsx, xls, csv, pdf, docx, doc, pptx, ppt, hwpx, hwp, 이미지, txt를 "
+        raise AttachmentError("지원하지 않는 파일 형식입니다(%s). xlsx, xls, csv, pdf, docx, doc, pptx, ppt, hwpx, hwp, html, mht, 이미지(png·jpg·gif·webp·bmp·tif·ico·svg), txt를 "
                               "첨부할 수 있습니다." % (ext or "확장자 없음"))
     if size > MAX_BYTES:
         raise AttachmentError("파일이 너무 큽니다(%.1fMB). 한 파일은 %dMB까지입니다." % (size / 1048576, MAX_BYTES // 1048576))
@@ -222,7 +223,9 @@ def prepare(att: Attachment, image_loader: Callable[[str], tuple[str, bytes]] | 
                 if pr.preview_image is None and not pr.preview_text:
                     pr.notes.append("글자가 없는 PDF입니다(스캔본이거나 그림 쪽). AI는 그림으로 볼 수 있는 쪽만 읽을 수 있습니다.")
         elif att.kind == "doc":
-            pr.preview_text = "한글 문서" if att.name.lower().endswith(".hwpx") else "워드·파워포인트 문서"
+            low = att.name.lower()
+            pr.preview_text = ("한글 문서" if low.endswith(".hwpx") else
+                               "웹 문서" if low.endswith((".html", ".htm", ".mht", ".mhtml")) else "워드·파워포인트 문서")
     except AttachmentError:
         raise
     except Exception as e:  # noqa: BLE001 - 깨진 파일 등은 사용자에게 알리고 첨부에서 뺀다

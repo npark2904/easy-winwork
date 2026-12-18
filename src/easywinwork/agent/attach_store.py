@@ -11,7 +11,6 @@ from __future__ import annotations
 import base64
 import re
 import shutil
-import struct
 import threading
 import xml.etree.ElementTree as ET
 import zipfile
@@ -19,12 +18,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import attachments as A
+from . import docpics
 
 MAX_UNCOMPRESSED = 600 * 1024 * 1024  # 압축을 풀었을 때 합계 상한(넘으면 내용 확인 생략 + 경고)
 MAX_XML_FOR_LIST = 2 * 1024 * 1024  # 목록을 만들려고 통째로 읽는 XML 크기 상한(workbook.xml 등)
 MAX_SHEETS_LISTED = 12
 MAX_VIEW_BYTES = 4_500_000  # view_attachment로 돌려줄 그림 상한
-MAX_VIEW_PAGES = 5
+MAX_VIEW_PAGES = 5  # 한 번에 보여 주는 PDF 쪽·문서 속 그림 수
 NS_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 NS_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
@@ -60,6 +60,13 @@ def clean_name(name: str, limit: int = 80) -> str:
 
 
 @dataclass
+class ViewResult:
+    message: str
+    images: list  # [(mime, base64)]
+    ok: bool      # 목록만 돌려준 경우도 성공(그림이 없는 문서)
+
+
+@dataclass
 class StoredAtt:
     no: int
     name: str  # 사용자가 붙인 원래 이름(정리한 것)
@@ -76,6 +83,7 @@ class AttachmentStore:
         self.items: list[StoredAtt] = []
         self._lock = threading.Lock()
         self.shrinker = None  # (mime, bytes) -> (mime, bytes): 큰 그림을 AI에 보내기 좋게 줄이는 함수(GUI가 지정)
+        self.to_png = None    # (bytes) -> bytes: bmp·tif·ico·svg 같은 그림을 PNG로 바꾸는 함수(GUI가 지정, Qt). 없으면 앱 밖이라 바꿀 수 없다고 알린다
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "out").mkdir(exist_ok=True)
 
@@ -89,6 +97,11 @@ class AttachmentStore:
                 ext = ""
             dest = self.root / ("att%d%s" % (no, ext))
             shutil.copyfile(att.path, dest)
+            if ext in (".html", ".htm"):  # 옆 폴더의 그림 파일(브라우저 '웹 페이지, 전체' 저장본)을 같이 옮긴다: att<N>_files/
+                try:
+                    docpics.copy_html_siblings(Path(att.path), self.root / ("att%d_files" % no))
+                except Exception:  # noqa: BLE001 - 옮기지 못해도 첨부는 된다(그림은 '파일 없음'으로 목록에 오른다)
+                    pass
             item = StoredAtt(no, clean_name(att.name), dest.name, att.kind, att.size, dest)
             item.meta = meta if meta is not None else describe(dest, att.kind)
             self.items.append(item)
@@ -125,22 +138,112 @@ class AttachmentStore:
         return "\n".join(lines)
 
     # ------------------------------------------------------------ 그림 보기(view_attachment)
-    def view(self, no: int, pages: list[int] | None = None) -> tuple[str, list[tuple[str, str]]]:
-        """이미지·스캔 PDF 쪽을 그림으로 돌려준다. (설명, [(mime, base64)])"""
+    def view(self, no: int, pages: list[int] | None = None, pictures: list[int] | None = None) -> tuple[str, list[tuple[str, str]]]:
+        """이미지·스캔 PDF 쪽·문서 속 그림을 그림으로 돌려준다. (설명, [(mime, base64)])"""
+        r = self.view_info(no, pages, pictures)
+        return r.message, r.images
+
+    def _ai_image(self, data: bytes, hint: str | None = None) -> tuple[str, bytes]:
+        """그림 바이트를 AI가 받는 형식(png·jpeg·gif·webp)으로. (형식, 바이트). 바꾸지 못하면 docpics.PicError."""
+        fmt = docpics.sniff(data[:600]) or hint
+        if fmt in ("emf", "wmf"):
+            return "png", docpics.metafile_to_png(data)
+        if fmt in docpics.AI_FORMATS:
+            return fmt, data
+        label = (fmt or "알 수 없는 형식").upper() if fmt else "알 수 없는 형식"
+        if self.to_png is None:
+            raise docpics.PicError("%s 그림은 AI가 받는 형식이 아니라 PNG로 바꿔야 하는데, 이 환경(앱 밖)에서는 바꿀 수 없습니다." % label)
+        try:
+            return "png", self.to_png(data)
+        except Exception as e:  # noqa: BLE001
+            raise docpics.PicError("%s 그림을 PNG로 바꾸지 못했습니다(%s)." % (label, str(e)[:80] or type(e).__name__)) from e
+
+    def _shrunk(self, fmt: str, data: bytes) -> tuple[str, bytes]:
+        mime = docpics.MIME[fmt]
+        if self.shrinker:
+            try:
+                mime, data = self.shrinker(mime, data)
+            except Exception:  # noqa: BLE001 - 줄이기 실패 시 원본 크기 상한만 본다
+                pass
+        return mime, data
+
+    def view_info(self, no: int, pages: list[int] | None = None, pictures: list[int] | None = None) -> ViewResult:
         it = self.get(no)
         if it is None:
-            return "첨부%s이(가) 없습니다." % no, []
+            return ViewResult("첨부%s이(가) 없습니다." % no, [], False)
+        if it.path.suffix.lower() in docpics.DOC_PIC_EXT:
+            return self._view_doc(it, pictures)
         if it.kind == "image":
             data = it.path.read_bytes()
-            mime = A.IMAGE_EXT.get(it.path.suffix.lower(), "image/png")
-            if self.shrinker:
-                try:
-                    mime, data = self.shrinker(mime, data)
-                except Exception:  # noqa: BLE001 - 줄이기 실패 시 원본 크기 상한만 본다
-                    pass
+            try:
+                fmt, data = self._ai_image(data, docpics.FMT_OF_EXT.get(it.path.suffix.lower()))
+            except docpics.PicError as e:
+                return ViewResult("첨부%d 그림을 볼 수 없습니다: %s" % (no, e), [], False)
+            mime, data = self._shrunk(fmt, data)
             if len(data) > MAX_VIEW_BYTES:
-                return "그림이 너무 큽니다(%.1fMB). 4.5MB 이하로 줄여야 볼 수 있습니다." % (len(data) / 1048576), []
-            return "첨부%d 그림(%s)" % (no, _fmt_size(len(data))), [(mime, base64.b64encode(data).decode("ascii"))]
+                return ViewResult("그림이 너무 큽니다(%.1fMB). 4.5MB 이하로 줄여야 볼 수 있습니다." % (len(data) / 1048576), [], False)
+            return ViewResult("첨부%d 그림(%s)" % (no, _fmt_size(len(data))), [(mime, base64.b64encode(data).decode("ascii"))], True)
+        r = self._view_pdf_or_other(it, pages)
+        return ViewResult(r[0], r[1], bool(r[1]))
+
+    def _view_doc(self, it: StoredAtt, pictures: list[int] | None) -> ViewResult:
+        """문서(docx·xlsx·pptx·hwpx·html·mht) 속 그림. 번호 없이 부르면 목록과 앞 그림 몇 장, 번호를 주면 그 그림들."""
+        try:
+            lst = docpics.open_list(it.path, self.root / ("att%d_files" % it.no))
+        except docpics.PicError as e:
+            return ViewResult("첨부%d의 그림 목록을 만들지 못했습니다: %s" % (it.no, e), [], False)
+        except Exception as e:  # noqa: BLE001 - 깨진 압축·XML 등
+            return ViewResult("첨부%d의 그림 목록을 만들지 못했습니다(%s). 글은 run_python으로 읽을 수 있는지 보세요." % (it.no, type(e).__name__), [], False)
+        try:
+            lines: list[str] = []
+            explicit = bool(pictures)
+            if not explicit:
+                lines.append(lst.render(it.no, it.name))
+            if not lst.pics:
+                return ViewResult("\n".join(lines) if lines else "첨부%d에는 그림이 없습니다." % it.no, [], not explicit)
+            if explicit:
+                want, bad = [], []
+                for n in pictures or []:
+                    if 1 <= n <= len(lst.pics):
+                        if n not in want:
+                            want.append(n)
+                    else:
+                        bad.append(n)
+                if bad:
+                    lines.append("그림 번호가 범위 밖입니다(1~%d): %s" % (len(lst.pics), ", ".join(map(str, bad))))
+                if len(want) > MAX_VIEW_PAGES:
+                    lines.append("한 번에 %d장까지라 앞 %d장만 봅니다. 나머지는 다시 부르세요." % (MAX_VIEW_PAGES, MAX_VIEW_PAGES))
+                    want = want[:MAX_VIEW_PAGES]
+            else:
+                want = list(range(1, min(len(lst.pics), MAX_VIEW_PAGES) + 1))
+            imgs: list[tuple[str, str]] = []
+            ddir = self.root / "pictures" / ("att%d" % it.no)
+            for n in want:
+                pic = lst.pics[n - 1]
+                try:
+                    data = pic.loader()
+                    fmt, data = self._ai_image(data, pic.fmt if pic.fmt != "?" else None)
+                    ddir.mkdir(parents=True, exist_ok=True)
+                    saved = ddir / ("pic%d%s" % (n, docpics.EXT_OF.get(fmt, ".png")))
+                    saved.write_bytes(data)
+                    mime, small = self._shrunk(fmt, data)
+                    if len(small) > MAX_VIEW_BYTES:
+                        lines.append("그림%d: 너무 커서(%.1fMB) 보여 주지 못함(파일은 %s에 둠)" % (n, len(small) / 1048576, saved.relative_to(self.root).as_posix()))
+                        continue
+                    imgs.append((mime, base64.b64encode(small).decode("ascii")))
+                    lines.append("그림%d: 보냄 — 작업 폴더 %s (붙이기 도구의 그림 이름으로 줄 수 있음)" % (n, saved.relative_to(self.root).as_posix()))
+                except docpics.PicError as e:
+                    lines.append("그림%d: 보지 못함 — %s" % (n, "변환 실패: " + str(e) if pic.fmt in ("emf", "wmf") else e))
+                except Exception as e:  # noqa: BLE001
+                    lines.append("그림%d: 보지 못함(%s)" % (n, type(e).__name__))
+            if not explicit and len(lst.pics) > MAX_VIEW_PAGES:
+                lines.append("앞 %d장만 보냈습니다. 다른 그림은 pictures=[번호…]로 부르세요(한 번에 %d장까지)." % (MAX_VIEW_PAGES, MAX_VIEW_PAGES))
+            return ViewResult("\n".join(lines), imgs, bool(imgs) or not explicit)
+        finally:
+            lst.close()
+
+    def _view_pdf_or_other(self, it: StoredAtt, pages: list[int] | None) -> tuple[str, list[tuple[str, str]]]:
+        no = it.no
         if it.kind == "pdf":
             from pypdf import PdfReader
 
@@ -181,13 +284,15 @@ def describe(path: Path, kind: str) -> str:
         if kind == "image":
             return _describe_image(path)
         if ext == ".xlsx":
-            return _describe_xlsx(path)
+            return _describe_xlsx(path) + _pic_line(path)
         if ext in (".docx",):
-            return _describe_docx(path)
+            return _describe_docx(path) + _pic_line(path)
         if ext in (".pptx",):
-            return _describe_pptx(path)
+            return _describe_pptx(path) + _pic_line(path)
         if ext == ".hwpx":
-            return _describe_hwpx(path)
+            return _describe_hwpx(path) + _pic_line(path)
+        if ext in (".html", ".htm", ".mht", ".mhtml"):
+            return _describe_web(path, ext)
         if kind == "pdf":
             return _describe_pdf(path)
         return _describe_text(path, ext)
@@ -234,26 +339,30 @@ def _guess_encoding(raw: bytes) -> str:
 
 def _describe_image(p: Path) -> str:
     h = p.read_bytes()[:65536]
-    w = hh = None
-    if h[:8] == b"\x89PNG\r\n\x1a\n":
-        w, hh = struct.unpack(">II", h[16:24])
-    elif h[:6] in (b"GIF87a", b"GIF89a"):
-        w, hh = struct.unpack("<HH", h[6:10])
-    elif h[:2] == b"BM":
-        w, hh = struct.unpack("<ii", h[18:26])
-        hh = abs(hh)
-    elif h[:2] == b"\xff\xd8":
-        i = 2
-        while i + 9 < len(h):
-            if h[i] != 0xFF:
-                i += 1
-                continue
-            m = h[i + 1]
-            if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
-                hh, w = struct.unpack(">HH", h[i + 5:i + 9])
-                break
-            i += 2 + struct.unpack(">H", h[i + 2:i + 4])[0]
-    return "그림 %d×%d 픽셀. 보려면 view_attachment" % (w, hh) if w else "그림. 보려면 view_attachment"
+    fmt = docpics.sniff(h)
+    size = docpics.image_size(h, fmt)
+    note = "" if fmt in (None, *docpics.AI_FORMATS) else "(%s는 PNG로 바꿔 보여 줍니다)" % fmt.upper()
+    return ("그림 %d×%d 픽셀%s. 보려면 view_attachment" % (size[0], size[1], note)) if size else "그림%s. 보려면 view_attachment" % note
+
+
+def _pic_line(p: Path) -> str:
+    """문서 목록 정보 끝에 붙는 그림 수 줄(내용은 읽지 않고 압축 항목 이름만 센다)."""
+    try:
+        with zipfile.ZipFile(p) as z:
+            n = docpics.count_media(z)
+    except Exception:  # noqa: BLE001
+        return ""
+    return "\n그림 파일 %d개 — 위치·내용은 view_attachment(att)로 목록과 그림을 봅니다(도표·SmartArt는 그림이 아니라 run_python으로 값을 읽습니다)" % n if n else ""
+
+
+def _describe_web(p: Path, ext: str) -> str:
+    raw = p.read_bytes()
+    summary = docpics.html_summary(raw)
+    if ext in (".mht", ".mhtml"):
+        return ("웹 문서 저장본(mht), %s. 글은 run_python에서 email 모듈(message_from_binary_file)로 text/html 부분을 읽고, 그림은 view_attachment(att)로 목록과 그림을 봅니다"
+                % summary)
+    return ("웹 문서(html), %s. 글·표는 run_python에서 html.parser로 읽고, 그림은 view_attachment(att)로 목록과 그림을 봅니다(인터넷 주소의 그림은 가져오지 않습니다)"
+            % summary)
 
 
 def _safe_xml(data: bytes):

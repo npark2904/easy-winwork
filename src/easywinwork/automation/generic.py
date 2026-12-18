@@ -62,6 +62,9 @@ ES_READONLY, ES_NUMBER = 0x0800, 0x2000
 EM_GETPASSWORDCHAR = 0x00D2
 PASTE_MIN = 30  # 이 글자 수부터(또는 여러 줄) 실제 입력에 붙여넣기를 쓴다
 PASTE_WAIT = 1.5  # 붙은 것을 읽어 확인할 수 없는 칸에서 클립보드를 되돌리기 전에 기다리는 시간(초)
+# 붙인 뒤 화면 비교: 바뀐 픽셀이 창의 이 비율보다 적고 PASTE_DIFF_MIN_PX개보다 적으면 '바뀌지 않음'(커서 깜빡임·시계 정도는 무시)
+PASTE_DIFF_RATIO = 0.0002
+PASTE_DIFF_MIN_PX = 120
 # 붙여넣지 않는 창: 명령 창(줄바꿈이 곧 실행), 원격 데스크톱·가상 PC(클립보드가 저쪽 것일 수 있음)
 NO_PASTE_CLASSES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "VirtualConsoleClass", "mintty", "PuTTY",
                     "TscShellContainerClass", "VMUIFrame", "VMPlayerFrame"}
@@ -130,11 +133,14 @@ TOOL_SPECS = [
      _obj({"key": S, "control": I, "real": B, "approval": S}, ["key"])),
     ("win_paste_image", "그림을 직전에 누른 자리에 붙인다(실제 Ctrl+V). file(작업 폴더 그림·첨부 번호) 또는 window(다른 창 이름)+region([x,y,w,h]). "
      "region은 그 창의 직전 win_screenshot·web_screenshot 그림 좌표(생략하면 전체). window로 캡처하면 처음에는 붙이지 않고 잘라낸 그림을 보여 준다: "
-     "맞으면 같은 인자에 checked=true를 더해 다시 부르고(본 그림 그대로 원본 해상도로 붙음), 틀리면 region을 고쳐 다시.",
+     "맞으면 같은 인자에 checked=true를 더해 다시 부르고(본 그림 그대로 원본 해상도로 붙음), 틀리면 region을 고쳐 다시. "
+     "pasted는 Ctrl+V를 보냈다는 뜻일 뿐이다: 결과의 verified가 'screen_changed'면 붙인 뒤 화면이 바뀐 것, false면 바뀌지 않아 안 붙었을 수 있으니(경고) "
+     "win_screenshot으로 반드시 확인한다(스크롤 밖에 붙었으면 화면이 안 바뀔 수도 있음).",
      _obj({"file": S, "window": S, "region": {"type": "array", "items": N}, "checked": B, "approval": S})),
     ("win_paste_rich", "서식 있는 글을 편집 영역·문서에 붙인다(실제 Ctrl+V, 사용자 클립보드는 되돌림). html은 h1~h6, p, ul/ol/li, table, "
      "strong/em/code/pre/a, br(그림은 win_paste_image). 넣을 곳은 target·control, 없으면 직전에 누른 자리. mode: append(끝, 기본)·replace(전체)·"
-     "cursor(커서 자리). 붙인 뒤 다시 읽은 verified·structure를 돌려준다.",
+     "cursor(커서 자리). 붙인 뒤 다시 읽은 verified·structure를 돌려준다. 글을 읽지 못하는 창(원노트 등)은 verified가 null이고 "
+     "screen_changed(붙인 뒤 화면이 바뀌었나)가 보조 신호이니, false면 win_screenshot으로 확인한다.",
      _obj({"html": S, "target": S, "control": I, "mode": S, "approval": S}, ["html"])),
     ("win_changes", "이 창에 넣고 고른 값의 기록(칸, 이전 값, 넣은 값). 되돌릴 때 본다.", _obj({})),
     ("win_uia_tree", "접근성 요소를 이름·종류·값·가능한 동작과 함께 번호로 나열한다(win_find로 찾지 못한 것을 "
@@ -364,6 +370,29 @@ def _kind(cls: str, h: int, _by_name: bool = False) -> str:
         if k:
             return k
     return "other" if is_std_class(c) else "custom"
+
+
+def changed_pixels(a: bytes, b: bytes) -> int:
+    """같은 크기의 두 BGRA 그림에서 색이 다른 픽셀 수(알파는 보지 않음). 크기가 다르면 전체를 바뀐 것으로 센다."""
+    n = len(a) // 4
+    if len(a) != len(b) or not n:
+        return max(n, len(b) // 4)
+    if a == b:
+        return 0
+    x = (int.from_bytes(a, "little") ^ int.from_bytes(b, "little")).to_bytes(len(a), "little")
+    p0, p1, p2 = (int.from_bytes(x[c::4], "little") for c in range(3))
+    mixed = p0 | p1 | p2
+    return n - mixed.to_bytes(n, "little").count(0)
+
+
+def screen_changed(before: tuple, after: tuple) -> bool | None:
+    """붙이기 전후 창 그림(capture 결과 (너비, 높이, BGRA)) 비교. 바뀌었으면 True, 아니면 False. 한쪽이 없으면 None."""
+    if not before or not after:
+        return None
+    if before[:2] != after[:2]:
+        return True
+    n = changed_pixels(before[2], after[2])
+    return n >= max(PASTE_DIFF_MIN_PX, int(before[0] * before[1] * PASTE_DIFF_RATIO))
 
 
 def _signature(cw: int, ch: int, bgra: bytes, n: int = 16) -> list[int]:
@@ -1907,27 +1936,60 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         gate = self._session_gate(approval)
         if gate:
             return gate
+        try:
+            data = base64.b64decode(png_base64)
+        except ValueError:
+            return _err("bad_image", "그림 바이트(base64)가 올바르지 않습니다.")
+        items = w.image_clip_items(data, str(mime))
+        if items is None:  # 실행층이 8비트 RGBA PNG로 바꿔 보내므로 보통 여기 오지 않는다. 오면 어떤 프로그램에도 안 붙는 그림이다
+            return _err("bad_image", "이 그림을 클립보드용 비트맵(CF_DIB)으로 바꾸지 못했습니다(PNG가 아니거나 깨졌음). 붙이지 않았습니다.")
         saved = w.clipboard_snapshot()
         if saved is None:
             return _err("clipboard_in_use", "클립보드에 그림·파일 등 사용자 것이 있어 쓰지 않았습니다. 사용자에게 알려 주세요.")
-        data = base64.b64decode(png_base64)
         put = None
+        before = after = None
         try:
             with self._real_input():
                 if h and w.IsWindow(h):
                     w.focus(h)
                 self._refuse_secret_focus()
-                if not w.clipboard_put_image(data, str(mime)):
-                    raise _Bad(_err("clipboard_busy", "클립보드를 쓸 수 없습니다(다른 프로그램이 사용 중이거나 그림 형식이 맞지 않음)."))
+                before = self._grab_screen()
+                if not w.clipboard_put(items):
+                    raise _Bad(_err("clipboard_busy", "클립보드를 쓸 수 없습니다(다른 프로그램이 사용 중)."))
                 put = w.GetClipboardSequenceNumber()
                 w.chord(w.VK_CONTROL, ord("V"))
                 w.hands_down()
                 time.sleep(PASTE_WAIT)
+                after = self._grab_screen()
         finally:
             if put is not None and w.GetClipboardSequenceNumber() == put:
                 w.clipboard_put(saved)  # 사용자 클립보드를 되돌린다(넣지 못했거나 그 사이 사용자가 다른 것을 복사했으면 건드리지 않는다)
-        return {"pasted": True, "real": True, "bytes": len(data),
-                "hint": "붙은 그림은 win_screenshot으로 확인하세요(프로그램에 따라 그림을 받지 않을 수 있음)."}
+        res: dict = {"pasted": True, "real": True, "bytes": len(data),
+                     "note": "pasted는 Ctrl+V를 보냈다는 뜻이지 그림이 붙었다는 뜻이 아닙니다. 붙었는지는 verified와 win_screenshot으로 봅니다."}
+        self._screen_verdict(res, before, after, "그림이", "그림이 붙지 않았을 수 있습니다")
+        return res
+
+    def _grab_screen(self):
+        """붙이기 전후 비교용으로 현재 창을 찍는다(가려져도 되는 PrintWindow). 못 찍으면 None."""
+        try:
+            return w.capture(self.cur)
+        except (w.CaptureError, OSError):
+            return None
+
+    @staticmethod
+    def _screen_verdict(res: dict, before, after, what: str, bad: str) -> None:
+        """붙이기 전후 화면 비교 결과를 res에 싣는다. 바뀌었으면 verified='screen_changed', 안 바뀌었으면 verified=False와 warning
+        (스크롤된 아래쪽에 붙어 화면이 안 바뀔 수도 있어 오류로 바꾸지는 않는다), 비교하지 못했으면 verified=None."""
+        changed = screen_changed(before, after)
+        if changed is None:
+            res["verified"] = None
+            res["hint"] = "붙은 뒤의 창을 찍지 못해 확인하지 못했습니다. win_screenshot으로 확인하세요."
+        elif changed:
+            res["verified"] = "screen_changed"
+            res["hint"] = "붙인 뒤 화면이 바뀌었습니다(%s 붙었는지는 win_screenshot으로 확인하세요)." % what
+        else:
+            res["verified"] = False
+            res["warning"] = "화면이 바뀌지 않았습니다. %s. win_screenshot으로 확인하세요." % bad
 
     def t_paste_rich(self, html: str = "", target=None, control=None, mode: str = "append", approval=None, real: bool = False,
                      **_ignored) -> dict:
@@ -1974,6 +2036,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                  (w.RegisterClipboardFormatW("Rich Text Format"), R.to_rtf(clean)),
                  (w.CF_UNICODETEXT, (plain.replace("\n", "\r\n") + "\0").encode("utf-16-le"))]
         put = None  # 우리가 클립보드에 넣은 순번. 넣지 않았거나 그 뒤 사용자가 다른 것을 복사했으면 되돌리지 않는다
+        shot_before = shot_after = None  # 글을 다시 읽어 확인하지 못할 때 쓰는 보조 신호(붙이기 전후 화면 비교)
         try:
             with self._real_input():
                 if it is not None and it.via == "uia":
@@ -1993,16 +2056,19 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                 time.sleep(0.1)
                 if watch.interrupted():
                     raise _Bad(_err("user_interrupted", "사용자가 입력을 시작해 붙이지 않았습니다."))
+                shot_before = self._grab_screen()
                 if not w.clipboard_put(items):
                     raise _Bad(_err("clipboard_busy", "클립보드를 쓸 수 없습니다(다른 프로그램이 사용 중)."))
                 put = w.GetClipboardSequenceNumber()
                 w.chord(w.VK_CONTROL, ord("V"))
                 w.hands_down()
                 time.sleep(PASTE_WAIT)
+                shot_after = self._grab_screen()
         finally:
             if put is not None and w.GetClipboardSequenceNumber() == put:
                 w.clipboard_put(saved)  # 사용자 클립보드를 되돌린다
         time.sleep(0.2)
+        moved = screen_changed(shot_before, shot_after)  # True·False, 비교하지 못했으면 None
         res: dict = {"pasted": True, "real": True, "mode": mode, "chars": len(plain), "sent": {k: v for k, v in count.items() if v}}
         if it is not None:
             res["target"] = self._b(it)
@@ -2013,7 +2079,11 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         got = self._rich_text(it, h)
         if got is None or len(got) >= RICH_READ_MAX - 100:
             res["verified"] = None
-            res["hint"] = ("글이 길어 끝까지 읽지 못해 확인하지 못했습니다. " if got else "붙인 곳의 글을 읽을 수 없습니다. ") + "win_screenshot으로 확인하세요."
+            if moved is not None:
+                res["screen_changed"] = moved
+            res["hint"] = (("글이 길어 끝까지 읽지 못해 확인하지 못했습니다. " if got else "붙인 곳의 글을 읽을 수 없습니다. ")
+                           + ("붙인 뒤 화면은 바뀌었습니다. " if moved else "붙인 뒤 화면이 바뀌지 않았습니다(붙지 않았을 수 있음). " if moved is False else "")
+                           + "win_screenshot으로 확인하세요.")
             return res
         res["value"] = got[:EDIT_MAX]
         parts = R.chunks(clean)  # 줄·칸마다의 글(목록 기호·구분선·그림 자리는 편집기마다 달리 보여 견주지 않는다)
@@ -2027,9 +2097,13 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
         if mode == "replace" and before:
             self._note_previous(res, before, True)
         if stale:
+            if moved is not None:
+                res["screen_changed"] = moved
             res["warning"] = "전체를 바꾸려 했지만 이전 글이 남아 있습니다(이 칸은 전체 선택이 통하지 않을 수 있습니다). 내용을 확인하세요."
             return res
         if not res["verified"]:
+            if moved is not None:
+                res["screen_changed"] = moved
             res["warning"] = "붙인 뒤 읽은 글에 넣은 글이 그대로 있지 않습니다. 이 칸이 붙여넣기를 받지 않거나 일부만 받았을 수 있습니다. 내용을 확인하세요."
             return res
         if it is not None and it.via == "uia":

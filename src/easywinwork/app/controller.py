@@ -131,6 +131,37 @@ def _qimage_shrink(mime: str, data: bytes) -> tuple[str, bytes]:
     return "image/jpeg", bytes(ba.data())
 
 
+MAX_CONVERT_PIXELS = 100_000_000  # PNG로 바꿀 그림의 가로×세로 상한(메모리 폭탄 방어, 20MB 파일 상한과 별개로 해석 전에 본다)
+
+
+def _qimage_to_png(data: bytes) -> bytes:
+    """bmp·tif·ico·svg 등 Qt가 읽는 그림을 PNG로 바꾼다(첨부 그림 보기용). 읽지 못하면 ValueError(한국어 이유)."""
+    head = data[:600].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in data[:600].lower()):
+        from ..agent.svgpng import render_png
+
+        return render_png(data.decode("utf-8", "replace"))[0]
+    from PySide6.QtGui import QImageReader
+
+    buf = QBuffer()
+    buf.setData(data)
+    buf.open(QIODevice.OpenModeFlag.ReadOnly)
+    rd = QImageReader(buf)
+    sz = rd.size()
+    if sz.isValid() and sz.width() * sz.height() > MAX_CONVERT_PIXELS:
+        raise ValueError("그림이 너무 커서(%d×%d) 열지 않습니다" % (sz.width(), sz.height()))
+    img = rd.read()
+    if img.isNull():
+        raise ValueError("이 그림 형식을 읽을 수 없습니다(%s)" % (rd.errorString() or "형식 모름"))
+    if max(img.width(), img.height()) > MAX_IMG_SIDE * 2:
+        img = img.scaled(MAX_IMG_SIDE * 2, MAX_IMG_SIDE * 2, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    ba = QByteArray()
+    out = QBuffer(ba)
+    out.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(out, "PNG")
+    return bytes(ba.data())
+
+
 class AsyncCore:
     """코어(Runner)를 돌리는 asyncio 스레드. Runner 연결·해제는 항상 같은 태스크(펌프)에서 한다."""
 
@@ -1191,6 +1222,7 @@ class ChatController(QObject):
         try:
             store = self.session.attachments()
             store.shrinker = _qimage_shrink
+            store.to_png = _qimage_to_png
             for p in ready:
                 store.add(p.att, p.meta)
         except OSError as e:
