@@ -26,7 +26,7 @@ from pathlib import Path
 
 from .. import events as E
 from ..liveness import Liveness, cli_log_clues
-from ..prompt import ATTACH, EXCEL, GENERIC, WEB, system_for
+from ..prompt import ATTACH, EXCEL, GENERIC, WEB, system_for, window_signature
 from ..toolexec import ToolExecutor
 from ..types import Event, ToolOutput, ToolSpec, Usage
 from . import install as I
@@ -270,9 +270,7 @@ def _guides(execu, specs: list[ToolSpec], families: set[str], attach: bool) -> s
 
 def signature(execu) -> tuple[frozenset[str], bool]:
     """지시문에 실을 것을 정하는 값: (창 종류, 첨부가 있는가). 바뀌면 지시문을 다시 쓰고 CLI를 다시 띄운다."""
-    if not getattr(execu, "dynamic", False):
-        return frozenset(), True
-    return frozenset(execu.families()), bool(execu.store is not None and execu.store.items)
+    return window_signature(execu)
 
 
 def system_text(execu, specs: list[ToolSpec]) -> str:

@@ -33,6 +33,7 @@ from claude_agent_sdk import (
     StreamEvent,
     SystemMessage,
     TextBlock,
+    UserMessage,
     create_sdk_mcp_server,
     tool,
 )
@@ -40,7 +41,7 @@ from claude_agent_sdk import (
 from .. import events as E
 from .. import sideagents as SA
 from ..liveness import Liveness
-from ..prompt import SIDE, system_for
+from ..prompt import SIDE, system_for, window_signature
 from ..toolexec import ToolExecutor
 from ..types import Event, ToolOutput, ToolSpec, Usage
 
@@ -49,9 +50,11 @@ DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_EFFORT = "high"  # Haiku 5.5 기본값은 medium이라 명시(사용자 결정)
 DEFAULT_PRECISE_MODEL = "claude-sonnet-5-5"  # 정밀 단추·실패 신호 때 쓰는 상위 모델(effort는 연결 때 정해져 대화 도중 못 바꿈: WORKLOG)
 WORK_DIR = Path(__file__).resolve().parents[4] / "data" / "agent"  # CLI 작업 폴더(프로젝트 파일과 분리)
-# CLI 자동 정리(autocompact)의 기준 창 크기. CLI가 이 값에서 여유분(약 3.3만)을 뺀 곳(약 6.7만 토큰)에서 스스로 정리한다(2026-12-15 실측).
+# CLI 자동 정리(autocompact)의 기준 창 크기. CLI가 이 값에서 여유분(약 3.3만)을 뺀 곳에서 스스로 정리한다(2026-12-15 실측: 10만 → 약 6.7만).
 # 기본값(모델 문맥 100만)이면 96.7만에서야 정리해 요청 1회 입력 10만 토큰 규칙(PLAN 3장)을 넘는다. 요약은 CLI가 하고 우리는 기준만 정한다.
-AUTO_COMPACT_WINDOW = "100000"
+# 11만(정리 지점 약 7.7만, 2026-12-18 실측: 문맥 75.0k 호출은 그대로, 다음 78.8k가 되기 직전 정리): 새 대화의 고정분(도구·안내)이 줄어(창 종류별 도구만 싣는다) 작업에 쓸 자리가 늘었고, 정리 직전 한 호출에
+# 큰 도구 결과가 붙어도 10만을 넘지 않게 약 2.3만을 남긴다. 너무 잦은 정리 알림이 실사용에서 문제였다(2026-12-18).
+AUTO_COMPACT_WINDOW = "110000"
 MAX_TURNS = 60  # 요청 한 번에 모델을 부르는 횟수 상한. 넘으면 '계속할까요?'를 묻고 같은 대화에서 잇는다(R3)
 TICK = 1.0  # 소식이 없을 때 무응답 시계를 보는 간격(초)
 STOP_GRACE = 15.0  # 중지를 보냈는데도 CLI가 이 초 안에 끝내지 않으면 연결을 끊고 끝낸다(멈춘 CLI에서 화면이 '진행 중'으로 남지 않게)
@@ -207,9 +210,28 @@ def _mcp_result(out: ToolOutput) -> dict:
     return {"content": content, "is_error": out.is_error}
 
 
-def build_server(execu: ToolExecutor):
+def connection_specs(execu: ToolExecutor, sig: tuple[frozenset[str], bool] | None = None) -> list[ToolSpec]:
+    """이 연결에 실을 도구 목록. 여러 창 모드(dynamic)에서는 지금 쓰는 창 종류의 도구만 싣는다(Antigravity 연결과 같은 방식).
+    모든 종류를 다 실으면 도구 97개·안내가 매 대화의 고정분이 되어 새 대화 첫 호출부터 문맥이 4만 토큰을 넘는다(2026-12-18 실측).
+    목록에 없다는 것은 안내일 뿐이고, 쓸 수 있는지는 실행층이 실행할 때 검사한다(지금과 같다)."""
+    specs = execu.specs()
+    if not getattr(execu, "dynamic", False):
+        return specs
+    families, attach = sig if sig is not None else window_signature(execu)
+    use = execu.specs_for(set(families), specs)
+    return use if attach else [s for s in use if s.name != "view_attachment"]
+
+
+def system_text(execu: ToolExecutor, sig: tuple[frozenset[str], bool] | None = None) -> str:
+    if not getattr(execu, "dynamic", False):
+        return system_for(execu)
+    families, attach = sig if sig is not None else window_signature(execu)
+    return system_for(execu, set(families), attach)
+
+
+def build_server(execu: ToolExecutor, specs: list[ToolSpec] | None = None):
     tools = []
-    for spec in execu.specs():
+    for spec in (specs if specs is not None else execu.specs()):
         tools.append(tool(spec.name, spec.description, spec.input_schema)(_handler(execu, spec)))
     return create_sdk_mcp_server(name=SERVER, version="1.0.0", tools=tools)
 
@@ -223,8 +245,8 @@ def _handler(execu: ToolExecutor, spec: ToolSpec):
     return run
 
 
-def tool_names(execu: ToolExecutor) -> list[str]:
-    return ["mcp__%s__%s" % (SERVER, s.name) for s in execu.specs()]
+def tool_names(execu: ToolExecutor, specs: list[ToolSpec] | None = None) -> list[str]:
+    return ["mcp__%s__%s" % (SERVER, s.name) for s in (specs if specs is not None else connection_specs(execu))]
 
 
 def side_agents(items: list[tuple[SA.Profile, list[str]]], effort: str = DEFAULT_EFFORT) -> dict[str, AgentDefinition]:
@@ -316,11 +338,16 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
     env = {"MCP_TOOL_TIMEOUT": "3600000",  # 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게(ms)
            "DISABLE_AUTOUPDATER": "1",  # SDK와 시험한 짝인 CLI 버전을 유지(N7: 앱이 받은 CLI가 스스로 바뀌지 않게)
            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": AUTO_COMPACT_WINDOW, **NO_MEMORY_ENV}
-    items = SA.profiles([s.name for s in execu.specs()]) if side else []
+    sig = window_signature(execu)  # 이 연결이 담은 창 종류(요청 사이·도중에 바뀌면 연결을 다시 연다)
+    specs = connection_specs(execu, sig)
+    items = SA.profiles([s.name for s in specs]) if side else []
+    if items and getattr(execu, "dynamic", False):  # 창 도구가 하나도 없는 곁일(창 없음일 때 공통 도구뿐)은 맡길 일이 없다: 정의·안내를 싣지 않는다
+        base = {s.name for s in connection_specs(execu, (frozenset(), False))}
+        items = [(p, ns) for p, ns in items if set(ns) - base]
     gate = getattr(execu, "side_gate", None)
     if gate is not None:
         gate.enable(items) if items else gate.disable()
-    system, tools, allowed, extra = system_for(execu), [], tool_names(execu), {}
+    system, tools, allowed, extra = system_text(execu, sig), [], tool_names(execu, specs), {}
     if items:
         system += "\n" + SIDE
         tools, allowed = ["Agent"], allowed + ["Agent"]
@@ -330,7 +357,7 @@ def make_options(execu: ToolExecutor, model: str = DEFAULT_MODEL, effort: str = 
         cli_path=cli_exe(),  # 인증 확인·로그인과 같은 CLI를 쓴다(SDK 자체 탐색과 어긋나지 않게)
         system_prompt=system,
         tools=tools,
-        mcp_servers={SERVER: build_server(execu)},
+        mcp_servers={SERVER: build_server(execu, specs)},
         strict_mcp_config=True,
         allowed_tools=allowed,
         disallowed_tools=list(BLOCKED_BUILTINS),
@@ -401,6 +428,7 @@ class ClaudeCliRunner:
         self.stream = stream
         self._effort = effort
         self.side = side  # 곁일 에이전트(G16)
+        self._sig = window_signature(execu)  # 지금 연결이 담은 창 종류·첨부 여부(바뀌면 같은 대화로 다시 연다)
         self.options = make_options(execu, model, effort, stream=stream, resume=resume, side=side)
         self.session_ref = resume  # CLI 대화 번호(첫 응답에서 정해진다). 앱이 저장해 두었다가 이어받기에 쓴다
         self.client: ClaudeSDKClient | None = None
@@ -461,6 +489,9 @@ class ClaudeCliRunner:
         """사용자 요청 하나를 처리한다. images는 (mime, base64) 목록(첨부 이미지). precise면 이 요청만 정밀 모델로 처리한다."""
         if self.client is None and self._dropped:  # 멈춘 CLI를 끊어 둔 뒤의 다음 요청: 같은 대화에 다시 붙는다(대화 번호가 없으면 새 대화)
             await self._reopen()
+        elif self.client is not None and window_signature(self.execu) != self._sig:  # 요청 사이에 창을 더하거나 뺐다: 지금 종류의 도구·안내로 같은 대화에 다시 붙는다
+            await self._drop_client()
+            await self._reopen()
         assert self.client, "start()를 먼저 부르세요"
         self._loop = asyncio.get_running_loop()
         self.execu.begin_request(precise)
@@ -499,8 +530,8 @@ class ClaudeCliRunner:
         while True:
             used, subtype = await self._receive()
             total.add(used)
-            if subtype == "reconnect":  # AI 쪽 소식이 끊겼다(G2): 같은 대화에 다시 붙어 끝난 동작을 알리고 잇는다
-                if not await self._reconnect():  # 다시 붙는 사이에 사용자가 중지했다
+            if subtype in ("reconnect", "windows"):  # 소식이 끊겼다(G2) / 도중에 새 종류의 창이 붙었다: 같은 대화에 다시 붙어 끝난 동작을 알리고 잇는다
+                if not await self._reconnect(stall=subtype == "reconnect"):  # 다시 붙는 사이에 사용자가 중지했다
                     self._emit_partial_usage(total)
                     self.io.event(Event("done", {"subtype": "interrupted"}))
                     return total
@@ -556,6 +587,11 @@ class ClaudeCliRunner:
                 if msg is _END:
                     break
                 self.live.beat()
+                if isinstance(msg, UserMessage) and not msg.parent_tool_use_id and not getattr(self.execu, "tool_active", 0) \
+                        and self._windows_added():
+                    # 도구 결과가 CLI로 넘어간 직후(request_window 등으로 지금 연결에 없는 창 종류가 붙었다): CLI는 연결 도중
+                    # 도구 목록 바뀜을 받지 않는다(SDK가 알림을 전하지 않음, 2026-12-18). 다음 모델 호출 전에 새 목록으로 다시 붙는다
+                    return used, "windows"
                 if isinstance(msg, StreamEvent):
                     self._on_stream(msg)
                 elif isinstance(msg, AssistantMessage) and msg.parent_tool_use_id:
@@ -642,6 +678,11 @@ class ClaudeCliRunner:
                     pass
         return used, subtype
 
+    def _windows_added(self) -> bool:
+        """지금 연결에 없는 창 종류(또는 첨부)가 새로 생겼는가. 창이 줄기만 했으면 그대로 둔다(안 쓰는 도구가 남을 뿐, 실행층이 막는다)."""
+        now = window_signature(self.execu)
+        return not now[0] <= self._sig[0] or (now[1] and not self._sig[1])
+
     def _emit_live(self) -> None:
         """요청 도중 지금까지 쓴 양(F16). 곁일 몫도 더한다."""
         vals = list(self._live_u.values()) + list(self._side_u.values())
@@ -691,17 +732,20 @@ class ClaudeCliRunner:
                 pass
 
     async def _reopen(self) -> None:
-        """끊어 둔 연결을 같은 대화 번호로 다시 연다."""
+        """끊어 둔 연결을 같은 대화 번호로 다시 연다. 도구·안내는 지금 창 종류로 새로 정한다."""
+        self._sig = window_signature(self.execu)
         self.options = make_options(self.execu, self.base_model, self._effort, stream=self.stream, resume=self.session_ref, side=self.side)
         self._prev_mu, self._prev_cost = {}, 0.0  # 새 연결은 누적 값을 0부터 준다
         self.current = self.base_model
         self._dropped = False
         await self.start()
 
-    async def _reconnect(self) -> bool:
+    async def _reconnect(self, stall: bool = True) -> bool:
         """AI 쪽 소식이 끊겼다(G2): 지금 연결을 버리고 같은 대화에 다시 붙어, 끝난 동작을 알리고 이어 가게 한다.
+        stall=False는 요청 도중 새 종류의 창이 붙어 도구 목록을 새로 받으려고 다시 붙는 것(무응답 이벤트를 내지 않는다).
         다시 붙는 사이에 사용자가 중지했으면 아무것도 보내지 않고 False."""
-        self.io.event(Event("ai_stall", {"provider": "claude_cli", "clues": []}))
+        if stall:
+            self.io.event(Event("ai_stall", {"provider": "claude_cli", "clues": []}))
         if self._live_u or self._side_u:  # 끊긴 연결이 쓴 양: 응답별로 받은 값을 더해 둔다(곁일 몫도)
             vals = list(self._live_u.values()) + list(self._side_u.values())
             self._carry.add(_usage_of(vals))
@@ -718,7 +762,7 @@ class ClaudeCliRunner:
         if self._stop_at:
             return False
         resumed = bool(self.session_ref)  # 대화 번호를 받기도 전에 멈췄으면 이어받을 대화가 없다: 요청 글을 다시 보낸다
-        await self.client.query(self.execu.reconnect_note() if resumed else self._sent_text)
+        await self.client.query((self.execu.reconnect_note() if stall else self.execu.reconnect_note("windows")) if resumed else self._sent_text)
         return True
 
     def _by_model(self, mu: dict | None, fallback: Usage) -> dict[str, Usage]:

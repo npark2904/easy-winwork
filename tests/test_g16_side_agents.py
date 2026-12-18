@@ -96,8 +96,14 @@ def mapped_exec(approve=True):
     return ex, io, w
 
 
-def dyn_exec():
-    return ToolExecutor([], IO(), catalogs=AgentSession.catalogs())
+def dyn_exec(io=None):
+    """웹·엑셀·일반·화면 지도 창이 모두 붙은 여러 창 연결(연결에 모든 창 종류의 도구가 실린다. 창이 없으면 곁일도 없다)."""
+    ex = ToolExecutor([], io or IO(), catalogs=AgentSession.catalogs())
+    ex.add_target(Target("웹 — 시험", Worker(), "웹", generic=True, web=True))
+    ex.add_target(Target("엑셀 — 시험", Worker(), "엑셀", generic=True, excel=True))
+    ex.add_target(Target("일반 — 시험", Worker(), "일반", generic=True))
+    ex.add_target(Target("접수 — 시험", Worker(), "화면 지도 창"))
+    return ex
 
 
 def start_side(ex, name="general-helper", tid="tu1", aid="ag1"):
@@ -177,7 +183,7 @@ def test_options_with_side_agents_open_only_the_delegation_tool():
     assert C.make_options(ex, effort="low", side=True).agents["general-helper"].effort == "low"
     assert set(o.hooks) == {"PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStart", "SubagentStop"}
     assert o.hooks["PreToolUse"][0].on_failure == "block"  # 훅이 실패하면 그 호출을 막는다
-    assert o.system_prompt == P.system_for(ex) + "\n" + P.SIDE
+    assert o.system_prompt == C.system_text(ex) + "\n" + P.SIDE
     assert set(ex.side_gate.enabled) == ALL_PROFILES
 
 
@@ -185,7 +191,7 @@ def test_options_without_side_agents_are_the_same_as_before():
     ex = dyn_exec()
     o = C.make_options(ex)
     assert o.tools == [] and o.agents is None and o.hooks is None
-    assert o.allowed_tools == C.tool_names(ex) and o.system_prompt == P.system_for(ex)
+    assert o.allowed_tools == C.tool_names(ex) and o.system_prompt == C.system_text(ex)
     assert not set(C.SIDE_ENV) & set(o.env)
     assert o.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
     assert o.disallowed_tools == C.BLOCKED_BUILTINS  # 둘째 방어선은 곁일과 상관없이(내장 도구가 하나도 없으니 동작은 같다)
@@ -508,7 +514,7 @@ def test_safety_net_ends_a_side_that_never_started():
     주 대화의 도구가 오면 그 곁일을 '시작되지 않음'으로 끝내고 호출을 받는다. 한 메시지 안의 [Agent, 도구]는 20초 안이라 거절."""
     now = [100.0]
     io = IO()
-    ex = ToolExecutor([], io, catalogs=AgentSession.catalogs())
+    ex = dyn_exec(io)
     ex.side_gate.clock = lambda: now[0]
     call = _hooks(ex)
     assert call("PreToolUse", tool_name="Agent", tool_use_id="a1", tool_input=dict(AGENT)) == {}
@@ -639,7 +645,7 @@ def test_usage_adds_the_side_share_and_side_text_is_not_shown():
 def test_dropping_a_stalled_connection_ends_the_side():
     """무응답으로 연결을 끊고 다시 붙으면(G2) 끊긴 연결의 곁일은 끝난 것: 새 연결에서 주 대화의 도구가 막히지 않는다."""
     io = IO()
-    ex = ToolExecutor([], io, catalogs=AgentSession.catalogs())
+    ex = dyn_exec(io)
     r = C.ClaudeCliRunner(ex, "claude-haiku-5-5", "high", side=True)
 
     class Dead:

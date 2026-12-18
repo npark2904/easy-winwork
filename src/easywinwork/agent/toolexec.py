@@ -760,14 +760,17 @@ class ToolExecutor:
         self._stopped_prev = True
         self.forget_views()  # 중지 때 돌려준 목록을 AI가 받지 못했을 수 있다
 
-    def reconnect_note(self) -> str:
+    def reconnect_note(self, why: str = "") -> str:
         """AI 연결을 다시 맺은 뒤 AI에게 보내는 글: 끊기기 전에 끝난 동작을 알려 같은 동작을 두 번 하지 않게 한다(G2).
-        승인 토큰은 한 번만 쓰이므로 위험 동작이 저절로 다시 실행되지는 않는다."""
+        승인 토큰은 한 번만 쓰이므로 위험 동작이 저절로 다시 실행되지는 않는다.
+        why="windows": 요청 도중 새 종류의 창이 붙어 도구 목록을 새로 받으려고 다시 맺었다(무응답 때문이 아님)."""
         def one(d):  # 도구 결과 글(화면·웹·파일에서 온 데이터)은 싣지 않는다: 앱이 쓴 알림 안에 섞이면 지시처럼 읽힐 수 있다
             return "%s %s → %s" % (d[0], d[1], "성공" if d[2] else "실패")
 
         self.forget_views()  # 끊기기 전 마지막 결과를 AI가 받았는지 모른다: 다음 web_snapshot은 전체
-        lines = ["[알림: AI 연결이 오래 응답하지 않아 프로그램이 다시 연결했습니다. 같은 대화를 이어갑니다. 사용자가 중지한 것이 아닙니다.]"]
+        lines = ["[알림: %s 같은 대화를 이어갑니다. 사용자가 중지한 것이 아닙니다.]" % (
+            "창 종류가 바뀌어 새 창의 도구를 쓸 수 있게 프로그램이 AI 연결을 다시 맺었습니다. 하던 일을 이어서 하세요." if why == "windows"
+            else "AI 연결이 오래 응답하지 않아 프로그램이 다시 연결했습니다.")]
         if self._last_done is None:
             lines.append("이번 요청에서 끝난 도구 동작은 아직 없습니다. 요청을 처음부터 진행하세요.")
         else:
@@ -1367,6 +1370,7 @@ class ToolExecutor:
         """AI 연결이 대화 앞부분을 스스로 정리했다(CLI 자동 정리): 다음 요청 앞에 장부·자료 목록을 다시 알린다.
         요청 도중이면 그 뒤 첫 도구 결과에도 한 번 붙인다(그 요청 안에서 기억을 잃은 AI가 같은 건을 다시 넣자고 하지 않게)."""
         self._work_retell = True
+        self._brief_sig = None  # 정리 요약이 [사용 중인 창] 목록을 잃었을 수 있다: 다음 요청에 다시 싣는다
         self.forget_views()
         if self._in_request:
             self._trim_note = True

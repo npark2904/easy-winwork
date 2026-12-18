@@ -118,22 +118,24 @@ ToolExecutor (도구 실행층, agent/toolexec.py) ── 어떤 방식이든 �
 |---|---|---|
 | `tools` | `[]` (곁일 에이전트를 켜면 `["Agent"]` 하나, 5-5) | CLI 기본 도구(Bash, 파일 읽기·쓰기, 웹 등)를 모두 끔. 예외는 곁일을 맡기는 도구 하나(설정으로 끔). 첨부 읽기용 코드 실행은 CLI Bash가 아니라 우리 MCP 도구 `run_python`(제한 실행기)으로 제공 — 이유: 대상 PC에 Git Bash가 없을 수 있음, AI 회사를 바꿔도 그대로 쓰임, 제한(Job Object 등)을 우리 코드로 강제 |
 | `mcp_servers` | `{"eww": 같은 프로세스 MCP 서버}` | 우리 도구만 제공 |
-| `allowed_tools` | `mcp__eww__*` 우리 도구 이름 전부 | 묻지 않고 실행(승인은 실행층이 처리) |
+| `allowed_tools` | `mcp__eww__*` 이 연결에 실린 우리 도구 이름(아래 "연결에 싣는 도구·안내") | 묻지 않고 실행(승인은 실행층이 처리) |
 | `permission_mode` | `dontAsk` | 허용 목록 밖의 도구는 묻지 않고 거부 |
 | `disallowed_tools` | `Bash`·`PowerShell`·`Read`·`Write`·`Edit`·`MultiEdit`·`NotebookEdit`·`Glob`·`Grep`·`LS`·`WebFetch`·`WebSearch`·`TodoWrite`·`Skill`·`SlashCommand`·`Monitor`·`Workflow`·`Agent(fork)` | 둘째 방어선: 셸·파일·웹 가져오기 내장 도구를 이름으로도 막는다(곁일을 켜든 끄든 같다. 끈 연결에는 내장 도구가 하나도 없으니 동작은 전과 같다, 2026-12-16 실제 CLI로 확인) |
 | `setting_sources` | `[]` | 사용자·프로젝트 설정(훅, CLAUDE.md, 플러그인 등)을 읽지 않음 |
 | `strict_mcp_config` | `True` | 다른 MCP 서버를 불러오지 않음 |
-| `system_prompt` | 우리 프롬프트(`agent/prompt.py`) | Claude Code 기본 프롬프트를 쓰지 않음(토큰 절약·역할 분리) |
+| `system_prompt` | 우리 프롬프트(`agent/prompt.py`). 여러 창 모드는 지금 쓰는 창 종류의 안내만 | Claude Code 기본 프롬프트를 쓰지 않음(토큰 절약·역할 분리) |
 | `model` / `effort` | `claude-haiku-5-5` / `high` | 사용자 결정 |
 | `cli_path` | `cli_exe()`: 번들 → 앱이 설치한 것(`data/cli/claude_cli/claude.exe`) → PATH의 `claude.exe` → `~/.local/bin/claude.exe` | 로그인 확인·로그인 시작과 같은 CLI를 쓴다. npm의 `claude.cmd`는 SDK가 거부해 보지 않는다. 앱 설치는 SDK에 번들된 것과 같은 버전으로 고정(N7) |
 | `cwd` | `data/agent/` | 프로젝트 파일과 분리 |
 | `env` | `MCP_TOOL_TIMEOUT=3600000`, `DISABLE_AUTOUPDATER=1` | 사용자가 승인·질문에 답하는 동안 도구 호출이 끊기지 않게. CLI가 스스로 업데이트해 SDK와 시험한 버전 짝이 어긋나지 않게(N7) |
 | 대화 저장 | CLI 기본 정책대로 저장(`%USERPROFILE%\.claude\projects\<data-agent 폴더>\<대화번호>.jsonl`) | **2026-12-15 사용자 결정**으로 예전의 `--no-session-persistence`를 뺐다(CLI 기본 동작을 따름). 앱 재실행·옛 대화 열기는 `resume`(대화 번호)로 이어받는다. SDK 경로에서는 CLI의 30일 삭제(`cleanupPeriodDays`)가 돌지 않아(실측) 앱이 시작할 때 보관 기간(`retention_days`)이 지난 파일을 지우고(`providers.purge_sessions`), 앱에서 대화를 지우면 그 파일도 지운다(`forget_session`) |
-| `env` 자동 정리 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` | CLI 기본 자동 정리를 쓰되 기준 창을 10만으로: 약 6.7만 토큰에서 CLI가 스스로 앞부분을 요약한다(요청 1회 입력 10만 이하 유지, 실측). 정리되면(`compact_boundary`) 화면에 "대화가 길어져 AI가 앞부분을 자동으로 정리했습니다" 한 줄 |
+| `env` 자동 정리 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW=110000` | CLI 기본 자동 정리를 쓰되 기준 창을 11만으로: 약 7.7만 토큰에서 CLI가 스스로 앞부분을 요약한다(실측: 문맥 75.0k 호출은 그대로, 78.8k가 되기 직전 정리). 정리 직전 한 호출에 큰 도구 결과(CLI 상한 약 2.5만 토큰)가 붙어도 요청 1회 입력 10만 이하를 지킨다. 처음 값 10만(약 6.7만)은 새 대화의 고정분이 4만 토큰을 넘던 때라 작업 자리가 2.4만뿐이어서 알림이 한두 요청마다 떴다(고정분을 줄인 뒤 올림, 2026-12-18). 정리되면(`compact_boundary`) 화면에 "대화가 길어져 AI가 앞부분을 자동으로 정리했습니다" 한 줄(진짜 CLI 정리일 때만 낸다) |
 | `env` 자동 메모리 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`(곁일을 켜든 끄든, 판단·요약용 짧은 호출에도) | 사용자·프로젝트 설정을 읽지 않는 규칙과 같은 방향. `setting_sources=[]`여도 CLI의 자동 메모리는 실리고, 작업 폴더가 git 저장소 안이면 그 저장소의 메모리가 첫 입력에 약 940토큰 실렸다(2026-12-16 실측). 이 값이면 실리지 않는다(실제 CLI 시작 소식의 메모리 경로가 비어 있음) |
 | `max_turns` | 60 | 넘으면(`error_max_turns`) 오류 대신 "작업이 길어지고 있습니다(모델 호출 N회). 계속할까요?" 카드 → `계속`이면 같은 대화에서 이어서, 아니면 지금까지 한 일을 보고하게 한다(R3, 실제 CLI로 확인) |
 | 환경변수 `ANTHROPIC_API_KEY` | CLI 실행 때 넘기지 않음 | 넘기면 CLI가 API 과금으로 바뀜. 구독 로그인을 씀 |
 
+- **연결에 싣는 도구·안내(여러 창 모드, 두 AI 연결 공통 방식)**: 도구 목록과 안내는 대화 내내 매 모델 호출에 실리는 고정분이다. 여러 창 모드(`dynamic`)에서 모든 종류(화면 지도·일반·웹·엑셀·오피스·메일)를 다 실으면 새 대화 첫 호출 문맥이 약 4.4만 토큰(도구 98개)이 되어 작업 자리가 2.4만뿐이었다. 그래서 Claude 연결도 Antigravity처럼 **지금 쓰는 창 종류의 도구(`execu.specs_for`)와 안내(`system_for(execu, families, attach)`)만** 싣는다(`claude_cli.connection_specs`·`system_text`, 첨부 도구 `view_attachment`는 첨부가 있을 때만). 실측 첫 호출 문맥(곁일 켬): 전부 4.4만 → 엑셀+웹 2.2만 → 창 없음 0.6만(곁일 끔: 4.1만 → 1.9만 → 0.6만; 곁일은 약 0.3만을 더한다). 곁일 프로필의 도구도 같은 목록에서만 고르고, 창 도구가 하나도 없는 프로필(창 없음일 때)은 정의·안내(`SIDE`)·맡기는 도구를 싣지 않는다. 명령줄로 대상을 고정한 연결은 전과 같다. 목록에 없다는 것은 안내일 뿐이고 쓸 수 있는지는 실행층이 실행할 때 검사한다.
+  - **연결의 종류 표식**(`prompt.window_signature`: 창 종류 집합·첨부 유무)을 Runner가 기억한다. **요청 사이**에 달라졌으면 `send()` 시작에서 같은 대화 번호로 다시 연다(`_drop_client`→`_reopen`, 대화 번호가 아직 없으면 새 연결). **요청 도중**(`request_window` 등으로 지금 연결에 없는 종류가 붙음): CLI는 연결 도중 도구 목록 바뀜을 받지 않는다(SDK 브리지가 list_changed 알림을 CLI로 전하지 않고, 도구 목록은 연결 때 한 번만 읽음: 실제 CLI로 확인) → 도구 결과가 CLI로 넘어간 직후(`UserMessage`, 곁일 것이 아니고 도는 도구가 없을 때) 같은 대화로 다시 붙고 "창 종류가 바뀌어 도구 목록을 새로 받았다, 하던 일을 이어서" 글을 보낸다(`_reconnect(stall=False)`: `ai_stall` 이벤트 없음, 사용량·곁일 상태 이어 붙이기는 무응답 때와 같음). 창이 줄기만 했으면 다시 열지 않는다. 실제 CLI로 `ask_user` 뒤 웹 창을 붙이는 과제에서 다시 붙은 연결이 새 웹 도구를 불렀음을 확인했다.
 - **터미널 창 숨김**: 배포판은 콘솔 없는 `pythonw`로 뜨기 때문에, 콘솔 프로그램인 CLI를 그냥 띄우면 윈도우가 새 터미널 창을 만든다(닫으면 CLI가 죽어 'AI 연결 오류'). SDK는 생성 플래그를 받지 않아 `backends/claude_cli.py`의 `hide_child_consoles()`가 `anyio.open_process`에 `CREATE_NO_WINDOW`를 붙이는 포장을 한 번 씌운다(`pythonw`에서 콘솔 창 유무로 확인). 연결이 끊기면 컨트롤러가 Runner를 버리고 다음 요청에서 같은 CLI 대화를 이어받는다(`resume`). 이어받기가 안 될 때만 이전 대화 글을 참고용으로 다시 전달한다(`_recap`, 6,000자).
 - 인증: Claude Code 로그인 정보(`%USERPROFILE%\.claude\`)를 그대로 쓴다. 이 PC는 VS Code의 Claude Code로 로그인돼 있다.
 - 구독 사용량 한도에 가까워지면 CLI가 알려 주는 `RateLimitEvent`를 경고로 보여 준다(Pro 요금제 고려).

@@ -65,6 +65,7 @@ uv run python scripts/gen_mock_screenmap.py # MockApp 화면 지도 다시 생�
 uv run python scripts/run_scenarios.py --small   # 고정 평가 묶음 작은 판(실제 AI를 불러 구독 사용량을 씀, 필요할 때만. 자세히 doc/SCENARIOS.md)
 uv run python scripts/run_scenarios.py --set g4 --repeat 3   # 평가표(프로그램 종류 × 동작, 33과제 × 3회, 약 40분). 기준선과 판단 기준은 doc/SCENARIOS.md '5차 G4'
 ```
+- **사용 기록 요약(`easywinwork.diag`)**: "AI가 토큰을 너무 쓴다·대화 정리 알림이 잦다" 같은 실사용 문제를 다른 PC(사내 PC 등)에서 숫자로 확인할 때 쓴다. 배포판에서는 `app\python\python.exe -m easywinwork.diag`(개발 폴더에서는 `uv run python -m easywinwork.diag`, 다른 data 폴더는 `--data`, 화면에만 내려면 `--no-save`)를 돌리면 화면과 `data\diag-요약-<날짜>.txt`에 ① 요청별 새 입력·다시 읽음·출력·모델 호출·도구 호출·마지막 문맥·그림 도구 수 ② 도구 이름별 횟수와 screenshot 도구 수 ③ CLI 대화 기록의 첫 호출 문맥·최대 문맥·자동 정리(직전·직후 토큰)·곁일 호출 수가 나온다. **내용은 하나도 나오지 않는다**(대화 글·도구 인자와 결과·창 제목·파일 이름·사용자 폴더 경로 없음, 암호화된 동작 기록 `sealed`는 열지 않음). 그 파일의 숫자만 보내 달라고 하면 된다.
 - 시험 쪽 함정(전체 실행에서만 나는 실패): 시험 프로세스 안에서 Qt 앱을 만들 때는 **위젯도 되는 `QApplication`**으로 만들고 화면 없음(`QT_QPA_PLATFORM=offscreen`) 설정은 만드는 동안만 둔다. 위젯 없는 `QGuiApplication`이 남으면 뒤의 위젯 시험에서 프로세스가 요약 없이 끝나고, 설정이 남으면 시험이 띄우는 Qt 모의 폼·진짜 창 장면이 창 없이 떠서 줄줄이 실패한다.
 - MockApp은 본 창을 먼저 보이고 화면을 그 뒤에 만든다. 시험 픽스처(`tests/conftest.py`의 `MockApp`)는 빈 메시지 하나로 메시지 루프에 들어간 것을 확인한 뒤 돌려준다(고정 대기만 두면 느릴 때 칸이 덜 만들어져 있다).
 

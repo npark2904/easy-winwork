@@ -21,7 +21,7 @@ def test_options_keep_cli_history_and_set_compact_window():
     ex = ToolExecutor([Target("t", FakeWorker(err("x")), "d")], IO(), worker_specs=SPEC)
     o = CC.make_options(ex)
     assert "no-session-persistence" not in (o.extra_args or {})  # CLI 기본 정책대로 대화를 저장(2026-12-15 사용자 결정)
-    assert o.env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "100000"  # 약 6.7만 토큰에서 CLI가 스스로 정리(요청 1회 10만 이하)
+    assert o.env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "110000"  # 약 7.7만 토큰에서 CLI가 스스로 정리(요청 1회 10만 이하, 2026-12-18 상향)
     assert o.resume is None and o.max_turns == CC.MAX_TURNS
     assert CC.make_options(ex, resume="abc-123").resume == "abc-123"
 
