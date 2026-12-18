@@ -55,6 +55,19 @@ KEYS = {"enter": (0x0D, 13), "tab": (0x09, 9), "escape": (0x1B, 27), "esc": (0x1
         "delete": (0x2E, None), "up": (0x26, None), "down": (0x28, None), "left": (0x25, None), "right": (0x27, None),
         "home": (0x24, None), "end": (0x23, None), "pageup": (0x21, None), "pagedown": (0x22, None), "space": (0x20, 32)}
 MOD_VK = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12}
+# 표준 입력칸에서 창 메시지로 대신할 수 있는 Ctrl 조합: 조합 → (메시지, wParam, lParam, 방법 이름). WM_CUT=0x300 WM_COPY=0x301 WM_PASTE=0x302 EM_UNDO=0xC7 EM_SETSEL=0xB1
+EDIT_MSG_COMBOS = {"ctrl+a": (0x00B1, 0, -1, "select_all"), "ctrl+c": (0x0301, 0, 0, "wm_copy"), "ctrl+x": (0x0300, 0, 0, "wm_cut"),
+                   "ctrl+v": (0x0302, 0, 0, "wm_paste"), "ctrl+z": (0x00C7, 0, 0, "em_undo")}
+PASTE_COMBOS = {"ctrl+v", "ctrl+shift+v", "shift+insert"}  # 붙여넣기가 되는 조합: 어느 경로로 보내든 붙여넣기 규칙(설정·명령 창·원격 창)을 지킨다
+INTERRUPT_COMBOS = {"ctrl+c", "ctrl+break"}  # 명령 창·터미널에서는 실행 중인 일을 끊는 조합: 그때마다 승인
+CHROMIUM_CLASS_PREFIXES = ("Chrome_", "CefBrowserWindow")  # 크롬·엣지·VS Code·일렉트론·CEF·WebView2 창과 그 안의 화면 창
+
+
+def is_chromium_class(cls: str) -> bool:
+    """크롬 엔진 창인가(창 클래스 이름으로). 이 창들은 창 메시지로 보낸 키를 일반 프로그램과 다르게 받는다."""
+    return str(cls or "").startswith(CHROMIUM_CLASS_PREFIXES)
+
+
 # 닫기·저장·전송·인쇄가 될 수 있는 조합키: 매번 승인. 낱개 Enter·Delete는 묻지 않는다(2026-12-15 사용자 결정)
 COMBO_NEEDS_APPROVAL = {"alt+f4", "ctrl+s", "ctrl+shift+s", "ctrl+enter", "ctrl+shift+enter", "alt+enter", "alt+s", "ctrl+w", "ctrl+p",
                         "ctrl+q", "ctrl+f4", "shift+delete"}
@@ -130,7 +143,8 @@ TOOL_SPECS = [
      "max_rows(기본 50)줄씩, has_more면 offset을 늘린다. 참조 전용 창에서도 쓴다.",
      _obj({"target": S, "control": I, "offset": I, "max_rows": I})),
     ("win_menu", "메뉴를 이름으로 실행한다. path는 '파일 > 내보내기'처럼 위에서부터. list=true면 실행하지 않고 그 단계의 항목만 본다(path 생략 시 맨 위 메뉴). "
-     "오른쪽 단추로 연 메뉴도 path에 항목 이름을 주면 고른다. 실행했으면 invoked를 돌려주니 **같은 메뉴를 다시 실행하지 않는다**.",
+     "오른쪽 단추로 연 메뉴도 path에 항목 이름을 주면 고른다. 결과에 invoked가 있으면 실행한 것이다(executed=true는 프로그램이 받았다고 답함, "
+     "'sent'·'unknown'은 받았는지 모르지만 실행됐을 수 있음): **같은 메뉴를 다시 실행하지 않는다**. 다 끝난 뒤 남은 메뉴 창은 새 창으로 알리지 않는다.",
      _obj({"path": S, "list": B, "approval": S})),
     ("win_wait", "조건이 될 때까지 기다린다. text(나타날 글), gone(사라질 글: '조회 중' 등), window(새로 뜰 창의 제목 "
      "일부), control/target(쓸 수 있게 될 컨트롤) 중 준 것이 모두 되면 met=true. timeout 초(기본 "
@@ -138,7 +152,8 @@ TOOL_SPECS = [
      _obj({"text": S, "gone": S, "window": S, "control": I, "target": S, "timeout": N})),
     ("win_key", "키나 조합키: enter, tab, escape, backspace, delete, 방향키(up/down/left/right), home, end, pageup, pagedown, space, f1~f12, "
      "글자, ctrl+a·shift+end·ctrl+shift+left처럼 ctrl/shift/alt+키. alt+f4·ctrl+s·ctrl+enter 같은 닫기·저장·전송 조합은 매번 승인. "
-     "Ctrl+글자 외의 조합은 real=true 필요.",
+     "조합키(Ctrl·Alt+키)는 창 메시지로 보내면 글자로 들어가므로 실제 입력(real=true)으로만 보내고, 설정이 꺼져 있으면 글자를 보내지 않고 거절한다"
+     "(표준 입력칸의 ctrl+a·c·x·v·z는 같은 일을 하는 편집 메시지로 보낸다). 표준 입력칸이면 결과에 value·chars(늘고 준 글자 수)가 있다.",
      _obj({"key": S, "control": I, "real": B, "approval": S}, ["key"])),
     ("win_paste_image", "그림을 직전에 누른 자리에 붙인다(실제 Ctrl+V). file(작업 폴더 그림·첨부 번호) 또는 window(다른 창 이름)+region([x,y,w,h]). "
      "region은 그 창의 직전 win_screenshot·web_screenshot 그림 좌표(생략하면 전체). window로 캡처하면 처음에는 붙이지 않고 잘라낸 그림을 보여 준다: "
@@ -1162,6 +1177,10 @@ class GenericToolbox(ActionsMixin, FileDialogMixin, FindMixin):
     def _paste_blocked_here(self) -> bool:
         return w.class_name(w.root_of(self.cur)) in NO_PASTE_CLASSES
 
+    def _terminal_here(self) -> bool:
+        """붙인 창이 명령 창·터미널·원격 창인가(Ctrl+C가 실행 중인 일을 끊는 곳)."""
+        return self._paste_blocked_here() or (adapter_exe_name(self.cur) or "").lower() in COPY_BLOCK_EXES
+
     def _paste(self, h, text: str, saved):
         """클립보드에 글을 넣고 Ctrl+V 한 번. 붙은 것을 확인한(또는 넉넉히 기다린) 뒤 원래 클립보드로 되돌린다."""
         data = text.replace("\n", "\r\n")
@@ -1674,7 +1693,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin, FindMixin):
             for ch in text:
                 if ch == "\n":
                     self._post_key(h, 0x0D, 13)
-                    time.sleep(0.05)
+                    time.sleep(0.15 if is_chromium_class(w.class_name(h)) else 0.05)  # 크롬 엔진은 Enter의 글자를 다음 글자들 뒤에 만들 수 있어 더 기다린다
                     continue
                 for unit in _utf16(ch):
                     w.post(h, 0x0102, unit, 1)  # WM_CHAR
@@ -1718,10 +1737,17 @@ class GenericToolbox(ActionsMixin, FileDialogMixin, FindMixin):
                 res["note"] = "원래 있던 글에 이어 넣었습니다. 바꾸려던 것이면 replace=true로 다시 하세요."
 
     def _post_key(self, h, vk: int, ch):
+        """창 메시지로 키 하나. **키 누름(WM_KEYDOWN/UP)과 글자(WM_CHAR)를 같이 보내지 않는다**: 거의 모든 프로그램의 메시지 순환이
+        TranslateMessage로 키 누름에서 글자를 만들어 내므로 둘을 같이 보내면 두 번 들어간다(실측 2026-12-19, 표준 입력칸·윈폼·WPF·Qt·
+        VB6 모의 앱·VS Code 모두 137 → 113377, Enter 한 번 → 줄바꿈 두 번).
+        - 인쇄할 수 있는 글자(ch가 32보다 큼): WM_CHAR만(키 누름이 필요한 프로그램은 없었고, 키 누름만 보내면 일부 WPF 창이 못 받았다).
+        - 그 밖의 키(Enter·Tab·Esc·Backspace·방향·Delete·Space·F키 등): 키 누름·뗌만. Qt·WPF·크롬 엔진은 이런 키를 글자 메시지로는 받지 않고
+          (Enter 0번, Backspace 안 지워짐), 표준 입력칸·윈폼·VB6은 키 누름에서 글자를 스스로 만든다."""
         scan = w.MapVirtualKeyW(vk, 0)
-        w.post(h, 0x0100, vk, 1 | (scan << 16))
-        if ch is not None:
+        if ch is not None and ch > 32:
             w.post(h, 0x0102, ch, 1 | (scan << 16))
+            return
+        w.post(h, 0x0100, vk, 1 | (scan << 16))
         w.post(h, 0x0101, vk, 1 | (scan << 16) | (0xC0 << 24))
 
     def _around_point(self, width: int = 520, height: int = 180) -> str | None:
@@ -1873,6 +1899,9 @@ class GenericToolbox(ActionsMixin, FileDialogMixin, FindMixin):
                             setting="allow_real_input", retry_real=True)
             real = True
         before = set(self._raw_windows())
+        reread = not real and h != self.cur and (len(k) == 1 or k in ("enter", "space", "tab", "backspace", "delete")) \
+            and _kind(w.class_name(h), h, True) == "edit" and not self._secret_target(h)
+        text0 = self._edit_lines(h) if reread else None
         if real:
             self._real_key(h, vk)
         else:
@@ -1881,13 +1910,20 @@ class GenericToolbox(ActionsMixin, FileDialogMixin, FindMixin):
             self._post_key(h, vk, ch)
         time.sleep(0.5)
         res = {"key": k, "target_class": w.class_name(h)}
+        if text0 is not None:  # 입력 뒤 다시 읽기: 표준 입력칸이면 글자가 몇 개 늘고 줄었는지 알린다(안 들어갔거나 두 번 들어간 것을 알아챈다)
+            text1 = self._edit_lines(h)
+            if text1 is not None:
+                res["value"] = text1[-200:]
+                res["chars"] = len(text1) - len(text0)
         if real:
             res["real"] = True
         self._adopt(set(self._raw_windows()) - before)
         if set(self._other_windows()) - before:
             res["hint"] = "새 창이 열렸을 수 있습니다. win_windows로 확인하세요."
+        if not real and is_chromium_class(res["target_class"]) and (len(k) == 1 or k in ("enter", "space", "tab")):
+            res["note"] = ("크롬 엔진 창: 글자 키는 지금 포커스가 있는 곳으로 갑니다. 단축키로 연 입력 상자가 닫혀 있었다면 문서에 들어가니 "
+                           "화면으로 확인하세요.")
         return res
-
 
     def _key_combo(self, combo: str, mods: list[int], k: str, vk: int, control, real: bool, approval) -> dict:
         h, _ = self._key_target(control)
@@ -1896,9 +1932,30 @@ class GenericToolbox(ActionsMixin, FileDialogMixin, FindMixin):
         gate = self._session_gate(approval)
         if gate:
             return gate
+        std = h != self.cur and _kind(w.class_name(h), h) == "edit"  # 표준 입력칸: Ctrl 조합 몇 개는 확실한 대체 경로가 있다
+        by_msg = not real and std and combo in EDIT_MSG_COMBOS  # 편집 메시지로 처리하는 조합(실제 입력이 필요 없음)
+        # 붙여넣기가 되는 조합은 경로(편집 메시지·실제 입력)와 관계없이 붙여넣기 규칙을 지킨다(설정·명령 창·원격 창).
+        if combo in PASTE_COMBOS and (not self.allow_paste or self._paste_blocked_here()):
+            return _err("paste_off" if not self.allow_paste else "paste_blocked",
+                        "붙여넣기(%s)는 설정에서 꺼져 있거나 이 창(명령 창·원격 창)에는 허용되지 않습니다." % combo.upper() if not self.allow_paste
+                        else "명령 창·원격 창에는 붙여넣지 않습니다.")
+        # 실제 입력이 필요한데 설정이 꺼져 있으면 승인을 묻기 *전에* 거절한다. 실행층은 승인 전에 받은 needs_foreground만 '이 요청 동안 실제 입력 켜기'로
+        # 이어 준다(승인 뒤 거절이면 승인 → 거절 → 다시 승인 → 다시 거절을 되풀이하고 끝내 실행되지 않는다).
+        if not by_msg and not real and not self.allow_real:
+            # 창 메시지로는 Ctrl·Alt 상태가 전해지지 않아 조합키가 그냥 글자로 들어간다(크롬 엔진 창은 확실히, 일반 프로그램도 실측: 모의 폼에서
+            # Ctrl+C·Ctrl+E가 칸에 'ce'로 들어갔다). 글자를 보내지 않고 거절한다.
+            extra = " 단추·메뉴·목록은 win_find로 찾아 win_click·win_menu로 누르면 글자가 남지 않습니다." if is_chromium_class(w.class_name(h)) else ""
+            return _err("needs_foreground", "%s 조합키는 창 메시지로 보내면 글자로 들어가 내용이 바뀝니다. 그래서 글자를 보내지 않았습니다. 실제 키보드 입력이 "
+                                            "필요합니다(설정 allow_real_input).%s" % (combo.upper(), extra),
+                        setting="allow_real_input", retry_real=True, nothing_typed=True)
         fd = self._fd_of(h)
         if fd and (k == "enter" or ("alt" in combo.split("+") and k != "f4")):  # 파일 대화상자의 확정(Enter·단추 단축키 Alt+O 등, G19 검토 1)
             need = self._confirm_need(fd, approval, "%s 키" % combo.upper())
+            if need:
+                return need
+        elif combo in INTERRUPT_COMBOS and self._terminal_here():  # 명령 창·터미널의 Ctrl+C·Ctrl+Break는 실행 중인 일을 끊는다: 그때마다 승인
+            need = self._need(approval, "win_key:%s 키 입력" % combo.upper(),
+                              "%s 키는 명령 창·터미널에서 실행 중인 일을 끊습니다. 그때마다 승인이 필요합니다." % combo.upper())
             if need:
                 return need
         elif combo in COMBO_NEEDS_APPROVAL:
@@ -1915,24 +1972,18 @@ class GenericToolbox(ActionsMixin, FileDialogMixin, FindMixin):
                     return need
         before = set(self._raw_windows())
         res: dict = {"key": combo, "target_class": w.class_name(h)}
-        ctrl_letter = mods == [MOD_VK["ctrl"]] and len(k) == 1 and k.isalpha()
-        if not real and ctrl_letter and w.class_name(h).startswith("Chrome_"):
-            # 크롬 엔진 창은 Ctrl 상태 없이 온 키를 글자로 받는다(실측 2026-12-16: Ctrl+H를 보냈더니 문서에 'h'가 들어갔다)
-            if not self.allow_real:
-                return _err("needs_foreground", "이 프로그램(크롬 엔진)은 창 메시지로 보낸 %s를 글자로 받아들여 내용이 바뀝니다. 실제 키보드 입력이 "
-                                                "필요합니다." % combo.upper(), setting="allow_real_input", retry_real=True)
-            real = True  # 다시 부르지 않는다: 승인 검사는 위에서 끝났다(다시 부르면 이미 쓴 토큰으로 또 물어 끝내 실행되지 않았다)
-        if not real and combo == "ctrl+a" and h != self.cur and _kind(w.class_name(h), h) == "edit":
-            w.send(h, 0x00B1, 0, -1)  # 표준 입력칸: EM_SETSEL로 전체 선택(확실함)
-            res["method"] = "select_all"
-        elif not real and ctrl_letter:
-            # 창 메시지로는 Ctrl 상태를 전할 수 없다 → 키 + 제어 글자(Ctrl+A=1, Ctrl+Z=26 …)를 보낸다. 받는 프로그램도 있고 아닌 것도 있다
-            self._post_key(h, vk, ord(k) - 96)
-            res["note"] = "창 메시지로 보냈습니다(Ctrl 상태는 전해지지 않음). 반응이 없으면 real=true(실제 입력)로 다시 하세요."
+        if by_msg:
+            # 창 메시지로는 Ctrl 상태를 전할 수 없다: 키를 보내면 Ctrl 없는 글자('z', 'c')가 칸에 들어간다(실측). 그래서 키가 아니라 같은 일을 하는
+            # 편집 메시지를 보낸다.
+            before_txt = self._edit_lines(h) if combo in ("ctrl+x", "ctrl+v", "ctrl+z") else None
+            w.send(h, EDIT_MSG_COMBOS[combo][0], EDIT_MSG_COMBOS[combo][1], EDIT_MSG_COMBOS[combo][2])
+            res["method"] = EDIT_MSG_COMBOS[combo][3]
+            if before_txt is not None:
+                time.sleep(0.15)
+                after = self._edit_lines(h)
+                if after is not None:
+                    res["value"], res["chars"] = after[-200:], len(after) - len(before_txt)
         else:
-            if not real and not self.allow_real:
-                return _err("needs_foreground", "%s 조합키는 창 메시지로 보낼 수 없어 실제 키보드 입력이 필요합니다." % combo.upper(),
-                            setting="allow_real_input", retry_real=True)
             with self._real_input():
                 if h and w.IsWindow(h):
                     w.focus(h)

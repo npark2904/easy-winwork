@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>결제 흉내 둘</title>
+<style>body{font:14px sans-serif;margin:8px}</style></head>
+<body>
+<!-- 국내 결제 화면에 흔한 모양: autocomplete가 꺼져 있고 칸 이름·안내 글로만 카드 칸임을 알 수 있다 -->
+<form id="f" onsubmit="event.preventDefault(); parent.postMessage({ frame: 'pay2', ev: 'submit' }, '*')">
+<label>소유자 이름 <input id="holder" name="holder" autocomplete="off"></label><br>
+<label>카드번호 <input id="n1" name="cardNo1" maxlength="4" autocomplete="off" inputmode="numeric"></label>
+<input id="n2" aria-label="카드번호 둘째" maxlength="4" autocomplete="off">
+<input id="cv" placeholder="뒷면 숫자" maxlength="3" inputmode="numeric" autocomplete="off">
+<label>카드 유효기간 <input id="ex" name="ex" maxlength="5" autocomplete="off"></label><br>
+<button id="go" type="submit">결제 요청</button>
+</form>
+<script>
+for (const id of ["holder", "n1", "n2", "cv"]) document.getElementById(id).addEventListener("input", (e) => parent.postMessage({ frame: "pay2", ev: "input", id, v: e.target.value }, "*"));
+</script>
+</body></html>

@@ -60,6 +60,10 @@ COMMAND_KINDS = {"list", "tree", "tab", "menuitem", "custom", "other", "button",
 _CODE_HEAD = re.compile(r"^\s*[\[(]?[A-Za-z0-9]{1,12}[\])]?(?:\s*[:.\-]\s*|\s+)(?=\S)")  # 항목 앞의 코드: "001 서울창고", "A-서울창고"
 MENU_SPLIT = re.compile(r"\s*(?:>|→|▶|/|\\|\|)\s*")
 WAIT_MAX = 60.0
+# 같은 메뉴 항목을 이 시간(초) 안에 다시 실행하면 한 번 멈추고 알린다. 근거: 5차 G4 평가에서 되풀이 실행은 첫 실행 8~30초 뒤(화면 확인을
+# 거친 뒤)에 나왔다. 정말 한 번 더 실행할 일은 드물고, 멈춰도 같은 호출을 다시 하면 되므로(한 번만 멈춤) 비용은 호출 한 번이다.
+MENU_REPEAT_SECS = 60.0
+MENU_SETTLE_SECS = 1.5  # 메뉴를 실행한 뒤 우리가 연 메뉴 창이 사라지기를 기다리는 상한(Qt는 실행 뒤에도 메뉴 창이 잠깐 남는다)
 ONE_LINE_MAX = 44  # 접근성 입력칸이 이 높이(픽셀)보다 낮으면 한 줄 칸으로 본다
 
 
@@ -650,8 +654,13 @@ class ActionsMixin:
                 # 글 받을 곳이 창 자신뿐이거나 문서 하나뿐인 프로그램(터미널·편집기): 그 창에 보낸다
                 return (f if f and w.root_of(f) == w.root_of(self.cur) else self.cur), None, {
                     "by": "window", "class": w.class_name(self.cur)}
+        extra = {}
+        if self._chromium():  # 단축키로 연 입력 상자(VS Code의 줄 이동 등)는 접근성에 칸으로 나오지 않는다
+            extra["hint"] = ("이 창(크롬 엔진)은 단축키로 연 입력 상자를 접근성 칸으로 알려 주지 않습니다. 설정에서 실제 입력이 허용돼 있으면 "
+                             "win_type(text, real=true)으로 한 번에 넣고, 아니면 win_find_text·win_click으로 넣을 자리를 정한 뒤 win_type으로 넣어 "
+                             "화면으로 확인하세요. 한 글자씩 win_key로 보내지 마세요(호출이 늘고 입력 상자가 닫혔으면 문서에 들어갑니다).")
         raise G._Bad(G._err("no_target", "어느 칸에 넣을지 알 수 없어 넣지 않았습니다. target(칸 이름이나 라벨)이나 control(번호)을 주세요. "
-                                         "번호 없는 화면(자체 그림)이면 넣을 자리를 win_click으로 먼저 누른 뒤 다시 하세요."))
+                                         "번호 없는 화면(자체 그림)이면 넣을 자리를 win_click으로 먼저 누른 뒤 다시 하세요.", **extra))
 
     def _own_window(self, e) -> int:
         """요소가 들어 있는 창(자식 창일 수 있음). 우리가 다뤄도 되는 창이 아니면 0."""
@@ -906,6 +915,12 @@ class ActionsMixin:
                 return G._err("disabled", "'%s'은(는) 지금 꺼져 있어(회색) 누르지 않았습니다." % label, target=self._b(it))
         except Exception:  # noqa: BLE001
             return G._err("not_found", "요소가 사라졌습니다. win_find로 다시 찾으세요.", target=self._b(it))
+        has_sub = it.kind == "menuitem" and ("expand" in it.extra.get("has", ()) or self.uia.has_popup(it.elem))  # 누르기 전에(누른 뒤엔 요소가 사라진다)
+        item_names = [n for n in (it.name, asked) if n]  # 기준은 AI가 준 label이 아니라 실제 항목 이름(과 부른 이름)
+        if it.kind == "menuitem" and not real and not double and button == "left" and item_names:
+            stop = self._menu_repeat_stop(item_names[0], item_names[-1])  # win_menu로 방금 실행한 항목을 눌러서 다시 실행하는 것을 막는다(승인 전에 본다)
+            if stop:
+                return stop
         shown = G._danger_label(label, asked, *self._live_names(it))
         own = self.uia.window_of(it.elem)
         fd = self._fd_of(own)
@@ -963,7 +978,10 @@ class ActionsMixin:
                     res[k] = st[k]
         except Exception:  # noqa: BLE001 - 누른 뒤 요소가 사라짐(창이 닫힘 등)
             pass
-        return self._after_click(before, res)
+        res = self._after_click(before, res)
+        if it.kind == "menuitem" and not real and not double and button == "left" and "menu" not in res and item_names and not has_sub:
+            self._menu_ran(*item_names)  # 메뉴를 여는 항목('파일' 등)은 실행이 아니니 기록하지 않는다
+        return res
 
     def _post_click(self, h, cx, cy, double: bool, button: str = "left") -> None:
         if button == "left" and not double and h != self.cur and "BUTTON" in w.class_name(h) and w.class_name(h).startswith("WindowsForms"):
@@ -1520,12 +1538,15 @@ class ActionsMixin:
                 return {"path": " > ".join(trail), "items": [], "leaf": True}
             if not m["enabled"]:
                 return G._err("disabled", "메뉴 '%s'이(가) 지금은 꺼져 있습니다(회색)." % " > ".join(trail))
+            stop = self._menu_repeat_stop(parts[-1], m["name"])  # 승인을 받기 전에 본다(받은 승인을 헛되이 쓰지 않게)
+            if stop:
+                return stop
             need = self._menu_gate(parts[-1], m["name"], approval)
             if need:
                 return need
             w.post(self.cur, WM_COMMAND, m["id"] & 0xFFFF, 0)  # 보내 놓고 기다리지 않는다(대화 상자가 떠도 워커가 멈추지 않게)
             time.sleep(0.4)
-            return {"invoked": " > ".join(trail), "via": "message"}
+            return {"invoked": " > ".join(trail), "via": "message", "executed": "sent"}  # 받았는지는 알 수 없다(보내기만 함)
         return {"path": " > ".join(trail), "items": [m["name"] + ("" if m["enabled"] else " (꺼짐)") + (" >" if m["sub"] else "")
                                                       for m in level]}
 
@@ -1598,26 +1619,42 @@ class ActionsMixin:
                 d = level[i]
                 trail.append(d["name"])
                 last = depth == len(parts) - 1
-                if last and not list_only:
+                has_sub = "expand" in d["has"] or self.uia.has_popup(d["elem"])  # 하위 메뉴가 있는 항목은 누르지 않고 아래 목록을 보여 준다(실행이 아님)
+                if last and not list_only and not has_sub:
                     if not d["enabled"]:
                         return G._err("disabled", "메뉴 '%s'이(가) 지금은 꺼져 있습니다." % " > ".join(trail))
+                    stop = self._menu_repeat_stop(part, d["name"])  # 승인을 받기 전에 본다(받은 승인을 헛되이 쓰지 않게)
+                    if stop:
+                        return stop
                     need = self._menu_gate(part, d["name"], approval)
                     if need:
                         return need
                     opened_now = opened[:]
                     opened.clear()  # 실행하면 메뉴가 스스로 닫힌다
+                    self.__dict__["_menu_ours"] = set(self._menu_popups(before))  # 우리가 펼쳐 둔 메뉴 창(실행 뒤 이것만 정리한다)
                     try:
                         done = self.uia.press(d["elem"])
                     except Exception as e:  # noqa: BLE001 - 대화 상자가 떠서 응답이 늦는 경우 등: 실행은 시작됐을 수 있다
                         time.sleep(0.3)
-                        return {"invoked": " > ".join(trail), "via": "uia", "uncertain": type(e).__name__,
+                        return {"invoked": " > ".join(trail), "via": "uia", "uncertain": type(e).__name__, "executed": "unknown",
                                 "hint": "실행을 보냈지만 응답을 받지 못했습니다(대화 상자가 떴을 수 있음). win_windows나 win_screenshot으로 결과를 "
                                         "확인하고, 같은 메뉴를 다시 실행하지 마세요."}
                     if not done:
                         opened.extend(opened_now)
                         return G._err("failed", "메뉴 '%s'을(를) 실행하지 못했습니다." % " > ".join(trail))
+                    if done == "expand":  # 실행이 아니라 하위 메뉴를 펼쳤다: 실행으로 알리거나 기록하지 않고 목록을 준다
+                        self.__dict__.pop("_menu_ours", None)
+                        opened.extend(opened_now)
+                        opened.append(d["elem"])
+                        level = self._menu_children(d, before)
+                        return {"path": " > ".join(trail), "items": [x["name"] + ("" if x["enabled"] else " (꺼짐)") for x in level][:60],
+                                "note": "하위 메뉴가 있는 항목이라 실행하지 않고 펼쳤습니다."}
                     time.sleep(0.4)
-                    return {"invoked": " > ".join(trail), "via": "uia"}
+                    res = {"invoked": " > ".join(trail), "via": "uia", "executed": True if done == "invoke" else "unknown"}
+                    if done != "invoke":  # 선택·체크 바꾸기로 처리됐다: 받았다고 말할 수 없다
+                        res["hint"] = "이 항목은 실행(Invoke)이 아니라 %s로 처리됐습니다. 결과를 화면으로 확인하고 다시 누르지 마세요." % (
+                            "선택" if done == "select" else "체크 바꾸기")
+                    return res  # executed=True: 프로그램이 실행 요청을 받았다고 답했다
                 if not self.uia.expand(d["elem"], True):
                     known = self.uia.has_popup(d["elem"])
                     if not known and depth == 0 and not self._menus_tell(level):
@@ -1675,8 +1712,84 @@ class ActionsMixin:
         else:
             res = self._menu_uia(parts, bool(list), approval)
         if "invoked" in res:
-            self._after_click(before, res)
+            if res.get("executed") is not False:
+                self._menu_ran(parts[-1], res["invoked"].split(" > ")[-1])
+            ours = self.__dict__.pop("_menu_ours", set())
+            left = self._settle_menu_popups(ours)  # 실행 뒤에도 잠깐 남는 우리 메뉴 창을 '새 창'으로 알리지 않는다(닫지 못한 것은 아래에서 따로 알림)
+            self._after_click(before | set(ours), res)
+            self._executed_hint(res)
+            if left:
+                res["menu_left_open"] = self._popup_menu_names(left)
+                res["hint"] = (res.get("hint", "") + " 메뉴 창이 닫히지 않고 남아 있습니다: 다음 메뉴 동작이 엉뚱한 단계에서 찾을 수 있으니 "
+                               "win_key(escape)로 닫으세요.").strip()
         return res
+
+    # --- 메뉴 되풀이 실행 막기(5차 G4 평가: 같은 내보내기가 2~3번 실행됨)
+    def _menu_key(self, name: str) -> tuple:
+        return (w.root_of(self.cur) if self.cur else 0, _menu_norm(name))
+
+    def _menu_repeat_stop(self, asked: str, actual: str = "") -> dict | None:
+        """같은 메뉴 항목을 MENU_REPEAT_SECS 안에 다시 실행하려 하면 한 번 멈추고 알린다(같은 호출을 다시 하면 실행된다)."""
+        if getattr(self, "_steps", None):  # 동작 목록 안: 사용자가 그 목록을 승인했다. 같은 메뉴를 일부러 두 번 넣었을 수 있어 막지 않는다
+            return None
+        runs = self.__dict__.setdefault("_menu_runs", {})
+        now = time.time()
+        for name in (asked, actual):
+            rec = runs.get(self._menu_key(name)) if name else None
+            if rec and now - rec["t"] < MENU_REPEAT_SECS and not rec["warned"]:
+                rec["warned"] = True
+                return G._err("repeat", "'%s'은(는) %d초 전에 이미 실행했습니다. 되풀이로 실행되는 것을 막으려고 이번에는 실행하지 않았습니다. "
+                                        "새 창·파일·화면에서 결과를 먼저 확인하세요. 결과가 없어 정말 한 번 더 실행해야 하면 같은 호출을 다시 하세요(이번에는 "
+                                        "실행됩니다)." % ((actual or asked).split("\t")[0].strip(), int(now - rec["t"])),
+                              already_run=True)
+        return None
+
+    def _menu_ran(self, *names: str) -> None:
+        runs = self.__dict__.setdefault("_menu_runs", {})
+        for name in names:
+            if name:
+                runs[self._menu_key(name)] = {"t": time.time(), "warned": False}
+
+    @staticmethod
+    def _is_menu_class(cls: str) -> bool:
+        return cls == "#32768" or "DropDown" in cls or "Popup" in cls
+
+    def _menu_popups(self, before: set) -> list[int]:
+        return [h for h in self._raw_windows() if h not in before and w.IsWindow(h) and w.IsWindowVisible(h) and self._is_menu_class(w.class_name(h))]
+
+    def _close_menu_windows(self, hs: list[int]) -> None:
+        """우리가 펼친 메뉴 창만 닫는다(메뉴 창에 Esc, 주인 창에 취소 알림). 같은 프로그램의 창만."""
+        for h in hs:
+            if w.IsWindow(h) and (w.pid_of(h) == self.pid or self.permitted(h)):
+                self._post_key(h, VK_ESCAPE, None)
+        w.post(self.cur, WM_CANCELMODE, 0, 0)
+
+    def _settle_menu_popups(self, ours: set) -> list[int]:
+        """메뉴를 실행한 뒤 **우리가 펼쳐 둔** 메뉴 창이 사라지기를 기다린다(Qt는 실행 뒤에도 메뉴 창이 잠깐 남아, 그대로 '메뉴가 열렸습니다'라고
+        알리면 AI가 같은 항목을 다시 눌렀다). 끝까지 남으면 그 창만 닫는다. 새로 뜬 다른 창(결과 창·팝업)은 건드리지 않는다.
+        돌려주는 것: 닫지 못하고 남은 우리 메뉴 창."""
+        def alive() -> list[int]:
+            return [h for h in ours if w.IsWindow(h) and w.IsWindowVisible(h)]
+
+        end = time.time() + MENU_SETTLE_SECS
+        while alive():
+            if time.time() >= end:
+                self._close_menu_windows(alive())
+                time.sleep(0.25)
+                break
+            time.sleep(0.1)
+        return alive()
+
+    @staticmethod
+    def _executed_hint(res: dict) -> None:
+        ex = res.get("executed")
+        if ex is True:
+            tell = "실행했습니다(1번). 같은 항목을 다시 누르지 말고 결과(새 창·파일·화면)를 확인하세요."
+        elif ex == "sent":
+            tell = "실행 명령을 보냈습니다(프로그램이 받았는지는 알 수 없음). 실행됐을 수 있으니 다시 누르지 말고 결과를 확인하세요."
+        else:
+            return  # unknown: 이미 까닭과 안내가 들어 있다
+        res["hint"] = tell + (" " + res["hint"] if res.get("hint") else "")
 
     # ------------------------------------------------------------ 기다리기
     def _texts_win(self) -> tuple[str, bool]:

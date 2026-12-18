@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>EWW섞인프레임2</title>
+<style>body{margin:8px;font:14px sans-serif} iframe{display:block;border:1px solid #888;margin:4px 0}</style></head>
+<body>
+<iframe id="same" width="300" height="60" srcdoc="<p>같은 출처 글</p>"></iframe>
+<iframe id="pay" width="400" height="160"></iframe>
+<div id="zone" style="width:300px;height:60px;border:1px solid #999">놓는 상자 <input id="cc" autocomplete="cc-number" style="width:280px;height:40px"></div>
+<div class="card" draggable="true" id="c1" style="border:1px solid blue;width:80px">카드 하나</div>
+<script>
+const q = new URLSearchParams(location.search);
+window.__log = [];
+addEventListener("message", (e) => window.__log.push(e.data));
+document.getElementById("c1").addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "4111111111111111"));
+document.getElementById("pay").src = q.get("c") + "/frames/pg.html";
+</script>
+</body></html>

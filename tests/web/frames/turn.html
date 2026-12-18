@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>EWW바뀌는칸</title>
+<style>body{font:14px sans-serif;margin:10px}.c{border:1px solid #36c;background:#eef;margin:4px;padding:6px;width:100px}.z{display:inline-block;width:160px;height:110px;border:1px solid #888;margin:6px}</style></head>
+<body>
+<div class="c" draggable="true" id="c1">이동 카드</div>
+<div class="z" id="z1">보관 칸</div>
+<script>
+window.__log = [];
+const c = document.getElementById("c1"), z = document.getElementById("z1");
+// 끌기를 시작하자 놓을 칸의 이름이 '삭제 영역'으로 바뀐다(처음에는 위험해 보이지 않았다)
+c.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", "c1"); setTimeout(() => { z.textContent = "삭제 영역"; }, 0); });
+z.addEventListener("dragover", (e) => e.preventDefault());
+z.addEventListener("drop", (e) => { e.preventDefault(); window.__log.push("drop-z1"); });
+</script>
+</body></html>

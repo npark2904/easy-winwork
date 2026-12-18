@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>EWW그림자</title></head>
+<body>
+<h1>shadow 글 읽기 시험(가상)</h1>
+<p>바깥 문단입니다.</p>
+<my-card id="c1"><span slot="extra">슬롯으로 들어온 글</span> 기본 슬롯 글</my-card>
+<p id="after">끝 문단입니다.</p>
+<script>
+class MyCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" }).innerHTML = "<style>p{color:red}</style><h2>카드 제목(shadow)</h2><p>카드 본문 한 줄입니다.</p>"
+      + '<p style="display:none">숨은 문구(shadow)</p><slot name="extra"></slot><slot></slot><nested-box></nested-box>';
+  }
+}
+class Nested extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = "<ul><li>안쪽 항목 하나</li><li>안쪽 항목 둘</li></ul>"; }
+}
+customElements.define("my-card", MyCard);
+customElements.define("nested-box", Nested);
+const h = document.createElement("div"); h.id = "closedhost";
+h.attachShadow({ mode: "closed" }).innerHTML = "<p>닫힌 shadow 안의 글</p>";
+document.body.append(h);
+</script>
+</body></html>

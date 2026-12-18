@@ -33,6 +33,7 @@ from claude_agent_sdk import (
     StreamEvent,
     SystemMessage,
     TextBlock,
+    ToolUseBlock,
     UserMessage,
     create_sdk_mcp_server,
     tool,
@@ -52,9 +53,13 @@ DEFAULT_PRECISE_MODEL = "claude-sonnet-5-5"  # 정밀 단추·실패 신호 때 
 WORK_DIR = Path(__file__).resolve().parents[4] / "data" / "agent"  # CLI 작업 폴더(프로젝트 파일과 분리)
 # CLI 자동 정리(autocompact)의 기준 창 크기. CLI가 이 값에서 여유분(약 3.3만)을 뺀 곳에서 스스로 정리한다(2026-12-15 실측: 10만 → 약 6.7만).
 # 기본값(모델 문맥 100만)이면 96.7만에서야 정리해 요청 1회 입력 10만 토큰 규칙(PLAN 3장)을 넘는다. 요약은 CLI가 하고 우리는 기준만 정한다.
-# 11만(정리 지점 약 7.7만, 2026-12-18 실측: 문맥 75.0k 호출은 그대로, 다음 78.8k가 되기 직전 정리): 새 대화의 고정분(도구·안내)이 줄어(창 종류별 도구만 싣는다) 작업에 쓸 자리가 늘었고, 정리 직전 한 호출에
-# 큰 도구 결과가 붙어도 10만을 넘지 않게 약 2.3만을 남긴다. 너무 잦은 정리 알림이 실사용에서 문제였다(2026-12-18).
+# 11만(정리 지점 약 7.7만, 2026-12-18 실측: 문맥 75.0k 호출은 그대로, 다음 78.8k가 되기 직전 정리): 새 대화의 고정분(도구·안내)이 줄어(창 종류별 도구만 싣는다) 작업에 쓸 자리가 늘었고, 너무 잦은
+# 정리 알림이 실사용에서 문제였다(2026-12-18). 정리 직전 한 호출에는 약 2.3만 토큰이 남는다. 이 연결은 결과 크기를 줄이지 않지만(result_budget=0) 결과 글자는 3만 자가 상한이고 한 번에 큰 결과
+# 도구를 여럿 부르는 일이 드물어, 대부분은 10만 안에 든다(넘으면 그 호출은 Haiku 단가 5배). 12만(8.7만)이 사실상 상한이라 11만을 유지한다.
+# 한국어 긴 결과 뒤 호출의 입력 크기는 실사용 사용 기록(diag의 마지막 문맥)으로 확인한다.
 AUTO_COMPACT_WINDOW = "110000"
+WINDOW_DRAIN = 10.0  # 창 때문에 다시 연결하기 전 interrupt를 보내고 CLI가 끝맺는(결과 메시지) 것을 기다리는 상한(초). 넘으면 그냥 끊는다
+WINDOW_TOOL_WAIT = 600.0  # 다시 연결한 뒤 알림 글을 만들기 전 아직 도는 도구(승인 대기 포함)를 기다리는 상한(초)
 MAX_TURNS = 60  # 요청 한 번에 모델을 부르는 횟수 상한. 넘으면 '계속할까요?'를 묻고 같은 대화에서 잇는다(R3)
 TICK = 1.0  # 소식이 없을 때 무응답 시계를 보는 간격(초)
 STOP_GRACE = 15.0  # 중지를 보냈는데도 CLI가 이 초 안에 끝내지 않으면 연결을 끊고 끝낸다(멈춘 CLI에서 화면이 '진행 중'으로 남지 않게)
@@ -197,6 +202,17 @@ def _quad(u: dict) -> tuple[int, int, int, int]:
     """응답 하나의 사용량 → (새 입력, 다시 읽음, 캐시 쓰기, 출력)."""
     return (int(u.get("input_tokens", 0)), int(u.get("cache_read_input_tokens", 0)),
             int(u.get("cache_creation_input_tokens", 0)), int(u.get("output_tokens", 0)))
+
+
+def _result_ids(msg) -> set[str]:
+    """도구 결과 메시지(UserMessage)가 담은 결과들의 도구 호출 id."""
+    out: set[str] = set()
+    content = msg.content if isinstance(msg.content, list) else []
+    for b in content:
+        tid = b.get("tool_use_id") if isinstance(b, dict) else getattr(b, "tool_use_id", None)
+        if tid:
+            out.add(str(tid))
+    return out
 
 
 def _usage_of(vals) -> Usage:
@@ -487,16 +503,24 @@ class ClaudeCliRunner:
 
     async def send(self, text: str, images: list[tuple[str, str]] | None = None, precise: bool = False) -> Usage:
         """사용자 요청 하나를 처리한다. images는 (mime, base64) 목록(첨부 이미지). precise면 이 요청만 정밀 모델로 처리한다."""
+        self._stop_at = 0.0  # 다시 연결하는 동안 누른 중지가 사라지지 않게 먼저 비운다(S2)
+        win = False
         if self.client is None and self._dropped:  # 멈춘 CLI를 끊어 둔 뒤의 다음 요청: 같은 대화에 다시 붙는다(대화 번호가 없으면 새 대화)
             await self._reopen()
-        elif self.client is not None and window_signature(self.execu) != self._sig:  # 요청 사이에 창을 더하거나 뺐다: 지금 종류의 도구·안내로 같은 대화에 다시 붙는다
+        elif self.client is not None and self._windows_added():  # 요청 사이에 새 종류의 창(또는 첨부)이 생겼다: 지금 종류의 도구·안내로 같은 대화에 다시 붙는다.
+            # 창이 줄기만 했으면 그대로 둔다: 안 쓰는 도구는 실행층이 막고, 다시 열면 CLI 재시작과 대화 전체 캐시 다시 쓰기가 든다(Antigravity와 같다)
             await self._drop_client()
             await self._reopen()
+            win = True
         assert self.client, "start()를 먼저 부르세요"
         self._loop = asyncio.get_running_loop()
+        if self._stop_at:  # 다시 연결하는 사이 사용자가 중지했다: 요청을 보내지 않고 끝낸다
+            self.io.event(Event("done", {"subtype": "interrupted"}))
+            return Usage()
         self.execu.begin_request(precise)
         self.live.begin()
-        self._stop_at = 0.0
+        if win:
+            self.live.win_reconnects += 1
         self._carry, self._carry_calls, self._live_u, self._side_u = Usage(), 0, {}, {}
         self._carry_side = 0
         want = self.precise_model if precise else self.base_model
@@ -559,6 +583,7 @@ class ClaudeCliRunner:
         used, subtype = Usage(), ""
         self._open_block, self._streamed = None, 0
         live = self._live_u
+        pending: set[str] = set()  # 아직 결과를 받지 못한 주 대화의 도구 호출 id
         it = self.client.receive_response().__aiter__()
         nxt = None
         try:
@@ -587,11 +612,16 @@ class ClaudeCliRunner:
                 if msg is _END:
                     break
                 self.live.beat()
-                if isinstance(msg, UserMessage) and not msg.parent_tool_use_id and not getattr(self.execu, "tool_active", 0) \
-                        and self._windows_added():
-                    # 도구 결과가 CLI로 넘어간 직후(request_window 등으로 지금 연결에 없는 창 종류가 붙었다): CLI는 연결 도중
-                    # 도구 목록 바뀜을 받지 않는다(SDK가 알림을 전하지 않음, 2026-12-18). 다음 모델 호출 전에 새 목록으로 다시 붙는다
-                    return used, "windows"
+                if isinstance(msg, AssistantMessage) and not msg.parent_tool_use_id:
+                    pending |= {b.id for b in msg.content if isinstance(b, ToolUseBlock)}  # 이 응답이 부른 도구들(한 응답에 여럿일 수 있다)
+                elif isinstance(msg, UserMessage) and not msg.parent_tool_use_id:
+                    pending -= _result_ids(msg)
+                    if not pending and not getattr(self.execu, "tool_active", 0) and self._windows_added():
+                        # 마지막 응답의 도구가 모두 결과를 받았고 도는 도구도 없다(request_window 등으로 지금 연결에 없는 창 종류가 붙었다):
+                        # CLI는 연결 도중 도구 목록 바뀜을 받지 않는다(SDK가 알림을 전하지 않음, 2026-12-18). 다음 모델 호출 전에 새 목록으로 다시 붙는다.
+                        # 한 응답에 도구가 여럿이면 마지막 결과를 받은 뒤에만 끊는다(앞 결과에서 끊으면 뒤 도구가 주인 없이 실행돼 두 번 실행될 수 있다: 검토 16r M1)
+                        await self._settle_for_windows(it)
+                        return used, "windows"
                 if isinstance(msg, StreamEvent):
                     self._on_stream(msg)
                 elif isinstance(msg, AssistantMessage) and msg.parent_tool_use_id:
@@ -678,6 +708,38 @@ class ClaudeCliRunner:
                     pass
         return used, subtype
 
+    async def _settle_for_windows(self, it) -> None:
+        """창 때문에 연결을 끊기 전에 CLI를 깨끗이 멈춘다(검토 16r S1): interrupt를 보내고 결과 메시지(또는 WINDOW_DRAIN초)까지 받는다.
+        그동안 CLI가 이미 시작한 모델 호출의 사용량을 세고, 대화 기록이 진행 중인 채 끊기지 않게 한다. 상한을 넘으면 그냥 끊는다."""
+        client = self.client
+        deadline = time.monotonic() + WINDOW_DRAIN
+        try:
+            await asyncio.wait_for(client.interrupt(), WINDOW_DRAIN / 2)
+        except Exception:  # noqa: BLE001 - 멈추라는 말이 안 먹으면 상한 시간 뒤 그냥 끊는다
+            return
+        while not self._stop_at:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            try:
+                m = await asyncio.wait_for(self._next(it), left)
+            except Exception:  # noqa: BLE001 - 시간 초과: 그냥 끊는다
+                return
+            if m is _END or isinstance(m, ResultMessage):
+                return
+            self.live.beat()
+            if isinstance(m, AssistantMessage) and m.usage:
+                box = self._side_u if m.parent_tool_use_id else self._live_u
+                box[m.message_id or "d%d" % len(box)] = _quad(m.usage)
+                self._emit_live()
+
+    async def _wait_tools_idle(self) -> None:
+        """아직 도는 도구(승인 카드를 기다리는 것 포함)가 끝나기를 기다린다(상한 WINDOW_TOOL_WAIT). 그 결과를 알림 글에 담으려고."""
+        await asyncio.sleep(0.2)  # 방금 받은 도구 호출이 막 시작하려는 틈
+        deadline = time.monotonic() + WINDOW_TOOL_WAIT
+        while getattr(self.execu, "tool_active", 0) and not self._stop_at and time.monotonic() < deadline:
+            await asyncio.sleep(0.2)
+
     def _windows_added(self) -> bool:
         """지금 연결에 없는 창 종류(또는 첨부)가 새로 생겼는가. 창이 줄기만 했으면 그대로 둔다(안 쓰는 도구가 남을 뿐, 실행층이 막는다)."""
         now = window_signature(self.execu)
@@ -759,6 +821,9 @@ class ClaudeCliRunner:
         if want != self.current:
             await self._set_model(want)
         self.live.reconnected()
+        if not stall:
+            self.live.win_reconnects += 1
+            await self._wait_tools_idle()  # 끊는 순간 아직 도는 도구(승인 대기 등)가 끝난 뒤에 알림 글을 만든다: 그 동작을 '끝난 일'로 알려 다시 하지 않게
         if self._stop_at:
             return False
         resumed = bool(self.session_ref)  # 대화 번호를 받기도 전에 멈췄으면 이어받을 대화가 없다: 요청 글을 다시 보낸다
@@ -804,7 +869,10 @@ class ClaudeCliRunner:
     async def interrupt(self) -> None:
         self._stop_at = self._stop_at or time.monotonic()  # 답이 없으면 STOP_GRACE 뒤에 받는 고리가 연결을 끊고 끝낸다
         if self.client:
-            await self.client.interrupt()
+            try:
+                await self.client.interrupt()
+            except Exception:  # noqa: BLE001 - 다시 연결하는 중이라 아직 붙지 않은 연결일 수 있다. 중지 표시는 이미 세웠다
+                pass
 
     async def close(self) -> None:
         if self.client:

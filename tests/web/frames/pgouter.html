@@ -1,0 +1,5 @@
+<!doctype html><html><head><meta charset="utf-8"><title>pgo</title></head><body>
+<label>카드번호 <input name="cardNumber"></label>
+<iframe id="c" width="400" height="200"></iframe>
+<script>document.getElementById("c").src = new URLSearchParams(location.search).get("d") + "/frames/form.html?frame=child";</script>
+</body></html>

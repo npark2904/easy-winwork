@@ -1,0 +1,19 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>EWW상점</title></head><body style="font:14px sans-serif">
+<div id="out"></div>
+<button type="button" class="b">결제하기</button>
+<button type="button" class="b">주문 내역 보기</button>
+<button type="button" class="b">전자결재</button>
+<button type="button" class="b">payload</button>
+<button type="button" class="b">company</button>
+<button type="button" class="b">happy</button>
+<button type="button" class="b">buyer</button>
+<button type="button" class="b">Pay now</button>
+<button type="button" class="b">Place order</button>
+<button type="button" class="b">Orders</button>
+<button type="button" class="b">Order history</button>
+<button type="button" class="b">구매하기</button>
+<button type="button" class="b">주문하기</button>
+<script>
+const frame = new URLSearchParams(location.search).get("frame") || "";
+for (const b of document.querySelectorAll(".b")) b.addEventListener("click", () => { const m = { frame, ev: "click", t: b.textContent }; (window.__log = window.__log || []).push(m); if (parent !== window) parent.postMessage(m, "*"); });
+</script></body></html>

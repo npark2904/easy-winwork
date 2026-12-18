@@ -1,0 +1,12 @@
+<!doctype html><html><head><meta charset="utf-8"><title>nest</title>
+<style>body{margin:4px;font:14px sans-serif} iframe{border:1px solid #888}
+#ov{position:absolute;left:0;top:0;width:690px;height:490px;background:rgba(0,0,255,.05)}</style></head><body>
+<iframe id="i" width="640" height="440"></iframe>
+<div id="ov"></div>
+<script>
+const q = new URLSearchParams(location.search);
+addEventListener("message", (e) => parent.postMessage(e.data, "*"));
+const ov = document.getElementById("ov");
+for (const t of ["mousedown","mouseup","dragover","drop"]) ov.addEventListener(t, (e) => { if (t==="dragover") e.preventDefault(); parent.postMessage({midov:t}, "*"); });
+document.getElementById("i").src = q.get("d") + "/frames/dnd.html?frame=nested";
+</script></body></html>

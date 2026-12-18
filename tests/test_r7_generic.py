@@ -103,16 +103,20 @@ def test_multiline_into_canvas_asks_for_real_input_before_typing(note):
     assert r.get("ok", True) and state()["text"] == "회의 메모한 줄"
 
 
-def test_combo_keys_by_message_and_approval(note):
+def test_combo_keys_by_message_and_approval(note, monkeypatch):
     h, state = note
     g, _ = _box(h)
-    r = g.call("win_key", {"key": "ctrl+a"})  # Ctrl+글자는 창 메시지(제어 문자)로
-    assert r.get("ok", True) and r["key"] == "ctrl+a" and "note" in r
-    g.call("win_key", {"key": "backspace"})  # 전체 선택이 됐으면 한 번에 다 지워진다
-    assert state()["text"] == ""
+    before = state()["text"]
+    r = g.call("win_key", {"key": "ctrl+a"})  # Ctrl+글자는 창 메시지로 보내지 않는다(Ctrl 없는 글자가 들어감): 글자 없이 거절(6차 17번)
+    assert r["error"]["code"] == "needs_foreground" and r["error"]["nothing_typed"] is True and r["error"]["retry_real"] is True, r
+    assert state()["text"] == before
+    assert g.call("win_key", {"key": "alt+f4"})["error"]["code"] == "needs_foreground"  # 실제 입력 설정이 꺼져 있으면 승인 전에 거절(6차 17번 재확인)
+    from conftest import fake_real_input
+    chords = fake_real_input(g, monkeypatch)
     r = g.call("win_key", {"key": "alt+f4"})
-    assert r["error"]["code"] == "needs_approval"
-    r = g.call("win_key", {"key": "ctrl+shift+left"})  # Ctrl+글자가 아닌 조합은 실제 입력이 필요
+    assert r["error"]["code"] == "needs_approval" and not chords
+    monkeypatch.setattr(g, "allow_real", False)
+    r = g.call("win_key", {"key": "ctrl+shift+left"})  # 조합키는 모두 실제 입력이 필요(표준 입력칸의 ctrl+a·c·x·v·z만 편집 메시지)
     assert r["error"]["code"] == "needs_foreground" and r["error"]["retry_real"] is True
     assert g.call("win_key", {"key": "ctrl+nope"})["error"]["code"] == "bad_args"
 

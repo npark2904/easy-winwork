@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 
+from ..web.paywords import is_pay_button
+
 LEVELS = ("normal", "auto")
 SEND_WORDS = re.compile(r"보내|전송|제출|게시|발행|등록|올리|공유|submit|send|post|publish|share|reply|답장|댓글|comment", re.I)
 
@@ -58,6 +60,8 @@ def always_ask(action: str, mapped: bool, external_seen: bool, label: str = "") 
         return "보기만 → 조작 권한 바꾸기"
     if action.startswith("win_file_confirm:"):  # 일반 도구로 표준 열기·저장 대화상자를 확정(경로를 AI가 넣었다, G19 검토 1)
         return "일반 도구로 파일 열기·저장 확정"
+    if action.startswith(("web_click:", "web_mouse:")) and is_pay_button(action.split(":", 1)[1]):
+        return "결제·구매·주문 단추"  # 돈이 나가는 단추: 판단 AI가 대신 승인하지 않는다
     if mapped and not action.startswith(("win_session:", "web_session:")):
         return "화면 지도에서 위험으로 표시한 단추"
     # 파일 올리기도 내보내는 일이다. 파일 받기도 주소(쿼리)에 실은 글을 그 서버로 보낸다. 일반 창의 열기·저장 대화상자(5차 G19)도

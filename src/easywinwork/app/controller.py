@@ -55,7 +55,7 @@ TOOL_LABEL = {
     "web_state": "탭 목록 보기", "web_use_tab": "탭 바꾸기", "web_snapshot": "화면 읽기", "web_text": "글 읽기",
     "web_outline": "글 구조 보기", "web_read_blocks": "글 범위 읽기",
     "web_screenshot": "화면 캡처", "web_fill": "칸 입력", "web_insert_rich": "본문 넣기", "web_select": "목록 선택",
-    "web_check": "체크 바꾸기", "web_click": "클릭", "web_do": "여러 동작 실행", "web_press": "키 누르기", "web_navigate": "주소 열기", "web_dialog": "페이지 확인 창에 답하기", "web_upload": "파일 올리기", "web_download": "파일 받기", "web_grab_image": "그림 가져오기", "web_wait": "기다리는 중",
+    "web_check": "체크 바꾸기", "web_click": "클릭", "web_do": "여러 동작 실행", "web_drag": "끌어다 놓기", "web_press": "키 누르기", "web_navigate": "주소 열기", "web_dialog": "페이지 확인 창에 답하기", "web_upload": "파일 올리기", "web_download": "파일 받기", "web_grab_image": "그림 가져오기", "web_wait": "기다리는 중",
     # 엑셀·첨부·기타
     "xl_state": "엑셀 상태 보기", "xl_read": "셀 읽기", "xl_write": "셀 쓰기", "xl_run": "엑셀 작업 실행",
     "run_python": "첨부 읽기·계산", "view_attachment": "첨부 그림 보기", "export_file": "파일 저장", "request_window": "창 요청",
@@ -572,6 +572,8 @@ class ChatController(QObject):
             s += " · 무응답 %d회" % x["stalls"]
         if x["reconnects"]:
             s += " · 다시 연결 %d회" % x["reconnects"]
+        if x.get("win_reconnects"):
+            s += " · 창 때문에 다시 연결 %d회" % x["win_reconnects"]
         if x["ended"] and x["ended"] != "success":
             s += " · " + {"interrupted": "중지", "error_max_turns": "호출 상한"}.get(x["ended"], "끝나지 못함")
         return s
@@ -998,7 +1000,8 @@ class ChatController(QObject):
                 meta = {"provider": self.settings.ai_provider, "model": " → ".join(d.get("models") or []),
                         "new_input": new_in, "cache_read": t.cache_read_tokens, "output": t.output_tokens, "model_calls": calls,
                         "tool_calls": tools, "last_context": last, "max_quiet": lv.get("max_quiet", 0),
-                        "stalls": lv.get("stalls", 0), "reconnects": lv.get("reconnects", 0), "ended": ""}
+                        "stalls": lv.get("stalls", 0), "reconnects": lv.get("reconnects", 0),
+                        "win_reconnects": lv.get("win_reconnects", 0), "ended": ""}
                 if self._req_meta is not None:  # 한 요청이 사용량을 여러 번 알릴 수 있다(호출 상한에서 '계속'): 더한다
                     for key in ("new_input", "cache_read", "output", "model_calls"):
                         meta[key] += self._req_meta.get(key, 0)

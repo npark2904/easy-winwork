@@ -212,13 +212,17 @@ def test_side_guide_is_short_and_only_on_claude():
     assert P.SIDE.strip() not in P.system_for(dyn_exec())  # 공통 안내문(두 연결이 함께 씀)에는 곁일 안내가 없다
 
 
-def test_antigravity_gets_no_delegation_even_when_the_setting_is_on(tmp_path):
+def test_antigravity_follows_the_setting_and_keeps_the_common_guide_free_of_side_text(tmp_path):
+    """Antigravity 연결은 2026-12-19부터 설정을 따른다(규칙은 tests/test_19_agy_side.py). 공통 안내문에는 곁일 안내가 없고
+    곁일을 켰을 때만 연결이 지시문 뒤에 붙이며, 맡기는 도구는 내장 도구 허용 목록(ALLOWED_STEPS)에 들지 않는다."""
     from easywinwork.agent.backends import antigravity_cli as A
     from easywinwork.agent.backends import providers
 
     ex = dyn_exec()
     r = providers.make_runner(ex, Settings(ai_provider="antigravity_cli", side_agents=True), False)
-    assert isinstance(r, A.AntigravityCliRunner) and not ex.side_gate.enabled
+    assert isinstance(r, A.AntigravityCliRunner) and r.side
+    off = providers.make_runner(ex, Settings(ai_provider="antigravity_cli", side_agents=False), False)
+    assert not off.side
     specs = ex.specs() + [A.IMAGES_TOOL]
     full = A._guides(ex, specs, {"mapped", "generic", "web", "excel"}, True)
     assert P.SIDE.strip() not in full and "곁일" not in full

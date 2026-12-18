@@ -9,6 +9,10 @@ stream-json 모양의 이벤트를 낸다. 요청 글의 첫 줄이 지시다.
   SLOWTOOL <도구>      도구를 부르고(실행층이 오래 걸리게 한다) 결과를 답한다
   DIE                  응답 중에 끝난다
   BADTOOL              허용 밖 도구(run_command)가 성공한 것처럼 낸다
+  SIDE <종류> <도구> <금지도구> [other]  곁일 흐름(곁일 에이전트 G16): 맡기기 단계 → 곁일의 호출(도구, 금지도구) → 주 대화의 호출(거절돼야 함)
+                       → (other면 다른 하위 에이전트의 메시지 단계 → 주 대화의 호출(거절돼야 함)) → 하위 대화의 보고 기록·메시지 단계 → 주 대화의 호출(허락돼야 함). 호출마다 `_meta`에 대화 번호를 싣는다
+  SIDEBAD              허용하지 않은 종류(browser)의 하위 에이전트가 만들어진 것처럼 낸다
+  SIDENOMETA <도구>    `_meta` 없이 도구를 부른다
 환경변수 FAKE_AGY: noagent(에이전트를 못 읽음) | autoapprove(자동 승인 상태) | loggedout | quicktool(짧은 호출에서 도구를 냄)
 `--agent eww-quick`(짧은 호출)이면 요청 글과 상관없이 FAKE_QUICK_REPLY(없으면 {"ok": true})를 답한다.
 """
@@ -84,6 +88,62 @@ def main():
         if cmd == "BADTOOL":
             out({"event": "step_update", "step_update": {"step_index": step, "state": "DONE", "step_type": "tool", "tool_name": "run_command", "tool_info": {}}})
             time.sleep(30)
+        if cmd == "SIDEBAD":
+            info = {"subagents": [{"type_name": "browser", "role": "x", "initial_prompt": "p", "conversation_id": "sub-bad-0001"}]}
+            out({"event": "step_update", "step_update": {"step_index": step, "state": "DONE", "step_type": "subagent", "tool_name": "invoke_subagent",
+                                                         "subagent_info": info}})
+            time.sleep(30)
+        if cmd == "SIDENOMETA":
+            res = rpc("tools/call", {"name": rest.strip(), "arguments": {}})
+            reply = "".join(c["text"] for c in res["content"] if c["type"] == "text")
+        if cmd == "SIDE":
+            ptype, tool, bad, smode = (rest.split() + ["", "", "", ""])[:4]
+            sub = "sub-conv-%d" % os.getpid()
+            main_meta = {"antigravity.google/conversation_id": conv, "antigravity.google/root_conversation_id": conv}
+            sub_meta = {"antigravity.google/conversation_id": sub, "antigravity.google/parent_conversation_id": conv,
+                        "antigravity.google/root_conversation_id": conv}
+
+            def call(meta, name):
+                res = rpc("tools/call", {"name": name, "arguments": {}, "_meta": meta})
+                return "".join(c["text"] for c in res["content"] if c["type"] == "text")
+
+            info = {"subagents": [{"type_name": ptype, "role": "시험 곁일", "initial_prompt": "p"}]}
+            out({"event": "step_update", "step_update": {"step_index": step, "state": "ACTIVE", "step_type": "subagent", "tool_name": "invoke_subagent",
+                                                         "subagent_info": info}})
+            info["subagents"][0]["conversation_id"] = sub  # 실측: DONE은 ACTIVE 0.1초 뒤이고 곁일의 첫 도구 호출보다 앞선다
+            out({"event": "step_update", "step_update": {"step_index": step, "state": "DONE", "step_type": "subagent", "tool_name": "invoke_subagent",
+                                                         "subagent_info": info}})
+            time.sleep(0.3)
+            a = call(sub_meta, tool)
+            b = call(sub_meta, bad)
+            c = call(main_meta, tool)
+            logs = brain.parent / sub / ".system_generated" / "logs"
+            logs.mkdir(parents=True, exist_ok=True)
+
+            def transcript(report):
+                with (logs / "transcript_full.jsonl").open("w", encoding="utf-8") as f:
+                    for i, (ti, to) in enumerate(((100, 10), (150, 20))):
+                        f.write(json.dumps({"step_index": i + 1, "type": "PLANNER_RESPONSE", "input_tokens": ti, "cache_read_tokens": 5, "output_tokens": to,
+                                            "tool_calls": [{"name": "call_mcp_tool", "args": {}}]}) + "\n")
+                    f.write(json.dumps({"step_index": 3, "type": "GENERIC", "content": "도구 결과"}) + "\n")
+                    if report:
+                        f.write(json.dumps({"step_index": 4, "type": "PLANNER_RESPONSE", "input_tokens": 0, "output_tokens": 0,
+                                            "tool_calls": [{"name": "send_message", "args": {"Message": "보고"}}]}) + "\n")
+
+            transcript(False)
+            e = ""
+            if smode == "other":  # 다른 하위 에이전트의 메시지가 먼저 전달된다: 이 곁일은 아직 보고하지 않았으니 끝나면 안 된다
+                step += 1
+                out({"event": "step_update", "step_update": {"step_index": step, "state": "DONE", "step_type": "system_message"}})
+                time.sleep(1.5)
+                e = call(main_meta, tool)
+            transcript(True)
+            step += 1
+            out({"event": "step_update", "step_update": {"step_index": step, "state": "DONE", "step_type": "system_message"}})
+            time.sleep(0.3)
+            d = call(main_meta, tool)
+            reply = " ### ".join(x[:160] for x in (a, b, c, e, d))
+            step += 1
         if cmd == "CALL":
             name, _, raw_args = rest.partition(" ")
             res = rpc("tools/call", {"name": name, "arguments": json.loads(raw_args or "{}")})

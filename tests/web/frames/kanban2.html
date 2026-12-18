@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><title>kanban2</title>
+<style>.col{display:inline-block;vertical-align:top;width:150px;min-height:120px;border:1px solid #888;margin:4px;padding:4px}.card{border:1px solid #36c;margin:3px;padding:6px}</style></head><body>
+<div class="board shared-board"><h3>팀 게시판 정리</h3><div class="col" id="todo"><b>할 일</b><div class="card" draggable="true" id="k1">일 하나</div></div><div class="col" id="doing"><b>진행</b></div></div>
+<script>
+window.__log=[];
+for (const c of document.querySelectorAll(".card")) c.addEventListener("dragstart",(e)=>e.dataTransfer.setData("text/plain",c.id));
+for (const z of document.querySelectorAll(".col")) { z.addEventListener("dragover",(e)=>e.preventDefault()); z.addEventListener("drop",(e)=>{e.preventDefault(); const el=document.getElementById(e.dataTransfer.getData("text/plain")); if (el) z.appendChild(el); window.__log.push("drop "+z.id);}); }
+</script></body></html>

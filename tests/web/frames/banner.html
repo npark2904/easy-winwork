@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>EWW끌기중띠</title>
+<style>body{font:14px sans-serif;margin:10px} .z{display:inline-block;width:160px;height:110px;border:1px solid #888;margin:6px} .c{border:1px solid #36c;background:#eef;margin:4px;padding:6px;width:100px}
+#ov{position:fixed;left:0;top:0;width:100%;height:100%;background:rgba(255,0,0,.08)}</style></head>
+<body>
+<div class="c" draggable="true" id="c1">띠 카드</div>
+<div class="z" id="z1">보관 칸</div>
+<script>
+window.__log = [];
+const c = document.getElementById("c1"), z = document.getElementById("z1");
+// 끌기를 시작하면 화면 전체를 덮는 '여기에 놓으면 삭제' 띠가 뜬다(흔한 화면)
+c.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", "c1"); window.__log.push("dragstart");
+  setTimeout(() => { const o = document.createElement("div"); o.id = "ov"; o.textContent = "여기에 놓으면 삭제"; document.body.append(o); }, 0); });
+z.addEventListener("dragover", (e) => e.preventDefault());
+z.addEventListener("drop", (e) => { e.preventDefault(); window.__log.push("drop-z1"); });
+document.addEventListener("mouseup", () => window.__log.push("mouseup"));
+</script>
+</body></html>

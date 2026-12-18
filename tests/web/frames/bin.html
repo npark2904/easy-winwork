@@ -1,0 +1,10 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>EWW통</title>
+<style>body{font:14px sans-serif;margin:10px}.c{border:1px solid #36c;background:#eef;margin:4px;padding:6px;width:100px}.z{display:inline-block;width:130px;height:70px;border:1px solid #888;margin:6px;vertical-align:top}</style></head>
+<body>
+<div class="c" draggable="true" id="c1">보낼 카드</div>
+<div class="z" id="z1">보관 칸</div><div class="z" id="z2">쓰레기통</div><div class="z" id="z3"><b>Recycle bin</b></div><button type="button" class="z" id="z4" aria-label="Trash can">&nbsp;</button>
+<script>
+window.__log = [];
+for (const z of document.querySelectorAll(".z")) { z.addEventListener("dragover", (e) => e.preventDefault()); z.addEventListener("drop", (e) => { e.preventDefault(); window.__log.push("drop-" + z.id); }); }
+document.getElementById("c1").addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "c1"));
+</script></body></html>

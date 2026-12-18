@@ -1,0 +1,5 @@
+<!doctype html><html><head><meta charset="utf-8"><title>pgn</title></head><body>
+<iframe id="in" width="380" height="80" srcdoc="<label>카드번호 <input name=cardNo maxlength=16></label><label>메모 <input name=note></label>"></iframe>
+<button type="button" id="go">결제 진행</button>
+<script>document.getElementById("go").onclick = () => parent.postMessage({pgn:"click"}, "*");</script>
+</body></html>

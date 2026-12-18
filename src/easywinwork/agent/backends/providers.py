@@ -74,10 +74,11 @@ def make_runner(execu, settings, stream: bool, resume: str = ""):
         from .antigravity_cli import AntigravityCliRunner
 
         return AntigravityCliRunner(execu, model, stream=stream, precise_model=precise, resume=resume,
-                                    retention_days=getattr(settings, "retention_days", 30))
+                                    retention_days=getattr(settings, "retention_days", 30),
+                                    side=bool(getattr(settings, "side_agents", False)))
     from .claude_cli import ClaudeCliRunner
 
-    # 곁일 에이전트(G16)는 Claude 연결에서만(결정 3: Antigravity 쪽은 확인 전이라 그대로 둔다)
+    # 곁일 에이전트(G16): 두 연결 모두 설정 side_agents를 따른다(Antigravity는 2026-12-19 확인 실험 뒤)
     return ClaudeCliRunner(execu, model, settings.effort, stream=stream, precise_model=precise, resume=resume,
                            side=bool(getattr(settings, "side_agents", False)))
 

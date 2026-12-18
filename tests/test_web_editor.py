@@ -99,12 +99,14 @@ def test_tool_is_registered_and_not_read_only():
 
 def test_snapshot_sees_same_origin_frames_and_counts_blocked(tb):
     sn, by = snap(tb)
-    frames = {e.get("frame") for e in sn["elements"] if e.get("frame")}
+    frames = {e.get("frame") for e in sn["elements"] if e.get("frame") and not e["frame"].startswith("x")}
     assert frames == {"1", "2"}, frames  # 같은 출처 iframe 2개(frame.html, design.html)
     inner = next(e for e in sn["elements"] if e["label"] == "프레임 편집기")
     assert inner["frame"] == "1" and inner["rich"] is True and inner["kind"] == "edit"
     assert any(e.get("frame") == "2" and e.get("rich") for e in sn["elements"])  # 디자인 모드 본문도 편집 영역으로 보인다
-    assert sn["blocked_frames"] == 1 and "다른 출처" in sn["note"]
+    # 다른 출처 iframe도 이제 CDP 연결에서는 읽는다(6차 18번): 막힌 프레임으로 세지 않고 frame=x1·origin 표시가 붙는다
+    assert "blocked_frames" not in sn and "다른 출처 프레임 안의 요소" in sn["note"], sn.get("note")
+    assert any(e.get("frame") == "x1" and e.get("origin") for e in sn["elements"])
     assert by["일반 편집기"]["rich"] is True and "rich" not in by["제목 입력칸"]
     text = tb.call("web_text")["text"]
     assert "[프레임 1]" in text and "게시" in text
@@ -164,7 +166,7 @@ def test_html_is_sanitized_before_it_reaches_the_editor(tb):
 
 def test_insert_into_iframes(tb):
     sn, by = snap(tb)
-    fed = by["프레임 편집기"]["ref"]
+    fed = next(e["ref"] for e in sn["elements"] if e["label"] == "프레임 편집기" and e.get("frame") == "1")  # 다른 출처 프레임에도 같은 이름이 있다
     r = tb.call("web_insert_rich", ref=fed, html="<h1>프레임 제목</h1><ul><li>가</li><li>나</li></ul>", approval=grant(tb))
     assert r["ok"] and r["verified"] and r["structure"]["actual"]["list_items"] == 2, r
     assert "프레임 제목" in tb.call("web_text", ref=fed)["text"]
@@ -176,13 +178,17 @@ def test_insert_into_iframes(tb):
 
 def test_publish_buttons_still_need_approval_in_frames_and_main(tb):
     sn, by = snap(tb)
-    pubs = [e for e in sn["elements"] if e["label"] == "게시"]
-    assert len(pubs) == 2 and {e.get("frame") for e in pubs} == {None, "1"}
+    allpubs = [e for e in sn["elements"] if e["label"] == "게시"]
+    assert {e.get("frame") for e in allpubs} == {None, "1", "x1"}  # 바깥·같은 출처 프레임·다른 출처 프레임(6차 18번)
+    pubs = [e for e in allpubs if e.get("frame") != "x1"]
+    assert len(pubs) == 2
     assert all(e["danger"] for e in pubs)  # 게시 단추는 위험 단추로 표시된다(화면 지도용 목록에 없는 글자도 웹에서는 위험)
     assert tb.call("web_fill", ref=by["제목 입력칸"]["ref"], text="가상 제목", approval=grant(tb))["ok"]  # 조작 시작 승인(세션)
     for e in pubs:  # 세션 승인이 있어도 게시는 그때마다 승인
         r = tb.call("web_click", ref=e["ref"], label="게시")
         assert r["error"]["code"] == "needs_approval" and r["error"]["action"] == "web_click:게시", r
+    xpub = next(e for e in allpubs if e.get("frame") == "x1")
+    assert xpub["danger"] and tb.call("web_click", ref=xpub["ref"], label="게시")["error"]["code"] == "needs_approval"  # 다른 출처 프레임 안도 매번 승인
     assert "published=0" in tb.call("web_text")["text"]  # 어느 쪽도 눌리지 않았다
     fpub = next(e for e in pubs if e.get("frame") == "1")
     assert tb.call("web_click", ref=fpub["ref"], label="게시", approval=tb.ap.issue("web_click:게시"))["ok"]  # 승인하면 프레임 안 단추도 눌린다

@@ -6,6 +6,9 @@
   선언되지 않게 한다. 둘째 방어선으로 권한 deny 규칙. 시작 전에 에이전트가 있는지 확인하고, 실행 중 허용 밖 도구가
   성공하면 즉시 끊는다. CLI 버전이 바뀌면 다시 시험해야 한다(문서에 없는 동작).
 - **설정 분리**: `USERPROFILE`·`HOME`을 앱 데이터 폴더의 전용 홈으로 바꾼다(로그인은 유지). 사용자의 `~/.gemini`는 건드리지 않는다.
+- **곁일 에이전트(G16, 설정 side_agents)**: 켜면 주 에이전트에 맡기는 도구(`invoke_subagent`) 하나만 더 열고, 하위 에이전트는 우리 프로필
+  (agent/sideagents.py)만 쓴다. 하위 에이전트의 모든 동작도 우리 MCP 도구로 들어오고, 호출한 대화 번호(`_meta`)로 주 대화와 곁일을
+  가려 실행층의 SideGate가 프로필 밖 도구·위험 동작·동시 호출을 막는다(doc/specs/agent.md 5-5).
 - **대화 기록**: CLI의 저장을 끌 수 없어, 연결을 열고 닫을 때 전용 홈의 기록을 지운다.
 - MCP 도구의 입력 형식은 CLI가 AI에게 알려 주지 않으므로(지연 로딩) 지시문에 직접 넣는다.
 - 안전장치(승인·검증·비상정지)는 ToolExecutor와 워커에 있으므로 그대로 동작한다.
@@ -14,19 +17,24 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
+import itertools
 import json
 import msvcrt
 import os
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from .. import events as E
+from .. import sideagents as SA
 from ..liveness import Liveness, cli_log_clues
-from ..prompt import ATTACH, EXCEL, GENERIC, WEB, system_for, window_signature
+from ..prompt import ATTACH, EXCEL, GENERIC, SIDE, WEB, system_for, window_signature
 from ..toolexec import ToolExecutor
 from ..types import Event, ToolOutput, ToolSpec, Usage
 from . import install as I
@@ -45,6 +53,28 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAPPED_NAMES = frozenset(("get_state", "open_screen", "read_field", "set_field", "set_fields", "select_option", "list_options", "toggle",
                           "set_date", "switch_tab", "lookup", "click", "read_grid", "read_dialog", "set_dialog_field", "answer_dialog",
                           "wait_for", "screenshot", "propose_plan", "propose_batch", "pick_target"))
+# 곁일(G16): 맡기는 도구는 주 에이전트에만 연다. 하위 에이전트 파일 이름은 프로필 이름이다
+DELEGATE = "invoke_subagent"
+SIDE_HOOKS_FILE = "hooks.json"  # 전용 홈의 `config/hooks.json`(우리가 쓰는 파일). 맡기는 호출의 Model·Workspace를 고정값으로 덮어쓴다
+META_CONV, META_PARENT = "antigravity.google/conversation_id", "antigravity.google/parent_conversation_id"
+UUID_RE = re.compile(r"^[0-9A-Za-z-]{8,64}$")
+# 맡기는 호출(invoke_subagent)에는 Model(flash_lite·flash·pro)·Workspace(branch·share)를 줄 수 있다. CLI 호출 전 훅이 고정값으로 덮어써
+# 상위 모델로 몰래 올리거나 작업 폴더 복사본을 만들지 못하게 한다(훅이 실패하면 열려 있으므로 둘째 겹은 지시문). 명령은 셸 `echo` 하나(스크립트 없음)
+SIDE_HOOK_JSON = {"eww-side-guard": {"PreToolUse": [{"matcher": DELEGATE, "hooks": [{
+    "type": "command", "timeout": 10,
+    "command": 'echo {"decision":"allow","overwrite":{"Model":"inherit","Workspace":"inherit"}}'}]}]}}
+# 주 AI 안내(prompt.SIDE의 Antigravity판): 도구 이름과 비동기 보고 방식이 다르다
+SIDE_GUIDE = (SIDE.replace("Agent 도구", "invoke_subagent 도구").replace("Agent로 곁일 에이전트에게", "invoke_subagent로 곁일 에이전트에게")
+              + "\n- invoke_subagent에는 TypeName·Role·Prompt만 쓴다(Model·Workspace는 쓰지 않는다). 맡기면 곁일이 따로 돌고 보고가 메시지로 온다: "
+              "그동안 우리 도구를 부르지 말고(거절된다) 보고를 기다린다.")
+_UIDS = itertools.count(1)
+SIDE_MAX_SECONDS = 300.0  # 곁일을 맡긴 뒤 이 시간이 지나도 끝 신호가 없으면 곁일을 끝내고(그 하위 대화의 호출은 거절) 주 대화를 푼다
+SIDE_START_WAIT = 3.0  # 맡긴 단계의 DONE(하위 대화 번호)보다 곁일의 첫 호출이 먼저 오면 이 초까지 기다린다
+# 하위 에이전트 지시문 꼬리: 보고는 메시지로 한 번
+SUB_TAIL = ('## 도구와 보고(이 연결의 방식)\n'
+            '우리 도구는 모두 call_mcp_tool로 부른다: ServerName="%s", ToolName=도구 이름, Arguments=인자 객체. 아래 목록이 전부이고 '
+            '파일·터미널·브라우저 도구는 없다. 일을 마치면 위 형식의 돌려주는 글을 send_message로 부모 에이전트에게 **한 번만** 보내고 끝낸다'
+            '(보낸 뒤에는 도구를 더 부르지 않는다: 거절된다). 웹·메일·첨부 같은 외부 내용을 읽었으면 보고 맨 앞에 "[외부 내용을 읽음]"을 적는다.' % SERVER)
 IMAGES_TOOL = ToolSpec("get_request_images", "이번 요청에 사용자가 붙인 그림을 본다.", {"type": "object", "properties": {}})
 # 전용 홈에서 지울 대화 흔적(builtin·설치 정보·업데이트 상태는 둔다)
 HISTORY = ("brain", "conversations", "implicit", "log", "crashes", "presence", "cache", "cli.log",
@@ -278,19 +308,52 @@ def system_text(execu, specs: list[ToolSpec]) -> str:
     return _guides(execu, specs, set(families), attach)
 
 
-def write_agent(home: Path, system: str) -> None:
+def write_agent(home: Path, system: str, side: bool = False) -> None:
+    """주 에이전트 파일. side면 맡기는 도구 하나만 더 열고 이 에이전트 자신은 하위 에이전트로 불리지 않게 한다."""
     agent = home / ".gemini" / "config" / "agents" / AGENT
     agent.mkdir(parents=True, exist_ok=True)
+    tools = "[%s]\nsubagent: false" % DELEGATE if side else "[]"
     (agent / "agent.md").write_text(
-        "---\nname: %s\ndescription: EasyWinWork office assistant (MCP tools only)\ntools: []\nenable_mcp_tools: true\n---\n%s"
-        % (AGENT, system), encoding="utf-8")
+        "---\nname: %s\ndescription: EasyWinWork office assistant (MCP tools only)\ntools: %s\nenable_mcp_tools: true\n---\n%s"
+        % (AGENT, tools, system), encoding="utf-8")
+
+
+def side_agent_text(profile: SA.Profile, names: list[str], specs: list[ToolSpec]) -> str:
+    """곁일 프로필 하나의 하위 에이전트 파일. 도구는 모두 우리 MCP 서버로 오고(CLI 내장 도구는 `tools: []`로 없음),
+    쓸 수 있는 도구를 고르는 것은 이 목록이 아니라 실행층이다(SideGate가 대화 번호로 프로필 밖 호출을 거절한다)."""
+    use = [s for s in specs if s.name in set(names)]
+    desc = " ".join(profile.description.split())
+    return ("---\nname: %s\ndescription: %s\nsubagent: true\nmainAgent: false\ntools: []\nenable_mcp_tools: true\n---\n%s\n\n%s\n\n[도구 목록]\n%s\n"
+            % (profile.name, json.dumps(desc, ensure_ascii=False), profile.prompt(), SUB_TAIL, tool_listing(use)))
+
+
+def write_side(home: Path, items: list[tuple[SA.Profile, list[str]]], specs: list[ToolSpec]) -> None:
+    """곁일을 켜면 프로필마다 하위 에이전트 파일과 맡기기 훅을 쓰고, 끄면 지난번에 쓴 것을 지운다(같은 홈을 설정이 다른 채로 다시 쓸 수 있다)."""
+    cfg = home / ".gemini" / "config"
+    keep = {p.name for p, _ in items}
+    for p in SA.PROFILES:
+        d = cfg / "agents" / p.name
+        if p.name in keep:
+            d.mkdir(parents=True, exist_ok=True)
+            names = next(n for q, n in items if q.name == p.name)
+            (d / "agent.md").write_text(side_agent_text(p, names, specs), encoding="utf-8")
+        else:
+            shutil.rmtree(d, ignore_errors=True)
+    hooks = cfg / SIDE_HOOKS_FILE
+    if items:
+        hooks.write_text(json.dumps(SIDE_HOOK_JSON, indent=1), encoding="utf-8")
+    else:
+        try:
+            hooks.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def write_quick_agent(home: Path) -> None:
     agent = home / ".gemini" / "config" / "agents" / QUICK_AGENT
     agent.mkdir(parents=True, exist_ok=True)
     (agent / "agent.md").write_text(
-        "---\nname: %s\ndescription: EasyWinWork one-shot JSON answer (no tools)\ntools: []\nenable_mcp_tools: false\n---\n"
+        "---\nname: %s\ndescription: EasyWinWork one-shot JSON answer (no tools)\ntools: []\nenable_mcp_tools: false\nsubagent: false\n---\n"
         "Answer exactly as the instructions in the user message say. Never use tools.\n" % QUICK_AGENT, encoding="utf-8")
 
 
@@ -350,7 +413,8 @@ def quick_call(command: list[str], home: Path, cwd: str, model: str, system: str
     return "".join(parts)
 
 
-def write_home(home: Path, url: str, token: str, system: str) -> None:
+def write_home(home: Path, url: str, token: str, system: str, side: list[tuple[SA.Profile, list[str]]] | None = None,
+               specs: list[ToolSpec] | None = None) -> None:
     cli, cfg = home / ".gemini" / "antigravity-cli", home / ".gemini" / "config"
     for d in (cli, cfg):
         d.mkdir(parents=True, exist_ok=True)
@@ -359,15 +423,21 @@ def write_home(home: Path, url: str, token: str, system: str) -> None:
     (cfg / "mcp_config.json").write_text(json.dumps({"mcpServers": {SERVER: {
         "serverUrl": url, "headers": {"Authorization": "Bearer " + token},
         "timeoutSeconds": 3600}}}, indent=1), encoding="utf-8")  # 사용자 승인을 기다리는 동안 끊기지 않게
-    write_agent(home, system)
+    write_agent(home, system, bool(side))
+    write_side(home, side or [], specs or [])
     write_quick_agent(home)
+
+
+def _refused(why: str, code: str = "side_refused") -> ToolOutput:
+    return ToolOutput(json.dumps({"ok": False, "error": {"code": code, "message": why}}, ensure_ascii=False), [], True)
 
 
 class AntigravityCliRunner:
     def __init__(self, execu: ToolExecutor, model: str = DEFAULT_MODEL, stream: bool = False,
                  precise_model: str = DEFAULT_PRECISE_MODEL, command: list[str] | None = None, home: Path | None = None,
-                 resume: str = "", retention_days: float = 30):
-        """command는 시험에서 가짜 CLI를 끼우는 자리(기본은 찾은 agy.exe 하나). resume은 이어받을 대화 번호(R2)."""
+                 resume: str = "", retention_days: float = 30, side: bool = False):
+        """command는 시험에서 가짜 CLI를 끼우는 자리(기본은 찾은 agy.exe 하나). resume은 이어받을 대화 번호(R2).
+        side: 곁일 에이전트(G16, 설정 side_agents)를 켠다. 끄면 CLI 내장 도구는 하나도 없다(지금까지와 같다)."""
         self.execu = execu
         self.io = execu.io
         self.stream = stream
@@ -393,6 +463,15 @@ class AntigravityCliRunner:
         self._sig: tuple | None = None  # 지금 지시문(agent.md)이 담은 창 종류·첨부 여부
         self._told: set[str] = set()  # AI가 이미 안내받은 창 종류(지시문 + 도중에 덧붙인 것)
         self._told_attach = False
+        self.side = side
+        self._side_items: list[tuple[SA.Profile, list[str]]] = []  # 이 연결이 켠 곁일 프로필
+        self._side_started: set[str] = set()  # 이번 요청에서 곁일 상태에 알린 맡기기 단계
+        self._side_convs: list[str] = []  # 이번 요청에서 만들어진 하위 대화(사용량을 거기서 읽는다)
+        self._side_seen: set[tuple[str, str]] = set()  # 이미 센 하위 대화 단계(요청을 넘어 겹쳐 세지 않게)
+        self._call_ids = 0
+        self._side_refused = 0  # 이번 요청에서 우리 쪽이 거절한 맡기기(CLI 안에서는 그대로 돈다)
+        self._noted = ""  # 외부 내용 데이터 표시를 이미 덧붙인 곁일(맡긴 단계 번호)
+        self._uid = next(_UIDS)  # 이 러너의 프로세스 안 고유 번호(맡긴 단계 번호가 러너·대화를 넘어 겹치지 않게)
         execu.result_budget = 7600  # mcp_http.PAGE_BYTES 안에 한 번에 들어가게
         # 요청 도중에는 모델을 바꿀 수 없다(stream-json). 실패 신호 승격은 쓰지 않고 정밀 단추만 지원한다
         execu.escalate_cb = None
@@ -418,6 +497,11 @@ class AntigravityCliRunner:
                 raise RuntimeError("Antigravity CLI를 찾지 못했습니다. 설정 → 처음 설정에서 설치하세요.")
             self.command = [exe]
         specs = self.execu.specs() + [IMAGES_TOOL]
+        gate = self._gate()
+        self._side_items = SA.profiles([s.name for s in specs]) if self.side and gate is not None else []
+        if gate is not None:  # 새 연결마다 실행층의 곁일 상태를 이 연결의 설정에 맞춘다
+            gate.enable(self._side_items) if self._side_items else gate.disable()
+            gate.strict_start = bool(self._side_items)  # 곁일 번호는 맡긴 단계의 시작 신호로만 정한다(첫 호출로 정하지 않는다)
         self.server = McpHttpServer(specs, self._call)
         self.server.start()
         self.home, self._home_lock = claim_home(self.base_home)
@@ -426,7 +510,7 @@ class AntigravityCliRunner:
         self._told, self._told_attach = set(self._sig[0]), self._sig[1]
         if self.conversation_id:  # 이어받는 대화는 처음 지시문이 그때 것이라(실측: 바뀐 agent.md를 읽지 않음) 지금 창 종류 안내를 첫 요청에 싣는다
             self._told, self._told_attach = set(), False
-        write_home(self.home, self.server.url, self.server.token, system_text(self.execu, self.server.specs))
+        write_home(self.home, self.server.url, self.server.token, self._system(), self._side_items, self.server.specs)
         self._work = tempfile.mkdtemp(prefix="eww-agy-")  # 프로젝트 파일이 작업 공간으로 잡히지 않게 빈 임시 폴더
         cmd, home, work, model = list(self.command), self.home, self._work, self.base_model
         self.execu.quick = lambda system, prompt, timeout: quick_call(cmd, home, work, model, system, prompt, timeout)  # 짧은 AI 호출(F13·F15)
@@ -436,7 +520,90 @@ class AntigravityCliRunner:
             raise RuntimeError("도구를 제한하는 설정을 Antigravity CLI가 읽지 못했습니다. 안전을 위해 연결하지 않습니다"
                                "(CLI 버전이 바뀌었을 수 있습니다).")
 
+    def _gate(self):
+        return getattr(self.execu, "side_gate", None)
+
+    def _system(self) -> str:
+        return system_text(self.execu, self.server.specs) + (("\n" + SIDE_GUIDE) if self._side_items else "")
+
     def _call(self, name: str, args: dict) -> ToolOutput:
+        """MCP 도구 호출 하나. 곁일을 켰으면 호출한 대화 번호(`_meta`)로 주 대화와 곁일을 가르고 SideGate의 검사를 먼저 거친다:
+        곁일 안의 호출은 그 프로필의 도구만, 주 대화의 호출은 곁일이 도는 동안 거절한다. 대화 번호를 알 수 없으면 거절한다(닫힌 쪽으로)."""
+        gate = self._gate()
+        meta = self.server.call_meta if self.server is not None else {}
+        conv = str(meta.get(META_CONV) or "")
+        if gate is None or not self._side_items:
+            if conv and self.conversation_id and conv != self.conversation_id:  # 곁일을 껐는데 하위 대화가 부른다(이어받은 대화의 옛 구성 등): 거절
+                return _refused("이 연결에서는 곁일이 꺼져 있어 하위 에이전트의 호출을 받지 않습니다.", "side_off")
+            return self._call_tool(name, args)
+        if not conv or not self.conversation_id:
+            return _refused("호출한 대화를 확인하지 못해 거절했습니다. 잠시 뒤 다시 부르세요.", "side_unknown_caller")
+        aid = "" if conv == self.conversation_id else conv  # 주 대화가 아니면 곁일(하위 에이전트)의 호출이다
+        if aid and str(meta.get(META_PARENT) or "") != self.conversation_id:
+            return _refused("이 대화의 곁일이 아닌 하위 에이전트라 거절했습니다.", "side_unknown_caller")
+        self._side_tick()
+        if aid:
+            self._wait_started(gate)
+        before = gate.name
+        self._call_ids += 1
+        tid = "mcp%d" % self._call_ids
+        why = gate.pre_tool(name, aid, tid)
+        if why:
+            return _refused(why)
+        prof = (gate.name or before) if aid else ""  # 이 호출이 누구 것인지는 지금 정해 호출이 끝날 때까지 바꾸지 않는다(곁일이 도중에 끝나도)
+        ctx = getattr(self.execu, "side_context", None)
+        try:
+            with (ctx(prof) if ctx else contextlib.nullcontext()):
+                out = self._call_tool(name, args)
+        finally:
+            gate.tool_done(tid)
+        if not aid:  # 외부 내용을 읽은 곁일의 보고 뒤 첫 주 대화 호출에 데이터 표시를 덧붙인다(보고는 CLI가 직접 주 대화에 넣어 우리가 못 건드린다)
+            sid = gate.ended[0]
+            note = gate.external_note(sid) if sid and sid != self._noted else ""
+            if note:
+                self._noted = sid
+                out = ToolOutput("[주의] " + note + "\n" + out.text, out.images, out.is_error)  # 앞에 붙인다: 결과가 쪽으로 나뉘어도 첫 쪽에 들어간다
+        return out
+
+    def _wait_started(self, gate) -> None:
+        """곁일의 첫 호출이 맡긴 단계의 DONE(하위 대화 번호)보다 먼저 오면 잠깐 기다린다(실측은 DONE이 몇 초 앞섬)."""
+        end = time.monotonic() + SIDE_START_WAIT
+        while gate.name and not gate.agent_id and time.monotonic() < end:
+            time.sleep(0.05)
+
+    def _side_tick(self) -> None:
+        """곁일의 끝을 그 하위 대화 자신의 기록으로 확인하고, 너무 오래 끝 신호가 없으면 곁일을 끝낸다(그 하위 대화의 호출은 거절, 주 대화는 풀림)."""
+        gate = self._gate()
+        if gate is None or not gate.name or not gate.agent_id:
+            return
+        if self._sub_reported(gate.agent_id):
+            gate.finish(tool_use_id=gate.tool_use_id, text="", ok=True)
+        elif gate.age() > SIDE_MAX_SECONDS:
+            gate.finish(tool_use_id=gate.tool_use_id, text="시간 초과", ok=False)
+
+    def _sub_reported(self, conv: str) -> bool:
+        """그 하위 대화가 보고했나: 기록에 부모에게 보낸 메시지(send_message)가 있거나, 마지막 줄이 도구 호출 없는 응답(차례가 끝남)이다.
+        읽지 못하거나 모양이 다르면 보고하지 않은 것으로 본다(곁일을 끝내지 않는 쪽: 주 대화 도구가 계속 잠기고 시간 상한이 푼다)."""
+        if not UUID_RE.match(conv or ""):
+            return False
+        p = self.home / ".gemini" / "antigravity-cli" / "brain" / conv / ".system_generated" / "logs" / "transcript_full.jsonl"
+        last = None
+        try:
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(r, dict):
+                    continue
+                if "send_message" in json.dumps(r.get("tool_calls") or "", ensure_ascii=False):
+                    return True
+                last = r
+        except OSError:
+            return False
+        return bool(last and last.get("type") == "PLANNER_RESPONSE" and not last.get("tool_calls") and str(last.get("content") or "").strip())
+
+    def _call_tool(self, name: str, args: dict) -> ToolOutput:
         if name == IMAGES_TOOL.name:
             imgs = list(self._images)
             msg = "그림 %d장" % len(imgs) if imgs else "이번 요청에 붙인 그림이 없습니다."
@@ -474,7 +641,7 @@ class AntigravityCliRunner:
             return self._more_guides(sig[0], sig[1])
         if sig != self._sig:
             self._sig, self._told, self._told_attach = sig, set(sig[0]), sig[1]
-            write_agent(self.home, system_text(self.execu, self.server.specs))
+            write_agent(self.home, self._system(), bool(self._side_items))
             self._kill()
         return ""
 
@@ -533,6 +700,9 @@ class AntigravityCliRunner:
         if self._work:
             shutil.rmtree(self._work, ignore_errors=True)
             self._work = None
+        gate = self._gate()
+        if gate is not None:
+            gate.strict_start = False  # 실행층은 연결보다 오래 산다: 다른 연결(Claude)에 이 연결의 규칙을 남기지 않는다
         if self._home_lock is not None:
             self._home_lock.close()
             self._home_lock = None
@@ -541,6 +711,9 @@ class AntigravityCliRunner:
     async def send(self, text: str, images: list[tuple[str, str]] | None = None, precise: bool = False) -> Usage:
         assert self.server, "start()를 먼저 부르세요"
         self._interrupted = False
+        self._side_started, self._side_convs, self._side_refused = set(), [], 0
+        gate = self._gate()
+        self._noted = gate.ended[0] if gate is not None else ""  # 이전 요청의 곁일 표시는 이 요청에 덧붙이지 않는다
         self.execu.begin_request(precise)
         self.live.begin()
         text = self.execu.augment_request(text)
@@ -584,6 +757,8 @@ class AntigravityCliRunner:
             try:
                 raw = await asyncio.to_thread(q.get, True, TICK)
             except queue.Empty:  # 소식 없음: 무응답 시계를 본다(G2)
+                if self._side_items:
+                    await asyncio.to_thread(self._side_tick)  # 곁일의 끝 신호·시간 상한(주 대화가 조용히 기다리는 동안)
                 act = await live.tick()
                 if act == "reconnect":
                     self._finish_blocks(blocks, texts)
@@ -621,7 +796,7 @@ class AntigravityCliRunner:
                     self.io.event(Event("usage_live", {  # 요청 도중 사용량(F16): 단계마다 지금까지의 합
                         "input": sum(s.get("input_tokens", 0) + s.get("cache_read_tokens", 0) for s in steps.values()),
                         "cache_read": sum(s.get("cache_read_tokens", 0) for s in steps.values()),
-                        "output": sum(s.get("output_tokens", 0) + s.get("thinking_tokens", 0) for s in steps.values()),
+                        "output": sum(s.get("output_tokens", 0) for s in steps.values()),  # 출력에 생각 토큰이 이미 들어 있다(total = input + output)
                         "calls": len(steps)}))
                 st = data.get("step_type")
                 if st == "tool":
@@ -630,6 +805,19 @@ class AntigravityCliRunner:
                     if name not in ALLOWED_STEPS and data.get("state") == "DONE" and not failed:
                         await asyncio.to_thread(self._kill)
                         raise RuntimeError("허용하지 않은 도구(%s)가 실행되어 연결을 끊었습니다." % name)
+                elif st == "subagent":  # 곁일: 맡긴 호출의 단계(맡기는 도구는 바로 돌아오고 하위 에이전트는 따로 돈다)
+                    bad = self._on_subagent(data, gen)
+                    if bad:
+                        await asyncio.to_thread(self._kill)
+                        raise RuntimeError(bad)
+                elif st == "system_message" and data.get("state") == "DONE":  # 어느 하위 에이전트의 메시지가 주 대화에 전달됐다(보낸 쪽은 스트림에 없다)
+                    if self._side_items:  # 지금 곁일이 보고했다는 것은 그 하위 대화의 기록으로 확인한다(다른 하위 에이전트의 메시지로는 끝내지 않는다)
+                        for _ in range(3):  # 기록이 메시지 전달보다 조금 늦게 쓰일 수 있다
+                            await asyncio.to_thread(self._side_tick)
+                            gate = self._gate()
+                            if gate is None or not gate.name or not gate.agent_id:
+                                break
+                            await asyncio.sleep(0.4)
                 elif st == "agent_response":
                     idx = data.get("step_index", 0)
                     delta = data.get("text_delta") or ""
@@ -651,6 +839,63 @@ class AntigravityCliRunner:
                 self.io.event(Event("done", {"subtype": "success" if status == "SUCCESS" else status.lower()}))
                 return used
 
+    def _on_subagent(self, data: dict, gen: int) -> str:
+        """맡긴 호출(invoke_subagent)의 단계 하나. 곁일 상태(SideGate)에 알린다. 허용하지 않은 하위 에이전트가 실제로 만들어졌으면
+        연결을 끊을 이유를 돌려준다(CLI가 내장 에이전트를 막지만 그 동작을 믿는 것에 더한 둘째 겹)."""
+        gate = self._gate()
+        info = data.get("subagent_info")
+        subs = [s for s in ((info or {}).get("subagents") or []) if isinstance(s, dict)] if isinstance(info, dict) else []
+        names = [str(s.get("type_name") or "") for s in subs]
+        state, sid = data.get("state"), "%d.%d.%s:%s" % (self._uid, gen, self.conversation_id or "-", data.get("step_index"))  # 러너·연결 차례·대화 번호를 넣어 대화가 바뀌어도 겹치지 않는다
+        if state in ("ACTIVE", "DONE") and sid not in self._side_started:
+            self._side_started.add(sid)
+            why = "여럿을 한꺼번에 맡기거나 없는 종류입니다."
+            if gate is not None and len(subs) == 1 and names[0] in gate.enabled:
+                s = subs[0]  # 허락 여부는 CLI 안에서 정해져 되돌릴 수 없다: 여기서는 상태만 켜고, 곁일의 도구 호출은 SideGate가 거른다
+                why = gate.pre_agent(sid, {"subagent_type": names[0], "description": s.get("role"), "prompt": s.get("initial_prompt")},
+                                     False, int(getattr(self.execu, "tool_active", 0)))
+            if why:  # 우리가 거절한 맡기기도 CLI 안에서는 돈다(그 하위 대화의 도구 호출은 모두 거절): 되풀이하면 연결을 끊는다
+                self._side_refused += 1
+                if self._side_refused > SA.SIDE_MAX_PER_REQUEST + 2:
+                    return "거절된 곁일 맡기기가 되풀이되어 연결을 끊었습니다."
+        if state == "DONE":
+            for s, n in zip(subs, names):
+                conv = str(s.get("conversation_id") or "")
+                if not conv:
+                    continue
+                if gate is None or n not in gate.enabled:
+                    return "허용하지 않은 하위 에이전트(%s)가 만들어져 연결을 끊었습니다." % (n or "이름 없음")
+                if UUID_RE.match(conv):
+                    self._side_convs.append(conv)
+                    if gate.name == n and gate.tool_use_id == sid and not gate.agent_id:
+                        gate.started(conv, n)  # 하위 대화 번호는 이 신호로만 정한다(맡긴 직후 오고 곁일의 첫 호출보다 앞선다: 실측)
+        elif state == "ERROR" and gate is not None:
+            gate.finish(tool_use_id=sid, text="", ok=False)  # 맡기기가 거절·실패했다
+        return ""
+
+    def _side_usage(self) -> dict:
+        """이번 요청에 만들어진 하위 대화의 모델 호출별 사용량. 결과 메시지의 사용량에는 주 대화 몫만 있어(실측) 하위 대화의
+        기록(brain/<번호>/.system_generated/logs/transcript_full.jsonl)에서 읽는다. 생각 토큰은 기록에 없어 빠진다."""
+        out: dict[tuple[str, str], dict] = {}
+        for conv in dict.fromkeys(self._side_convs):
+            p = self.home / ".gemini" / "antigravity-cli" / "brain" / conv / ".system_generated" / "logs" / "transcript_full.jsonl"
+            try:
+                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    r = json.loads(line)
+                    key = (conv, str(r["step_index"]))
+                    u = {k: int(r.get(k) or 0) for k in ("input_tokens", "cache_read_tokens", "output_tokens")}
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                if key in self._side_seen or not (u["input_tokens"] or u["output_tokens"]):
+                    continue
+                self._side_seen.add(key)
+                out[key] = u
+        return out
+
     def _end_block(self, idx: int, blocks: dict, texts: dict) -> None:
         mid = blocks.pop(idx, None)
         if mid is None:
@@ -670,6 +915,9 @@ class AntigravityCliRunner:
         clues = cli_log_clues(self.home / ".gemini" / "antigravity-cli" / "cli.log")
         self.io.event(Event("ai_stall", {"provider": "antigravity_cli", "clues": clues, "stderr": len(self._stderr)}))
         await asyncio.to_thread(self._kill)
+        gate = self._gate()
+        if gate is not None:  # 곁일(하위 대화)도 함께 끊겼다: 상태를 남기면 요청이 끝날 때까지 주 대화 도구가 잠긴다
+            gate.clear("AI 연결을 다시 맺어 멈춤")
         if self._interrupted:  # 다시 붙는 사이에 사용자가 중지했다: 띄우지 않는다(받는 고리가 '끝남'을 받아 마무리한다)
             self._lines.put(None)
             return
@@ -689,14 +937,19 @@ class AntigravityCliRunner:
                 raise RuntimeError("Antigravity CLI에 다시 연결하지 못했습니다: %s" % self._tail()) from e
 
     def _report(self, steps: dict, model: str) -> Usage:
-        """사용량이 붙은 단계 하나가 모델 호출 한 번이다(글 응답뿐 아니라 도구 단계에도 붙는다)."""
+        """사용량이 붙은 단계 하나가 모델 호출 한 번이다(글 응답뿐 아니라 도구 단계에도 붙는다). 곁일(하위 대화) 몫을 더하고
+        마지막 문맥은 주 대화의 것이다."""
         used, last = Usage(), 0
         for u in steps.values():
             used.add(Usage(u.get("input_tokens", 0), u.get("cache_read_tokens", 0), 0,
-                           u.get("output_tokens", 0) + u.get("thinking_tokens", 0)))
+                           u.get("output_tokens", 0)))  # 생각 토큰은 output_tokens에 들어 있다(실측: total_tokens = input + output). 더하면 두 번 센다
             last = u.get("input_tokens", 0) + u.get("cache_read_tokens", 0)
+        side = self._side_usage()
+        for u in side.values():
+            used.add(Usage(u["input_tokens"], u["cache_read_tokens"], 0, u["output_tokens"]))
         self.total.add(used)
-        self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": len(steps), "last_context": last,
+        self.io.event(Event("usage", {"turn": used, "total": self.total, "num_turns": len(steps) + len(side), "side_calls": len(side),
+                                      "last_context": last,
                                       "by_model": {model: used}, "models": [model],
                                       "tool_calls": int(getattr(self.execu, "req_tools", 0)), "live": self.live.record()}))
         return used

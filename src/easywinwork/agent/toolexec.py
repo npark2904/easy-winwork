@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -27,6 +28,7 @@ from . import sideagents as SA
 from .escalate import EscalationMonitor, model_label
 from .refs import RefError, resolve_ref
 from .types import Event, PickRequest, ToolOutput, ToolSpec, UserIO
+from ..web.paywords import is_pay_button
 
 MAX_TEXT = 30_000  # 도구 결과 글자 상한(토큰 절약). 넘으면 잘라서 알린다.
 SIDE_VIEW_MAX = 800  # 그림 옮기기 곁일에게 보여 주는 '요소만 찍은 그림'의 긴 변(px)
@@ -270,7 +272,7 @@ XL_BACKUP_TOOLS = {"xl_write", "xl_run", "xl_plan", "com_run", "com_plan"}  # �
 # 편집 전 백업(4차 F9): 웹 탭을 바꿀 수 있는 도구(글 넣기·누르기·마우스·체크·고르기·파일 올리기·코드·이동). 한 요청에서 그 탭·주소를 처음 바꾸기
 # 직전에(승인이 필요하면 승인 뒤) 보이는 글쓰기 영역을 백업한다. 읽기 도구와 확인 창 답하기(창이 떠 있으면 페이지가 멈춰 있음)는 넣지 않는다
 WEB_EDIT_TOOLS = {"web_type", "web_fill", "web_press", "web_insert_rich", "web_replace_text", "web_delete_block", "web_paste_image", "web_run",
-                  "web_click", "web_check", "web_select", "web_mouse", "web_upload", "web_navigate", "web_do"}
+                  "web_click", "web_check", "web_select", "web_mouse", "web_upload", "web_navigate", "web_do", "web_drag"}
 # 동작 목록(5차 G9): 여러 동작을 한 번에. 위험 동작이 들면 목록 전체를 한 번 승인하고, 워커가 단계마다 승인 검사를 그대로 한다
 STEP_TOOLS = {"win_do", "web_do"}
 # 통로 기억(5차 G10)을 적는 도구 → 종류. 동작 목록(win_do)은 단계의 do가 종류다
@@ -348,6 +350,7 @@ class ToolExecutor:
         self._grabbed: dict[str, str] = {}
         # 곁일 에이전트(G16): 지금 도는 곁일과 한 번에 하나 규칙. Claude 연결이 곁일을 켤 때 프로필을 넣고 훅이 부른다(없으면 늘 꺼짐)
         self.side_gate = SA.SideGate(emit=lambda kind, data: self.io.event(Event(kind, data)), on_change=self._side_changed)
+        self._call_side = threading.local()  # 도구 호출 하나가 곁일의 것인지(호출한 쪽이 정함: Antigravity). 없으면 전역 곁일 상태를 본다
         self._versions: dict[str, str] = {}  # 창 이름 → 프로그램 제품 버전
         self._batch: dict | None = None  # 일괄 승인: {target, action, file, rows(승인 당시 사본), fields, consumed, until}
         self.result_budget = 0  # 도구 결과를 한 번에 받을 수 있는 바이트 수(0이면 제한 없음). AI 방식이 정한다
@@ -720,8 +723,21 @@ class ToolExecutor:
     # ------------------------------------------------------------ 모델 계층화(N3)
     @property
     def side(self) -> str:
-        """지금 도는 곁일의 프로필 이름("" = 주 대화). 곁일이 도는 동안 들어오는 우리 도구 호출은 곁일의 것이다(주 대화의 호출은 훅이 막는다)."""
-        return self.side_gate.name
+        """이 도구 호출의 곁일 프로필 이름("" = 주 대화). 연결이 호출마다 정했으면(`side_context`: Antigravity는 호출한 대화 번호로 안다)
+        그 값이고, 아니면 지금 도는 곁일이다(Claude: 곁일이 도는 동안 들어오는 호출은 곁일의 것이다, 주 대화의 호출은 훅이 막는다).
+        호출이 도는 도중 곁일이 끝나 전역 상태가 바뀌어도 그 호출은 처음 정해진 쪽으로 끝까지 처리된다(승인 규칙이 갈리지 않게)."""
+        v = getattr(self._call_side, "name", None)
+        return self.side_gate.name if v is None else v
+
+    @contextmanager
+    def side_context(self, name: str):
+        """이 스레드의 도구 호출을 곁일 `name`("" = 주 대화)의 것으로 정한다."""
+        prev = getattr(self._call_side, "name", None)
+        self._call_side.name = name
+        try:
+            yield
+        finally:
+            self._call_side.name = prev
 
     def _side_changed(self, started: bool) -> None:
         """곁일이 시작·끝날 때: 섞이면 위험한 실행층 상태를 비운다(반복 감지 기록, 붙이기 전에 보여 준 캡처).
@@ -836,7 +852,7 @@ class ToolExecutor:
         if self.halted:
             return _err_out("stopped", "사용자가 작업을 중단했습니다. 도구를 더 부르지 말고 끝내세요.")
         if self.side:  # 곁일 안: 주지 않는 도구와 프로필 밖 도구는 훅에서 막은 것에 더해 실행층이 한 번 더 거절한다(G16)
-            why = SA.refusal(name) or ("" if name in self.side_gate.tools() else "이 곁일에는 없는 도구입니다: %s" % name)
+            why = SA.refusal(name) or ("" if name in self.side_gate.tools(self.side) else "이 곁일에는 없는 도구입니다: %s" % name)
             if why:
                 return _err_out("side_refused", why)
         if name == "ask_user":
@@ -989,7 +1005,7 @@ class ToolExecutor:
                 break
         if name == "web_grab_image" and isinstance(res, dict) and res.get("ok", True) is not False and res.get("file"):
             self._note_grabbed(str(res["file"]))  # 곁일이 받은 그림도 같은 기록에(같은 규칙으로 승인 없이 넣는다)
-            if res.get("how") == "capture" and self.side_gate.views_captures():
+            if res.get("how") == "capture" and self.side_gate.views_captures(self.side):
                 self._side_view(res)
         if name == "web_insert_rich" and isinstance(res, dict):
             self._learn_insert(res)
@@ -2500,6 +2516,9 @@ class ToolExecutor:
             if action.startswith(("win_session:", "web_session:")):
                 title = "이 창에서 AI가 클릭·입력을 시작해도 될까요?"
                 lines.append("승인하면 10분 동안은 다시 묻지 않고 진행합니다(저장·전송·삭제 같은 동작은 그때마다 확인).")
+            elif action.startswith("web_origin:"):  # 페이지 안에 들어 있는 다른 사이트(다른 출처 프레임)를 처음 조작: 출처마다 따로 받는다
+                title = "이 페이지 안의 다른 사이트 화면을 AI가 조작해도 될까요?"
+                lines.append("위 '프레임' 줄의 사이트입니다. 승인하면 그 사이트의 화면을 10분 동안 다시 묻지 않고 조작합니다(저장·전송·삭제는 그때마다 확인, 카드·비밀번호 칸은 조작하지 않음).")
             elif action.startswith("mail_send:"):
                 title = "이 메일을 보낼까요?"
             elif action.startswith("win_file_dialog:"):  # 이름에 이미 따옴표가 든 동작 글('대화상자 제목' 대화상자(#핸들)에서 파일 저장(exports/…))
@@ -2511,6 +2530,8 @@ class ToolExecutor:
                 lines.append("⚠ 단계는 저장·전송처럼 되돌리기 어려울 수 있습니다. 실행 중 대상이 바뀌거나 카드에 없던 위험 동작이 나오면 그 단계에서 멈춥니다.")
             else:
                 title = "'%s' — 지금 진행할까요?" % label
+                if action.startswith(("web_click:", "web_mouse:")) and is_pay_button(action.split(":", 1)[1]):
+                    lines.append("⚠ 결제·구매·주문 단추입니다. 누르면 돈이 나갈 수 있으니 금액·대상을 확인한 뒤 승인하세요(자동 모드에서도 늘 사용자에게 묻습니다).")
             changes = self._code_changes(name, target, args) if name in CODE_TOOLS else None
             ok, feedback = self._approve(title, lines, changes=changes)
         if not ok:
@@ -2777,7 +2798,7 @@ class ToolExecutor:
             return True
         detail = [str(x) for x in (res.get("error") or {}).get("detail", [])]
         if self.side:  # 판단 AI에게도 곁일이 낸 요청임을 알린다(규칙은 같다: 느슨해지지 않는다)
-            detail = ["이 동작은 주 AI가 맡긴 곁일 에이전트('%s')가 요청했습니다." % self.side_gate.label] + detail
+            detail = ["이 동작은 주 AI가 맡긴 곁일 에이전트('%s')가 요청했습니다." % self.side_gate.label_of(self.side)] + detail
         what = label
         if subs:  # 판단 AI 글에 위험 동작 전부를 싣는다(단계 줄보다 앞에: 줄 수 상한에 잘리지 않게)
             detail = ["위험 동작: %s" % a for a in subs] + detail
@@ -2800,7 +2821,7 @@ class ToolExecutor:
             return lines
         lines = [str(x) for x in lines]
         i = 1 if lines and lines[0].startswith("대상:") else 0
-        return lines[:i] + ["곁일: %s이(가) 요청" % self.side_gate.label] + lines[i:]
+        return lines[:i] + ["곁일: %s이(가) 요청" % self.side_gate.label_of(self.side)] + lines[i:]
 
     def _side_view(self, res: dict) -> None:
         """그림 옮기기 곁일(결정 2): 원본을 못 가져와 요소만 찍은 그림을 곁일에게 한 번 보여 준다(덮인 것이 없는지 확인).

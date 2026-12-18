@@ -23,7 +23,8 @@ from ..automation.safety import ActionLog, Approvals, StopSwitch
 from ..automation.screenmap import is_danger_text
 from . import png
 from .bridge import BridgeError, WebBridge
-from .cdp import NO_TAB_MESSAGE, png_size
+from .cdp import ISLAND_REF, NO_TAB_MESSAGE, png_size
+from .paywords import is_pay_button
 from .protocol import MAX_TO_EXTENSION
 
 GRANT_TTL = 600.0
@@ -93,6 +94,10 @@ TOOL_SPECS = [
      "label에 무엇을 누르는지 적는다. 찍은 뒤 화면이 움직였으면 거절되니 다시 찍는다.",
      _obj({"action": {"type": "string", "enum": ["click", "double", "right", "hover", "drag"]}, "x": I, "y": I, "x2": I, "y2": I, "label": S,
            "approval": S}, ["action", "x", "y", "label"])),
+    ("web_drag", "요소를 다른 요소 위로 끌어다 놓는다(카드 옮기기, 목록 순서 바꾸기). 끌 곳 from_ref(번호) 또는 from_text(화면 글자, 한 곳일 때만), 놓을 곳 to_ref 또는 to_text. "
+     "실제 마우스 끌기로 하며 결과 mode는 html5 또는 pointer, changed에 바뀐 것. 같은 프레임 안의 두 곳만 되고 삭제·휴지통 같은 곳에 놓으면 승인. "
+     "프레임 안을 글자로 찾으려면 frame(x1 등).",
+     _obj({"from_ref": I, "to_ref": I, "from_text": S, "to_text": S, "frame": S, "approval": S})),
     ("web_blocks", "글쓰기 편집기(rich=true인 ref) 안의 블록(문단·제목·목록·표·그림·매크로 상자)을 번호(block, 1부터)와 종류·앞글자로 나열한다. "
      "목록은 항목 번호(items: '3.1' …)까지. web_insert_rich·web_delete_block·web_replace_text에 쓴다.",
      _obj({"ref": I}, ["ref"])),
@@ -134,6 +139,8 @@ READ_ONLY = {"web_state", "web_use_tab", "web_snapshot", "web_text", "web_screen
              "web_grab_image"}
 # 웹에서 되돌리기 어려운 단추 글자(화면 지도용 DANGER_WORDS에 더해). 글쓰기 편집기의 게시·발행·만들기 단추도 매번 승인을 받는다.
 WEB_DANGER_WORDS = ("게시", "발행", "올리기", "공유", "제출", "만들기", "publish", "post", "submit", "send", "create", "share", "delete", "save")
+# 끌어다 놓을 곳의 글·이름에 있으면 승인을 받는 글자(놓는 것으로 지워지거나 버려지는 곳). 위험 단추 글자(WEB_DANGER_WORDS)에 더해
+DROP_DANGER = re.compile(r"삭제|휴지통|쓰레기|지우|제거|폐기|버리|삭제함|delete|trash|remove|discard|recycle|dustbin|garbage|\bbin\b|🗑|🚮", re.I)
 
 
 DIALOG_UNKNOWN = "이 연결이 붙기 전에 뜬 확인 창이라 앱이 닫을 수 없습니다. 사용자에게 브라우저에서 직접 닫아 달라고 하세요. 닫은 뒤 화면을 다시 읽으세요."
@@ -211,6 +218,11 @@ def is_web_danger(text: str) -> bool:
     return is_danger_text(t) or any(w in t.lower() for w in WEB_DANGER_WORDS)
 
 
+def is_click_danger(text: str) -> bool:
+    """단추·링크를 누르기 전 승인이 필요한 글: 위험 글자(저장·삭제·전송…)나 결제·구매·주문 단추(paywords). 끌기 판정에는 쓰지 않는다."""
+    return is_web_danger(text) or is_pay_button(text)
+
+
 MAX_RICH_CHARS = 40000  # web_insert_rich 한 번에 넣는 html 상한
 MAX_PICTURES = 12  # web_insert_rich 한 번에 넣는 그림(작업 폴더 그림 + svg 도형 합계)
 EXT_SEND_MAX = MAX_TO_EXTENSION - 64 * 1024  # 확장 방식에서 넣기 한 번에 보낼 수 있는 크기(글 + 그림 바이트, 메시지 머리 몫을 뺌)
@@ -223,7 +235,7 @@ READ_BLOCKS_MAX = 6000  # web_read_blocks 한 번에 주는 글자 수(기본). 
 
 CHANGED_NOTICE_CHARS = 200  # 동작 뒤 '바뀐 것'에 싣는 새 알림 글의 글자 수 합(5차 G17)
 # 동작 직전에 알림 글·제목 기준을 다시 잡는 도구(앞 동작 뒤에 늦게 뜬 알림을 이 동작 탓으로 붙이지 않게, 5차 G17 검토)
-REBASE_TOOLS = {"web_click", "web_press", "web_type", "web_mouse", "web_run", "web_fill", "web_select", "web_check"}
+REBASE_TOOLS = {"web_click", "web_press", "web_type", "web_mouse", "web_run", "web_fill", "web_select", "web_check", "web_drag"}
 
 
 def _notice_pairs(res: dict) -> list[tuple]:
@@ -303,6 +315,10 @@ class WebToolbox:
         self.stop = stop or StopSwitch()
         self.tab: int | None = None
         self.grant_until = 0.0
+        self.grant_origin: dict[str, float] = {}  # 다른 출처 프레임의 출처 → 처음 조작 승인이 유효한 때까지(출처마다 따로 받는다)
+        self._ctx_origin = ""  # 지금 도구가 다루는 요소가 든 다른 출처 프레임의 출처 글(승인 카드에 보인다)
+        self._ctx_key = ""  # 그 프레임의 승인 키(보통 출처, 출처가 없는 프레임은 프레임 id를 포함)
+        self._ctx_island = False  # 다른 출처 프레임 안의 요소를 다루는 중인가(출처를 모르면 승인 없이 진행하지 않는다)
         self.elems: dict[int, dict] = {}  # 직전 web_snapshot의 요소 정보(안전 판단용)
         self.last_url = ""
         self.allow_screenshots = allow_screenshots
@@ -363,6 +379,7 @@ class WebToolbox:
         if self.stop.stopped:
             return _err("stopped", "비상정지 상태입니다. 사용자가 재개해야 합니다.")
         self.bridge.stop_event = self.stop.event
+        self._ctx_origin, self._ctx_key, self._ctx_island = "", "", False
         try:
             res = getattr(self, "t_" + name[4:])(**args)
             return {"ok": True, **res} if "ok" not in res else res
@@ -384,16 +401,52 @@ class WebToolbox:
         if self._steps is not None and self._steps.grant(self, action):  # 동작 목록: 카드에 ⚠로 보인 그 단계·그 요소의 이 동작만
             return
         title = self._title()
-        raise _Bad(_err("needs_approval", why, action=action, **({"detail": ["페이지: %s" % title]} if title else {})))
+        detail = (["페이지: %s" % title] if title else []) + self._frame_detail()
+        raise _Bad(_err("needs_approval", why, action=action, **({"detail": detail} if detail else {})))
+
+    def _set_ctx(self, d: dict) -> None:
+        """요소·위치 정보에서 다른 출처 프레임의 출처를 정한다(승인 카드 줄과 출처별 승인에 쓴다). 프레임 안이면 출처를 모를 때도 표시를 남겨 승인 없이 진행하지 않게 한다."""
+        if d.get("island") or d.get("origin"):
+            self._ctx_island = True
+            self._ctx_key = str(d.get("origin") or "")
+            self._ctx_origin = str(d.get("origin_label") or d.get("origin") or "")
+
+    def _frame_detail(self) -> list[str]:
+        """다른 출처 프레임 안의 요소를 다루는 중이면 승인 카드·판단 AI 글에 넣을 출처 줄."""
+        if not self._ctx_island:
+            return []
+        o = " ".join(str(self._ctx_origin or "").split())[:200] or "출처를 알 수 없음"
+        return ["프레임: %s (다른 출처 — 이 페이지 안에 들어 있는 다른 사이트의 화면)" % o]
 
     def _session_gate(self, approval):
         if time.time() < self.grant_until or (self._steps is not None and self._steps.session_ok):  # 목록은 시작할 때 한 번 본다
+            self._origin_gate(approval)
             return
         action = "web_session:'%s' 탭에서 클릭·입력을 시작(10분간)" % (self._title() or "브라우저")
         if self.approvals.consume(approval, action, ""):
             self.grant_until = time.time() + GRANT_TTL
+            self._origin_gate(None)  # 이번 승인으로 탭 승인은 끝났다: 프레임 출처 승인이 더 필요하면 그 카드를 따로 낸다
             return
-        raise _Bad(_err("needs_approval", "이 탭을 조작(클릭·입력)하려면 사용자 승인이 필요합니다.", action=action))
+        raise _Bad(_err("needs_approval", "이 탭을 조작(클릭·입력)하려면 사용자 승인이 필요합니다.", action=action,
+                        **({"detail": self._frame_detail()} if self._ctx_island else {})))
+
+    def _origin_gate(self, approval) -> None:
+        """다른 출처 프레임 안의 요소를 처음 조작할 때는 그 출처로 따로 승인을 받는다(바깥 페이지 승인으로 다른 사이트 화면까지 열리지 않게).
+        출처가 없는(data:·sandbox) 프레임은 프레임마다 따로. 출처를 모르면 승인 없이 진행하지 않고 거절한다."""
+        if not self._ctx_island:
+            return
+        k = " ".join(str(self._ctx_key or "").split())
+        if not k:
+            raise _Bad(_err("origin_unknown", "다른 사이트 프레임의 출처를 알 수 없어 조작하지 않았습니다. web_snapshot을 다시 부르세요."))
+        if time.time() < self.grant_origin.get(k, 0.0):
+            return
+        shown = " ".join(str(self._ctx_origin or k).split())[:200]
+        action = "web_origin:%s 프레임(‘%s’ 탭 안)에서 클릭·입력을 시작(10분간)" % (k[:120], self._title() or "브라우저")
+        if self.approvals.consume(approval, action, ""):
+            self.grant_origin[k] = time.time() + GRANT_TTL
+            return
+        raise _Bad(_err("needs_approval", "이 페이지 안에 들어 있는 다른 사이트(%s)의 화면을 처음 조작하려면 그 출처로 따로 사용자 승인이 필요합니다." % shown,
+                        action=action, detail=self._frame_detail()))
 
     def _title(self) -> str:
         try:
@@ -442,6 +495,9 @@ class WebToolbox:
             raise _Bad(_err("unknown_ref", "번호 %s를 모릅니다. web_snapshot을 먼저 부르세요(페이지가 바뀌면 번호도 바뀝니다)." % ref))
         if e.get("secret"):
             raise _Bad(_err("secret", "비밀번호·카드번호 칸은 읽지도 쓰지도 않습니다."))
+        if e.get("payment_frame"):
+            raise _Bad(_err("payment_frame", "다른 사이트의 결제 화면(카드 정보 칸이 있는 프레임)이라 읽고 쓰지 않습니다. 사용자가 직접 입력하도록 안내하세요."))
+        self._set_ctx(e if e.get("island") or not e.get("origin") and int(ref) < ISLAND_REF else {**e, "island": True})
         if kinds and e.get("kind") not in kinds:
             raise _Bad(_err("wrong_kind", "이 요소는 '%s' 종류라 이 동작을 할 수 없습니다(가능: %s)." % (e.get("kind"), ", ".join(kinds))))
         if e.get("disabled"):
@@ -550,10 +606,12 @@ class WebToolbox:
         for e in res.get("elements", []):
             self.elems[int(e["ref"])] = e
             d = {k: e[k] for k in ("ref", "kind", "label", "value", "checked", "options", "disabled", "readonly", "required",
-                                   "secret", "submit", "href", "name", "frame", "rich", "editor", "multiple", "hidden") if k in e and e[k] not in (False, None)}
+                                   "secret", "submit", "href", "name", "frame", "draggable", "payment_frame", "rich", "editor", "multiple", "hidden") if k in e and e[k] not in (False, None)}
+            if e.get("origin"):
+                d["origin"] = e.get("origin_label") or e["origin"]  # 출처가 없는 프레임은 '출처를 알 수 없음 (…)' 글로 보인다
             if e.get("kind") == "link" and e.get("label") and seen.get(e.get("label", "")) == 1:
                 d.pop("href", None)  # 글자만으로 구별되면 주소는 보내지 않는다(긴 주소가 결과의 대부분)
-            if (e.get("submit") and not e.get("search")) or (e.get("kind") in ("button", "link") and is_web_danger(e.get("label", ""))) or is_danger_text(e.get("label", "")):
+            if (e.get("submit") and not e.get("search")) or (e.get("kind") in ("button", "link") and is_click_danger(e.get("label", ""))) or is_danger_text(e.get("label", "")):
                 d["danger"] = True
             out.append(d)
         r = {"url": res.get("url"), "title": res.get("title"), "elements": out, "total": res.get("total"),
@@ -562,6 +620,8 @@ class WebToolbox:
         self._blocked = int(res.get("blocked_frames") or 0)
         if res.get("blocked_frames"):
             r["blocked_frames"] = res["blocked_frames"]
+        if res.get("payment_frames"):
+            r["payment_frames"] = res["payment_frames"]
         return r
 
     def t_text(self, ref=None, max=4000, offset=0):
@@ -993,7 +1053,7 @@ class WebToolbox:
     def _click_name(e: dict, label) -> str:
         """누르면 승인을 받는 요소면 승인 카드에 보일 이름(페이지의 실제 이름, AI가 적은 이름이 다르면 함께), 아니면 ""."""
         shown = (label or "") + " " + (e.get("label") or "")
-        if not (is_web_danger(shown) or (e.get("submit") and not e.get("search"))):  # 검색만 하는 폼의 단추는 묻지 않는다
+        if not (is_click_danger(shown) or (e.get("submit") and not e.get("search"))):  # 검색만 하는 폼의 단추는 묻지 않는다
             return ""
         ai, real = " ".join(str(label or "").split()), " ".join(str(e.get("label") or "").split())[:60]
         name = real if not ai or ai == real else ("%s(실제 단추: %s)" % (ai, real) if real else ai)
@@ -1022,7 +1082,7 @@ class WebToolbox:
         url = self.last_url
         res = self._ext("snapshot", query="", limit=300)
         same = [x for x in res.get("elements", [])
-                if all(x.get(k) == old.get(k) for k in ("kind", "label", "name", "href", "frame", "submit")) and not x.get("disabled")]
+                if all(x.get(k) == old.get(k) for k in ("kind", "label", "name", "href", "frame", "origin", "submit")) and not x.get("disabled")]
         if len(same) != 1 or res.get("truncated") or (url and res.get("url") != url):
             raise _Bad(_err("stale_ref", "승인을 기다리는 사이 화면이 바뀌어 누를 요소를 확실히 찾지 못했습니다. web_snapshot을 다시 부르세요."))
         self.elems = {int(x["ref"]): x for x in res.get("elements", [])}
@@ -1031,6 +1091,8 @@ class WebToolbox:
     def t_press(self, key, ref=None, approval=None):
         key = str(key or "").strip()
         combo = key.lower().replace(" ", "")
+        if ref is not None:
+            self._elem(ref, ["edit", "button", "link", "select", "checkbox", "radio"])  # 어느 프레임(출처)의 요소인지 먼저 정한다(출처별 승인은 이 값으로)
         self._session_gate(approval)  # 조작 시작 승인이 먼저(순서가 바뀌면 두 승인이 서로의 토큰을 써 버려 끝없이 묻는다)
         info = self._focus(ref)
         bad = self._focus_bad(info, "키를 보내지")
@@ -1052,6 +1114,8 @@ class WebToolbox:
         text = str(text).replace("\r\n", "\n").replace("\r", "\n")
         if not text:
             return _err("bad_args", "칠 글자가 없습니다.")
+        if ref is not None:
+            self._elem(ref, ["edit", "button", "link", "select", "checkbox", "radio"])  # 어느 프레임(출처)의 요소인지 먼저 정한다(출처별 승인은 이 값으로)
         self._session_gate(approval)
         info = self._focus(ref)
         bad = self._focus_bad(info, "치지")
@@ -1098,12 +1162,18 @@ class WebToolbox:
             self.shot = None
             return _err("screen_changed", "그림을 찍은 뒤 화면이 바뀌었습니다(스크롤·이동·크기). web_screenshot을 다시 찍고 좌표를 다시 구하세요.")
         at = v.get("at") or {}
+        if at.get("pay_frame"):
+            return _err("payment_frame", "그 위치는 다른 사이트의 결제 화면(카드 정보 칸이 있는 프레임) 안이라 다루지 않습니다. 사용자가 직접 하도록 안내하세요.")
         if at.get("secret"):
-            return _err("secret", "그 위치는 비밀번호 칸입니다. 다루지 않습니다.")
+            return _err("secret", "그 위치는 비밀번호·카드번호 칸입니다. 다루지 않습니다.")
+        self._set_ctx(at)
+        if at.get("frame_unread"):
+            return _err("frame_unread", "그 위치는 다른 사이트 프레임(%s) 위인데 안을 읽지 못해(위치·가림을 확인하지 못함) 누르지 않았습니다. "
+                        "web_snapshot의 요소 번호로 하거나 사용자에게 알리세요." % (self._ctx_origin or "출처를 알 수 없음")[:100])
         self._session_gate(approval)
         if action != "hover":
             shown = label + " " + (at.get("label") or "")
-            if is_web_danger(shown) or at.get("submit"):
+            if is_click_danger(shown) or at.get("submit"):
                 real = " ".join(str(at.get("label") or "").split())[:60]
                 name = (label if not real or real == label else "%s(실제: %s)" % (label, real)).replace(":", " ")
                 self._need(approval, "web_mouse:%s" % name, "'%s'은(는) 전송·변경을 일으킬 수 있어 사용자 승인이 필요합니다." % name)
@@ -1123,6 +1193,62 @@ class WebToolbox:
             self._last_click = (self.tab, time.time())
         time.sleep(0.2)
         return self._changed(out)
+
+    def t_drag(self, from_ref=None, to_ref=None, from_text=None, to_text=None, frame=None, approval=None):
+        """요소를 지정한 끌어다 놓기. 두 곳의 좌표는 페이지 부품이 잡고(스크롤·가림 확인), 마우스는 브라우저 입력으로 끈다.
+        승인: 처음 조작은 세션 승인, 놓을 곳의 글·이름에 위험 글자(삭제·휴지통 등)가 있으면 매번."""
+        if (from_ref is None) == (from_text is None) or (to_ref is None) == (to_text is None):
+            return _err("bad_args", "끌 곳은 from_ref(요소 번호)나 from_text(화면 글자) 중 하나, 놓을 곳은 to_ref나 to_text 중 하나만 주세요.")
+        if not self.real_input:
+            return _err("unsupported", "확장 방식에서는 끌어다 놓기를 할 수 없습니다(전용 브라우저나 내 브라우저 연결에서 됩니다).")
+        pts: dict = {}
+        keys = set()
+        for k, v in (("from_ref", from_ref), ("to_ref", to_ref)):
+            if v is not None:
+                self._elem(v)  # 번호를 모르거나 비밀번호·카드 칸이면 여기서 거절(어느 프레임·출처인지도 여기서 정한다)
+                pts[k] = int(v)
+                keys.add((self._ctx_island, self._ctx_key))
+        if len(keys) > 1:
+            return _err("cross_frame", "끌 곳과 놓을 곳이 서로 다른 프레임(출처)에 있습니다. 같은 프레임 안의 두 곳만 끌어다 놓을 수 있습니다.")
+        for k, v in (("from_text", from_text), ("to_text", to_text)):
+            if v is not None:
+                pts[k] = " ".join(str(v).split())[:80]
+        if frame is not None:
+            if not re.fullmatch(r"x\d+", str(frame)) or any(v is not None for v in (from_ref, to_ref)):
+                return _err("bad_args", "frame은 web_snapshot의 frame 값(x1 등)이고, 번호(ref)로 가리킬 때는 쓰지 않습니다(글자로만 가리킬 때 그 프레임 안에서 찾습니다).")
+            pts["frame"] = str(frame)
+            fo = self._ext("frame_origin", frame=str(frame))  # 요소 목록이 아니라 지금 브라우저에서 그 프레임의 출처를 직접 본다(찾지 못하면 거절)
+            self._set_ctx({"island": True, "origin": fo.get("origin"), "origin_label": fo.get("origin_label")})
+            if fo.get("pay"):
+                return _err("payment_frame", "다른 사이트의 결제 화면(카드 정보 칸이 있는 프레임)이라 읽고 쓰지 않습니다. 사용자가 직접 입력하도록 안내하세요.")
+        self._session_gate(approval)
+        p = self._ext("drag_points", **pts)
+        if self._ctx_island and p.get("island") and str(p.get("origin") or "") != self._ctx_key:  # 승인받은 프레임이 아니다(그 사이 다른 출처로 바뀜 등)
+            return _err("stale_ref", "그 프레임의 출처가 바뀌었습니다. web_snapshot을 다시 부르세요.")
+        src, dst = p["from"], p["to"]
+        # 위험 판정: 놓을 곳과 끌 대상 모두. 요소 자신의 이름·아이콘 표시는 모든 위험 글자(삭제·전송·저장…)로, 조상(칸·영역 이름·머리글)은 지우기·휴지통 계열로만 본다
+        # (보드 이름이 '팀 게시판'이라는 이유로 모든 끌기를 묻지 않게)
+        def _hot(d: dict) -> bool:
+            own = " ".join(" ".join([str(d.get("label") or "")] + [str(x) for x in d.get("names") or []]).split())
+            anc = " ".join(str(x) for x in d.get("anc") or [])
+            return bool(is_web_danger(own) or DROP_DANGER.search(own) or DROP_DANGER.search(anc))
+
+        hot0 = _hot(src) or _hot(dst)
+        if hot0:
+            a, b = " ".join(str(src.get("label") or "").split())[:40], " ".join(str(dst.get("label") or "").split())[:40]
+            name = ("%s → %s" % (a, b)).replace(":", " ")
+            self._need(approval, "web_drag:%s" % name, "'%s'을(를) '%s' 위에 놓는 것은 삭제·전송·변경을 일으킬 수 있어 사용자 승인이 필요합니다." % (a, b))
+        # 놓기 직전에 다시 확인할 재료: 같은 요소·같은 프레임인지, 놓을 점의 맨 위가 아직 놓을 요소인지, 처음에 묻지 않았다면 위험한 곳으로 바뀌지 않았는지(이름 글자 비교는 하지 않는다)
+        recheck = {"page": {"from_ref": src.get("ref"), "to_ref": dst.get("ref")}, "judge": lambda s_, d_: (not hot0) and (_hot(s_) or _hot(d_))}
+        if p.get("island"):
+            recheck["island"] = p["island"]
+        if src.get("ref") is None or dst.get("ref") is None:
+            recheck.pop("page")
+        res = self._ext("input_drag", x=src["x"], y=src["y"], x2=dst["x"], y2=dst["y"], recheck=recheck)
+        time.sleep(0.25)
+        return self._changed({"dragged": True, "mode": res.get("mode"), "from": src.get("label"), "to": dst.get("label"),
+                              **({"note": "끌기가 시작되지 않아 마우스만 끌어 놓았습니다(드래그 앤 드롭이 아니라 마우스 이벤트로 만든 화면). 결과를 changed·web_snapshot으로 확인하세요."}
+                                 if res.get("mode") == "pointer" and not src.get("draggable") else {})})
 
     def t_blocks(self, ref):
         self._elem(ref, ["edit"])
@@ -1436,7 +1562,7 @@ class WebToolbox:
     STEP_KNOWN = set(TOOL_NAMES)
     STEP_LOCATORS = ("ref",)
     STEP_REAL: set = set()
-    IDENT = ("kind", "label", "name", "href", "frame", "submit", "tag")  # 같은 요소인지 보는 값(_refind와 같은 것 + 태그)
+    IDENT = ("kind", "label", "name", "href", "frame", "origin", "submit", "tag")  # 같은 요소인지 보는 값(_refind와 같은 것 + 태그)
     FORM_KINDS = ("edit", "select", "checkbox", "radio")
 
     def t_do(self, steps=None, approval=None, hold=None):
@@ -1487,6 +1613,9 @@ class WebToolbox:
             if e is None:
                 return _err("unknown_ref", "%d번째: 번호 %s를 모릅니다. web_snapshot을 먼저 부르세요(페이지가 바뀌면 번호도 바뀝니다). "
                                            "아무것도 하지 않았습니다." % (p.i + 1, ref), step=p.i + 1)
+            if e.get("origin") or e.get("island") or int(ref) >= ISLAND_REF:
+                return _err("frame_in_steps", "%d번째: 다른 출처 프레임 안의 요소는 web_do에 넣지 않습니다(출처별 승인과 결제 화면 검사가 낱개 도구에서만 됩니다). "
+                                              "web_fill·web_click 같은 낱개 도구로 하세요. 아무것도 하지 않았습니다." % (p.i + 1), step=p.i + 1)
             p.key, p.need_item = self._ident(e), True
         name = str((e or {}).get("label") or "")
         nm = ("'%s'" % clip(name)) if name else ("번호 %s" % ref if ref is not None else "")

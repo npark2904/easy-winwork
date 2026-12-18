@@ -1,0 +1,10 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>pg</title></head>
+<body style="margin:4px;font:14px sans-serif">
+<form onsubmit="event.preventDefault()">
+<label>카드번호 <input name="cardNo1" maxlength="4" autocomplete="off" inputmode="numeric"></label>
+<input name="cardNo2" maxlength="4" autocomplete="off" aria-label="카드번호 둘째">
+<button type="submit">결제 요청</button>
+</form>
+<script>for (const i of document.querySelectorAll("input")) i.addEventListener("input", (e) => parent.postMessage({ pg: e.target.name, len: e.target.value.length }, "*"));</script>
+</body></html>

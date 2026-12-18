@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>EWW덮개</title>
+<style>body{margin:8px;font:14px sans-serif} iframe{border:1px solid #888}
+#ov{position:absolute;left:0;top:0;width:900px;height:900px;background:rgba(255,0,0,0.05)}</style></head>
+<body>
+<iframe id="o2" width="640" height="440"></iframe>
+<div id="ov" aria-label="바깥 덮개"></div>
+<script>
+const q = new URLSearchParams(location.search);
+window.__log = [];
+addEventListener("message", (e) => window.__log.push(e.data));
+const ov = document.getElementById("ov");
+for (const t of ["mousedown", "mouseup", "dragover", "drop", "click"]) ov.addEventListener(t, (e) => { if (t === "dragover") e.preventDefault(); window.__log.push({ ov: t }); });
+document.getElementById("o2").src = q.get("c") + "/frames/dnd.html?frame=o2";
+</script>
+</body></html>

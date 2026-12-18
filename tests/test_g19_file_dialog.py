@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import fake_real_input
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -477,7 +478,7 @@ def test_confirm_token_is_bound_to_the_name_box_text(form, work, tmp_path):
 
 
 @pytest.mark.parametrize("style", STYLES)
-def test_enter_and_shortcut_keys_in_a_file_dialog_confirm_too(form, work, tmp_path, style):
+def test_enter_and_shortcut_keys_in_a_file_dialog_confirm_too(form, work, tmp_path, style, monkeypatch):
     g, st = form(style)
     outside = tmp_path / "밖.csv"
     outside.write_text("a\n", encoding="utf-8")
@@ -486,6 +487,8 @@ def test_enter_and_shortcut_keys_in_a_file_dialog_confirm_too(form, work, tmp_pa
     typed_path(g, outside)
     box = name_box(g)
     refused(g.call("win_type", {"control": box, "text": "x\n"}), "bad_args")  # 줄바꿈(Enter)을 글로 넣어 확정하지 않는다
+    refused(g.call("win_key", {"key": "alt+o", "control": box}), "needs_foreground")  # Alt 조합은 실제 입력이 필요: 설정이 꺼져 있으면 승인 전에 거절
+    fake_real_input(g, monkeypatch)  # 실제 키는 보내지 않는다
     err = refused(g.call("win_key", {"key": "alt+o", "control": box}), "needs_approval")
     assert err["action"].startswith("win_file_confirm:") and shown(outside) in err["action"], err
     err = refused(g.call("win_key", {"key": "enter", "control": box}), "needs_approval")

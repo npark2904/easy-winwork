@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>EWW끌기</title>
+<style>
+ body{font:14px sans-serif;margin:10px}
+ .col{display:inline-block;vertical-align:top;width:150px;min-height:120px;border:1px solid #888;margin:4px;padding:4px}
+ .card{border:1px solid #36c;background:#eef;margin:3px;padding:6px;cursor:grab}
+ #trash{border:2px dashed #c33}
+ ul#sort{list-style:none;padding:0;width:200px} #sort li{border:1px solid #999;margin:2px;padding:6px;background:#fafafa;user-select:none}
+</style></head><body>
+<h3>끌어다 놓기 시험 페이지(가상)</h3>
+<div class="col" id="todo"><b>할 일</b>
+  <div class="card" draggable="true" id="c1">카드 가</div>
+  <div class="card" draggable="true" id="c2">카드 나</div>
+</div>
+<div class="col" id="done"><b>완료</b></div>
+<div class="col" id="trash"><b>휴지통</b></div>
+<button id="tb1" class="icon trash-btn" type="button" style="width:44px;height:44px;vertical-align:top"><i class="fa fa-trash"></i></button>
+<div class="col" id="emo" style="width:60px;min-height:50px">🗑</div>
+<h3>정렬 목록(마우스 이벤트로 만든 것)</h3>
+<ul id="sort"><li data-k="a">순서 가</li><li data-k="b">순서 나</li><li data-k="c">순서 다</li></ul>
+<label>비밀번호 상자 <input id="pw" type="password"></label>
+<script>
+const frame = new URLSearchParams(location.search).get("frame") || "";
+const say = (o) => { if (parent !== window) parent.postMessage(Object.assign({ frame }, o), "*"); };
+const log = []; window.__log = log;
+const $ = (id) => document.getElementById(id);
+// HTML5 끌어다 놓기: 카드(draggable)를 칸에 놓으면 칸으로 옮겨진다
+for (const c of document.querySelectorAll(".card")) {
+  c.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", c.id); log.push("dragstart " + c.id); });
+}
+for (const z of document.querySelectorAll(".col,#tb1")) {
+  z.addEventListener("dragover", (e) => e.preventDefault());
+  z.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const id = e.dataTransfer.getData("text/plain"), el = $(id);
+    if (el) { z.appendChild(el); log.push("drop " + id + " " + z.id); say({ ev: "drop", id, zone: z.id }); }
+  });
+}
+// 마우스 이벤트로 만든 정렬 목록(draggable이 아님)
+const list = $("sort"), order = () => Array.from(list.children).map((x) => x.dataset.k).join("");
+let drag = null;
+list.addEventListener("mousedown", (e) => { const li = e.target.closest("li"); if (li) { drag = li; li.style.opacity = "0.6"; } });
+document.addEventListener("mousemove", (e) => {
+  if (!drag) return;
+  const over = document.elementFromPoint(e.clientX, e.clientY), li = over && over.closest("#sort li");
+  if (li && li !== drag) { const r = li.getBoundingClientRect(); list.insertBefore(drag, e.clientY < r.top + r.height / 2 ? li : li.nextSibling); }
+});
+document.addEventListener("mouseup", () => { if (drag) { drag.style.opacity = ""; log.push("sorted " + order()); say({ ev: "sorted", order: order() }); drag = null; } });
+window.__state = () => ({ todo: Array.from($("todo").querySelectorAll(".card")).map((x) => x.id), done: Array.from($("done").querySelectorAll(".card")).map((x) => x.id),
+  trash: Array.from($("trash").querySelectorAll(".card")).map((x) => x.id), tb1: Array.from($("tb1").querySelectorAll(".card")).map((x) => x.id), emo: Array.from($("emo").querySelectorAll(".card")).map((x) => x.id), order: order(), log });
+</script>
+</body></html>

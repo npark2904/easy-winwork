@@ -124,3 +124,18 @@ def wait_until(fn, timeout=3.0, step=0.05):
             return v
         time.sleep(step)
     return fn()
+
+
+def fake_real_input(g, monkeypatch):
+    """실제 입력이 켜진 것처럼 두되 실제 키는 보내지 않는다(보낸 조합은 돌려주는 목록에 쌓는다).
+    조합키는 설정이 꺼져 있으면 승인을 묻기 전에 needs_foreground로 거절되므로(6차 17번 재확인), 승인 흐름을 보는 시험이 쓴다."""
+    import contextlib
+
+    from easywinwork.automation import win32 as _w
+    chords: list = []
+    g.allow_real = True
+    monkeypatch.setattr(g, "_real_input", lambda: contextlib.nullcontext())
+    monkeypatch.setattr(g, "_refuse_secret_focus", lambda: None)
+    monkeypatch.setattr(_w, "chord", lambda *keys: chords.append(keys))
+    monkeypatch.setattr(_w, "hands_down", lambda: None)
+    return chords

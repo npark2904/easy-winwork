@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8"><title>top2</title>
+<style>iframe{display:block;border:1px solid #888;margin:4px}</style></head><body>
+<iframe id="n" width="400" height="140"></iframe>
+<iframe id="sb" width="400" height="100" sandbox="allow-scripts"></iframe>
+<iframe id="dt" width="400" height="100"></iframe>
+<iframe id="cc" width="400" height="120"></iframe>
+<script>
+const q = new URLSearchParams(location.search); window.__log=[];
+addEventListener("message", (e) => window.__log.push(e.data));
+document.getElementById("n").src = q.get("c") + "/frames/pgnest.html";
+document.getElementById("cc").src = q.get("c") + "/frames/ccframe.html";
+document.getElementById("sb").src = q.get("c") + "/frames/form.html?frame=sb";
+document.getElementById("dt").src = "data:text/html;charset=utf-8," + encodeURIComponent("<label>데이터 칸 <input id=f></label><button onclick=\"parent.postMessage({dt:1},'*')\">데이터 단추</button><script>document.getElementById('f').oninput=e=>parent.postMessage({dtv:e.target.value},'*')<\/script>");
+</script></body></html>

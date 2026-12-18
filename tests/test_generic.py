@@ -9,7 +9,7 @@ import ctypes.wintypes as wt
 
 import pytest
 
-from conftest import wait_until
+from conftest import fake_real_input, wait_until
 from easywinwork.automation import win32 as w
 from easywinwork.automation.adapters import detect_adapter
 from easywinwork.automation.generic import GenericToolbox
@@ -91,7 +91,7 @@ def test_newline_refused(gen):
     assert r["error"]["code"] == "bad_args"
 
 
-def test_enter_free_but_save_combo_and_danger_click_need_individual_approval(gen):
+def test_enter_free_but_save_combo_and_danger_click_need_individual_approval(gen, monkeypatch):
     """낱개 Enter는 세션 승인 뒤 따로 묻지 않는다(2026-12-15 사용자 결정). 저장 같은 조합키와 위험 글자 클릭은 그대로 따로 승인."""
     g, mock = gen
     ed = wide_edit(g)
@@ -102,6 +102,8 @@ def test_enter_free_but_save_combo_and_danger_click_need_individual_approval(gen
     r = g.call("win_key", {"key": "enter", "control": ed["n"]})
     assert r["ok"] and r["key"] == "enter", r
     # Ctrl+S(저장)는 세션 승인이 있어도 따로 승인
+    assert g.call("win_key", {"key": "ctrl+s", "control": ed["n"]})["error"]["code"] == "needs_foreground"  # 실제 입력 설정이 꺼져 있으면 승인 전에 거절
+    fake_real_input(g, monkeypatch)
     r = g.call("win_key", {"key": "ctrl+s", "control": ed["n"]})
     assert r["error"]["code"] == "needs_approval" and "CTRL+S" in r["error"]["action"], r
     # 위험 글자 label의 클릭도 따로 승인(승인 없이는 클릭이 가지 않는다)

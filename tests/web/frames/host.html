@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>EWW프레임 바깥</title>
+<style>body{font:14px sans-serif;margin:8px} iframe{display:block;margin:6px 0;border:1px solid #888}</style></head>
+<body>
+<h2>바깥 페이지(가상)</h2>
+<label>바깥 칸 <input id="outer" type="text"></label>
+<label>바깥 카드칸 <input id="occ" type="text" autocomplete="cc-number"></label>
+<label>바깥 유효기간 <input id="oex" type="text"></label>
+<div id="log"></div>
+<!-- 다른 출처 프레임 둘: 양식 프레임(inner.html)과 결제 흉내 프레임(pay.html). 셋째는 숨긴 프레임 -->
+<iframe id="f1" width="480" height="330" title="양식 프레임"></iframe>
+<iframe id="pay" width="480" height="170" title="결제 프레임"></iframe>
+<iframe id="pay2" width="480" height="190" title="결제 프레임 둘"></iframe>
+<iframe id="hid" style="display:none" width="200" height="100" title="숨긴 프레임"></iframe>
+<script>
+// ?inner=http://다른출처 로 안쪽 프레임의 주소를 정한다(시험이 서버를 두 개 띄워 출처를 다르게 한다)
+const base = new URLSearchParams(location.search).get("inner") || "";
+window.__log = [];
+document.getElementById("f1").src = base + "/frames/inner.html?frame=f1";
+document.getElementById("pay").src = base + "/frames/pay.html?frame=pay";
+document.getElementById("pay2").src = base + "/frames/pay2.html?frame=pay2";
+document.getElementById("hid").src = base + "/frames/inner.html?frame=hid";
+addEventListener("message", (e) => { window.__log.push(e.data); document.getElementById("log").textContent = JSON.stringify(window.__log).slice(-200); });
+</script>
+</body></html>

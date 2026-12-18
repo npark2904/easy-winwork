@@ -301,14 +301,14 @@ def test_worker_reports_blocked_frames_when_no_editor_is_found(site):
         close()
 
 
-def test_text_and_outline_tell_how_many_open_shadow_areas_were_skipped(site):
-    """읽는 범위는 그대로 두고, 글이 든 열린 shadow 영역을 몇 개 건너뛰었는지만 알린다."""
+def test_text_and_outline_read_open_shadow_text_so_nothing_is_reported_as_skipped(site):
+    """열린 shadow 영역의 보이는 글도 읽는다(6차 18번). 읽었으므로 건너뛴 영역 수(shadow_skipped)는 나오지 않는다(자세한 시험: test_18_web_frames_drag.py)."""
     t, bridge, close = open_page(site + "editor3/src.html")
     try:
         tx = t.call("web_text")
-        assert tx["ok"] and tx["shadow_skipped"] == 1 and "그림자 영역" not in tx["text"], tx
+        assert tx["ok"] and "shadow_skipped" not in tx and "그림자 영역 안의 안내 글" in tx["text"], tx
         o = t.call("web_outline")
-        assert o["ok"] and o["shadow_skipped"] == 1
+        assert o["ok"] and "shadow_skipped" not in o and any("그림자 영역 안의 안내 글" in b.get("text", "") for b in o["blocks"]), o
     finally:
         close()
 

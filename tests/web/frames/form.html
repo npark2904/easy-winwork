@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>form</title></head>
+<body style="margin:4px;font:14px sans-serif">
+<p>폼 안내 글 FRAMETEXT</p>
+<label>폼 칸 <input id="f" type="text"></label>
+<button id="b" type="button">폼 단추</button>
+<script>
+const frame = new URLSearchParams(location.search).get("frame") || "";
+document.querySelector("p").textContent = "폼 안내 글 " + frame;
+document.querySelector("label").firstChild.textContent = "폼 칸 " + frame + " ";
+document.getElementById("b").textContent = "폼 단추 " + frame;
+document.getElementById("f").addEventListener("input", (e) => parent.postMessage({ frame, v: e.target.value }, "*"));
+document.getElementById("b").addEventListener("click", () => parent.postMessage({ frame, click: 1 }, "*"));
+window.__hasFocus = () => document.hasFocus();
+</script>
+</body></html>

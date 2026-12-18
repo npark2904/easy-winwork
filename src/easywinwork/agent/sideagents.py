@@ -210,6 +210,9 @@ class SideGate:
         self.calls = 0  # 이 요청에서 곁일들이 부른 우리 도구 수
         self._external = False  # 지금 곁일이 외부 내용(메일·첨부·웹)을 읽었는가
         self.ended: tuple[str, bool] = ("", False)  # 마지막으로 끝난 곁일: (맡긴 호출 번호, 외부 내용을 읽었는가)
+        # True면 하위 에이전트 번호를 첫 도구 호출로 정하지 않고 `started()`로만 정한다(Antigravity: 맡긴 단계의 DONE이 번호를 준다.
+        # 첫 호출로 정하면 다른 하위 대화가 곁일 자리를 가로챌 수 있다)
+        self.strict_start = False
 
     # ---------------------------------------------------------- 연결이 켠다
     def enable(self, items: list[tuple[Profile, list[str]]]) -> None:
@@ -228,17 +231,26 @@ class SideGate:
 
     @property
     def label(self) -> str:
-        p = self.enabled.get(self.name)
-        return p[0].label if p else self.name
+        return self.label_of(self.name)
 
-    def views_captures(self) -> bool:
-        p = self.enabled.get(self.name)
+    def label_of(self, name: str) -> str:
+        """프로필 이름의 화면 이름. 호출이 도는 도중 곁일이 끝나 지금 곁일이 없어도 그 호출의 프로필로 답한다."""
+        p = self.enabled.get(name)
+        return p[0].label if p else name
+
+    def views_captures(self, name: str | None = None) -> bool:
+        p = self.enabled.get(self.name if name is None else name)
         return bool(p and p[0].view_captures)
 
-    def tools(self) -> frozenset[str]:
-        """지금 곁일의 프로필 도구(곁일이 없으면 빈 것)."""
-        p = self.enabled.get(self.name)
+    def tools(self, name: str | None = None) -> frozenset[str]:
+        """곁일의 프로필 도구(name이 없으면 지금 곁일, 곁일이 없으면 빈 것)."""
+        p = self.enabled.get(self.name if name is None else name)
         return p[1] if p else frozenset()
+
+    def age(self) -> float:
+        """지금 곁일을 맡긴 뒤 지난 초(곁일이 없으면 0)."""
+        with self._lock:
+            return self.clock() - self._t0 if self.name else 0.0
 
     def saw_external(self) -> None:
         """실행층: 곁일이 외부 내용을 읽었다(결과에 데이터 표시를 단 때)."""
@@ -296,8 +308,10 @@ class SideGate:
             if agent_id:
                 if not self.name:
                     return "곁일이 이미 끝났습니다. 도구를 더 부르지 마세요."
-                if not self.agent_id:  # 시작 훅보다 먼저 온 첫 호출: 이 번호로 정한다(다른 번호는 뒤에서 거절)
-                    self.agent_id = str(agent_id)
+                if not self.agent_id:
+                    if self.strict_start:  # 번호는 시작 신호로만 정한다: 첫 호출한 대화가 곁일 자리를 차지하게 두지 않는다
+                        return "곁일이 아직 시작되지 않았거나 지금 도는 곁일이 아닙니다."
+                    self.agent_id = str(agent_id)  # 시작 훅보다 먼저 온 첫 호출: 이 번호로 정한다(다른 번호는 뒤에서 거절)
                 elif agent_id != self.agent_id:
                     return "지금 도는 곁일이 아닙니다."
                 why = refusal(tool)

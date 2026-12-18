@@ -55,6 +55,7 @@ class McpHttpServer:
         self._pages: OrderedDict[str, list[str]] = OrderedDict()
         self._lock = threading.Lock()
         self._httpd: ThreadingHTTPServer | None = None
+        self._local = threading.local()  # 지금 처리 중인 도구 호출의 `_meta`(Antigravity가 호출한 대화 번호를 싣는다). 호출 콜백이 읽는다
 
     @property
     def url(self) -> str:
@@ -119,6 +120,11 @@ class McpHttpServer:
             h.server_close()
 
     # ------------------------------------------------------------ 방법 처리
+    @property
+    def call_meta(self) -> dict:
+        """지금 도구 호출(콜백 안에서 부른다)에 실려 온 `_meta`. 없으면 빈 사전."""
+        return getattr(self._local, "meta", None) or {}
+
     def handle(self, msg: dict) -> dict | None:
         method, mid = msg.get("method"), msg.get("id")
         if mid is None:  # 알림
@@ -130,6 +136,8 @@ class McpHttpServer:
         elif method == "tools/list":
             result = {"tools": [{"name": s.name, "description": s.description, "inputSchema": s.input_schema} for s in self.specs]}
         elif method == "tools/call":
+            meta = params.get("_meta")
+            self._local.meta = meta if isinstance(meta, dict) else {}
             result = self._tool_result(str(params.get("name")), params.get("arguments") or {})
         elif method == "ping":
             result = {}

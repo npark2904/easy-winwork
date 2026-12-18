@@ -67,14 +67,17 @@ def read_requests(data: Path, limit: int) -> list[dict]:
     try:
         con = sqlite3.connect("file:%s?mode=ro" % db.as_posix(), uri=True)
         try:
-            rows = con.execute("SELECT ts,provider,model,new_in,cread,outp,model_calls,tool_calls,last_ctx,seconds,max_quiet,stalls,"
-                               "reconnects,ended FROM request ORDER BY ts DESC LIMIT ?", (int(limit),)).fetchall()
+            base = "ts,provider,model,new_in,cread,outp,model_calls,tool_calls,last_ctx,seconds,max_quiet,stalls,reconnects,ended"
+            try:
+                rows = con.execute("SELECT %s,win_reconnects FROM request ORDER BY ts DESC LIMIT ?" % base, (int(limit),)).fetchall()
+            except sqlite3.OperationalError:  # 옛 파일(창 때문에 다시 연결한 횟수 칸이 없다)
+                rows = [tuple(r) + (0,) for r in con.execute("SELECT %s FROM request ORDER BY ts DESC LIMIT ?" % base, (int(limit),)).fetchall()]
         finally:
             con.close()
     except sqlite3.Error:
         return []
     keys = ("ts", "provider", "model", "new_in", "cread", "outp", "calls", "tools", "last_ctx", "seconds", "max_quiet", "stalls",
-            "reconnects", "ended")
+            "reconnects", "ended", "win_reconnects")
     return [dict(zip(keys, r)) for r in rows]
 
 
@@ -177,19 +180,19 @@ def build(data: Path, sdir: Path, limit: int = 20, now: float | None = None) -> 
     if not reqs:
         L.append("  (기록 없음)")
     else:
-        L.append("  시각         연결 모델              새입력  다시읽음  출력  모델호출 도구 마지막문맥  초 그림도구 끝")
+        L.append("  시각         연결 모델              새입력  다시읽음  출력  모델호출 도구 마지막문맥  초 그림도구 창재연결 끝")
         for r in reqs:
             lo, hi = r["ts"] - r["seconds"] - 3, r["ts"] + 3
             inside = [a for a in actions if lo <= a[0] <= hi]
             pics = sum(1 for a in inside if is_picture(a[1]))
-            L.append("  %s %-5s %-19s %7s %9s %5s %7d %5d %9s %4d %6d %s" % (
+            L.append("  %s %-5s %-19s %7s %9s %5s %7d %5d %9s %4d %6d %7d %s" % (
                 time.strftime("%m-%d %H:%M", time.localtime(r["ts"])), safe(r["provider"])[:5], safe(r["model"])[:19], kinds(_int(r["new_in"])),
                 kinds(_int(r["cread"])), kinds(_int(r["outp"])), _int(r["calls"]), _int(r["tools"]), kinds(_int(r["last_ctx"])),
-                _int(r["seconds"]), pics, safe(r["ended"])[:12]))
+                _int(r["seconds"]), pics, _int(r.get("win_reconnects")), safe(r["ended"])[:12]))
         n = len(reqs)
-        L.append("  평균: 모델 호출 %.1f, 도구 호출 %.1f, 마지막 문맥 %s" % (
+        L.append("  평균: 모델 호출 %.1f, 도구 호출 %.1f, 마지막 문맥 %s; 창 때문에 다시 연결(창재연결) 합계 %d회" % (
             sum(_int(r["calls"]) for r in reqs) / n, sum(_int(r["tools"]) for r in reqs) / n,
-            kinds(sum(_int(r["last_ctx"]) for r in reqs) // n)))
+            kinds(sum(_int(r["last_ctx"]) for r in reqs) // n), sum(_int(r.get("win_reconnects")) for r in reqs)))
     L.append("")
     L.append("[2] 도구 동작 기록 (같은 기간, 도구 이름별 횟수)")
     if not actions:

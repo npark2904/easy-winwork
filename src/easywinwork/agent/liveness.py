@@ -47,6 +47,7 @@ class Liveness:
         self.max_quiet = 0.0  # 이 요청에서 가장 길게 조용했던 시간(초)
         self.stalls = 0  # 물음 시간(ask_after)을 넘긴 횟수
         self.reconnects = 0
+        self.win_reconnects = 0  # 새 종류의 창이 붙어 도구 목록을 새로 받으려고 다시 연결한 횟수(무응답 때문이 아님)
         self._shown = 0  # 화면에 알린 '기다린 초'
         self._fut = None  # 열린 물음 카드의 답을 기다리는 일
         self._ignore = False  # 카드가 떠 있는 사이 소식이 다시 왔다: 그 답은 쓰지 않는다
@@ -104,7 +105,10 @@ class Liveness:
 
     def record(self) -> dict:
         """요청 기록에 남길 숫자(내용 없음)."""
-        return {"max_quiet": int(round(self.max_quiet)), "stalls": self.stalls, "reconnects": self.reconnects}
+        rec = {"max_quiet": int(round(self.max_quiet)), "stalls": self.stalls, "reconnects": self.reconnects}
+        if self.win_reconnects:  # 창 때문에 다시 연결한 요청만 더한다(없으면 옛 꼴 그대로)
+            rec["win_reconnects"] = self.win_reconnects
+        return rec
 
     # ------------------------------------------------------------ 받는 고리가 1초쯤마다 부른다
     async def tick(self) -> str | None:

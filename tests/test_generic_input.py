@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from conftest import fake_real_input
 from easywinwork.automation import win32 as w
 from easywinwork.automation.generic import GenericToolbox
 
@@ -98,13 +99,15 @@ def test_multiline_that_needs_enter_keys_types_directly_with_real_input(box):
     assert done["ok"], done
 
 
-def test_delete_and_enter_need_no_approval_but_shift_delete_does(box):
+def test_delete_and_enter_need_no_approval_but_shift_delete_does(box, monkeypatch):
     """낱개 Delete·Enter는 어디서든 묻지 않는다(2026-12-15 사용자 결정). Shift+Delete(완전 삭제) 같은 조합키는 그대로 승인."""
     g, n = box
     assert g.call("win_key", {"key": "delete", "control": n["one"]})["ok"]
     assert g.call("win_key", {"key": "delete", "control": n["list"]})["ok"]
     assert g.call("win_key", {"key": "delete"})["ok"]
     assert g.call("win_key", {"key": "enter", "control": n["one"]})["ok"]
+    assert g.call("win_key", {"key": "shift+delete", "control": n["list"]})["error"]["code"] == "needs_foreground"  # 실제 입력 설정이 꺼져 있으면 승인 전에 거절
+    fake_real_input(g, monkeypatch)
     r = g.call("win_key", {"key": "shift+delete", "control": n["list"]})
     assert r["error"]["code"] == "needs_approval" and "SHIFT+DELETE" in r["error"]["action"], r
     r = g.call("win_key", {"key": "ctrl+delete", "control": n["one"]})  # 목록에 없는 조합은 승인 없이(실제 입력이 꺼져 있으면 그 안내)

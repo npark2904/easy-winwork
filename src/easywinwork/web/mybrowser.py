@@ -202,11 +202,11 @@ class _Sess:
     def is_stuck(self) -> bool:
         return bool(self.sid) and self.bridge._root.is_stuck(self.sid)
 
-    def call(self, method: str, params: dict | None = None, timeout: float = 20.0) -> dict:
+    def call(self, method: str, params: dict | None = None, timeout: float = 20.0, guard: bool = True) -> dict:
         for attempt in (0, 1):
             sid = self.sid or self._attach()
             try:
-                return self.bridge._root.call(method, params, timeout, session=sid)
+                return self.bridge._root.call(method, params, timeout, session=sid, guard=guard)
             except BridgeError as e:
                 if attempt == 0 and e.code == "cdp_error" and "session" in e.message.lower():
                     self.sid = None  # 세션이 사라졌으면 다시 붙어 한 번 더
@@ -429,6 +429,12 @@ class MyBrowserBridge(CdpBridge):
 
     def _activate(self, t: dict) -> None:
         self._root.call("Target.activateTarget", {"targetId": t["id"]})
+
+    def _conn(self, cdp):
+        """다른 출처 프레임 대상 알림을 받는 연결은 브라우저 연결 하나이고, 이 탭은 그 위의 세션 이름으로 가린다."""
+        if not cdp.sid:
+            cdp._attach()
+        return self._root, cdp.sid
 
     def _cdp(self, n: int, t: dict):
         c = self._sess.get(n)

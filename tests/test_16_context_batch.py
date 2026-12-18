@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import threading
 import time
 
 import pytest
 
 pytest.importorskip("claude_agent_sdk")
 
-from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage, TextBlock, UserMessage  # noqa: E402
+from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage, TextBlock, ToolUseBlock, UserMessage  # noqa: E402
 
 from easywinwork import diag  # noqa: E402
 from easywinwork.agent import prompt as P  # noqa: E402
@@ -144,6 +145,7 @@ class Fake:
 
     def __init__(self, options, rounds):
         self.options, self.rounds, self.queries, self.closed = options, list(rounds), [], False
+        self.interrupts, self.on_interrupt = 0, None
         Fake.made.append(self)
 
     async def connect(self):
@@ -156,7 +158,9 @@ class Fake:
         pass
 
     async def interrupt(self):
-        pass
+        self.interrupts += 1
+        if self.on_interrupt:
+            self.on_interrupt()
 
     async def query(self, q):
         self.queries.append(q if isinstance(q, str) else "…")
@@ -184,9 +188,21 @@ def tool_result():
     return UserMessage(content=[{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}], parent_tool_use_id=None)
 
 
+def asst(*ids, mid="m1", usage=None):
+    """도구를 부르는 AI 응답(한 응답에 여러 도구 가능)."""
+    return AssistantMessage(content=[ToolUseBlock(id=i, name="mcp__eww__xl_state", input={}) for i in ids], model="claude-haiku-5-5",
+                            usage=usage or {"input_tokens": 3, "output_tokens": 2}, message_id=mid)
+
+
+def tool_result_of(tid):
+    return UserMessage(content=[{"type": "tool_result", "tool_use_id": tid, "content": "ok"}], parent_tool_use_id=None)
+
+
 def make(monkeypatch, ex, *rounds_per_client):
     monkeypatch.setattr(C, "hide_child_consoles", lambda: None)
     monkeypatch.setattr(C, "TICK", 0.05)
+    monkeypatch.setattr(C, "WINDOW_DRAIN", 2.0)
+    monkeypatch.setattr(C, "WINDOW_TOOL_WAIT", 5.0)
     Fake.made = []
     r = C.ClaudeCliRunner(ex, "claude-haiku-5-5", "high")
     seq = list(rounds_per_client)
@@ -252,7 +268,7 @@ def test_a_new_kind_in_the_middle_of_a_request_reconnects_with_the_new_tools(mon
     ex = dyn()
     io = ex.io
     r = make(monkeypatch, ex,
-             [[init(), lambda: ex.add_target(target("web")), tool_result(), "hang"]],  # 도구 결과가 CLI로 넘어간 직후에 새 종류가 붙어 있다
+             [[init(), lambda: ex.add_target(target("web")), tool_result(), result()]],  # 도구 결과가 CLI로 넘어간 직후에 새 종류가 붙어 있다
              [[init(), result()]])
 
     async def go():
@@ -262,6 +278,7 @@ def test_a_new_kind_in_the_middle_of_a_request_reconnects_with_the_new_tools(mon
     run(go())
     first, second = Fake.made
     assert first.closed and r.client is second and second.options.resume == "sess-1"
+    assert first.interrupts == 1  # 끊기 전에 멈추라고 하고 결과 메시지까지 받았다(S1)
     assert "mcp__eww__web_snapshot" in second.options.allowed_tools
     assert second.queries and second.queries[0].startswith("[알림: 창 종류가 바뀌어") and "사용자가 중지한 것이 아닙니다" in second.queries[0]
     assert not io.of("ai_stall") and not io.of("error")  # 무응답 알림·오류를 내지 않는다
@@ -306,6 +323,229 @@ def test_sidechain_user_messages_do_not_trigger_a_reconnect(monkeypatch):
 
     run(go())
     assert len(Fake.made) == 1
+
+
+# ---- 검토 16r 반영: 도구가 여럿인 응답, interrupt로 깨끗이 멈추기, 중지·횟수 기록
+def _finish_b(ex, ran):
+    """승인 카드를 기다리던 둘째 도구가 끝났다: 실제 동작은 한 번(ran)이고 실행층은 '마지막으로 끝난 도구'로 기억한다."""
+    ran.append("B")
+    ex._last_done = ("xl_plan", "{}", True, "저장 완료")
+    ex.tool_active = 0
+
+
+def test_two_tools_in_one_response_reconnect_only_after_the_last_result(monkeypatch):
+    """M1: 한 응답에 도구 둘. 첫 결과에서 끊으면 둘째가 주인 없이 실행돼 두 번 실행될 수 있다. 둘째가 승인 대기 중이면 끝날 때까지 기다린다."""
+    ex = dyn()
+    ran, seen = [], {}
+
+    def a_done_b_waiting():  # A는 끝나 결과가 왔고 B는 승인 카드를 기다리는 중(도는 도구가 있다). 이때 새 종류의 창이 붙었다
+        ex.add_target(target("web"))
+        ex.tool_active = 1
+
+    def check_not_cut_yet():
+        seen["interrupts_before_b"] = Fake.made[0].interrupts
+        seen["closed_before_b"] = Fake.made[0].closed
+        _finish_b(ex, ran)  # 사용자가 승인했고 B가 실행돼 끝났다
+
+    r = make(monkeypatch, ex,
+             [[init(), asst("A", "B"), a_done_b_waiting, tool_result_of("A"), check_not_cut_yet, tool_result_of("B"), result()]],
+             [[init(), result()]])
+
+    async def go():
+        await r.start()
+        return await r.send("저장까지 해 달라는 요청")
+
+    run(go())
+    first, second = Fake.made
+    assert seen == {"interrupts_before_b": 0, "closed_before_b": False}  # 첫 결과(A)에서는 끊지 않았다
+    assert first.interrupts == 1 and first.closed and r.client is second
+    assert ran == ["B"]  # B는 한 번만 실행됐다
+    assert second.queries and "xl_plan" in second.queries[0] and "이미 실행됐습니다" in second.queries[0]  # 알림 글이 B를 끝난 일로 알린다
+    assert len(second.queries) == 1 and io_of(ex, "done")[-1] == {"subtype": "success"}
+
+
+def io_of(ex, kind):
+    return ex.io.of(kind)
+
+
+def test_a_tool_that_starts_while_cutting_is_waited_for_before_the_note(monkeypatch):
+    """경쟁: A의 결과가 오고 B의 호출이 막 들어와 아직 tool_active를 올리기 전에 끊었다. B가 끊는 도중 시작·끝나도 알림 글에 B가 담긴다."""
+    ex = dyn()
+    ran = []
+
+    def b_starts_during_interrupt():
+        ex.tool_active = 1
+        threading.Timer(0.6, _finish_b, (ex, ran)).start()  # 승인을 기다리다 0.6초 뒤 끝난다
+
+    r = make(monkeypatch, ex,
+             [[init(), asst("A"), lambda: (ex.add_target(target("web")), setattr(Fake.made[0], "on_interrupt", b_starts_during_interrupt)),
+               tool_result_of("A"), result()]],
+             [[init(), result()]])
+
+    async def go():
+        await r.start()
+        t0 = time.monotonic()
+        await r.send("요청")
+        return time.monotonic() - t0
+
+    waited = run(go())
+    first, second = Fake.made
+    assert ran == ["B"] and ex.tool_active == 0 and waited >= 0.5  # B가 끝나기를 기다렸다
+    assert "xl_plan" in second.queries[0]  # 알림 글은 B가 끝난 뒤에 만들었다
+
+
+def test_usage_during_the_clean_stop_is_counted(monkeypatch):
+    """S1: 끊기 전 CLI가 이미 시작한 모델 호출의 사용량도 센다."""
+    ex = dyn()
+    drain = {"input_tokens": 111, "output_tokens": 22}
+    r = make(monkeypatch, ex,
+             [[init(), asst("A", usage={"input_tokens": 50, "output_tokens": 5}), lambda: ex.add_target(target("web")), tool_result_of("A"),
+               asst(mid="m2", usage=drain), result()]],
+             [[init(), result()]])
+
+    async def go():
+        await r.start()
+        return await r.send("요청")
+
+    total = run(go())
+    assert total.input_tokens >= 50 + 111 + 5 and total.output_tokens >= 5 + 22 + 7
+    assert ex.io.of("usage")[-1]["num_turns"] >= 3  # 끊긴 연결의 두 호출 + 새 연결의 한 호출
+
+
+def test_clean_stop_gives_up_after_the_limit_and_still_reconnects(monkeypatch):
+    ex = dyn()
+    monkeypatch.setattr(C, "WINDOW_DRAIN", 0.4)
+    r = make(monkeypatch, ex, [[init(), lambda: ex.add_target(target("web")), tool_result(), "hang"]], [[init(), result()]])
+    monkeypatch.setattr(C, "WINDOW_DRAIN", 0.4)
+
+    async def go():
+        await r.start()
+        t0 = time.monotonic()
+        await r.send("요청")
+        return time.monotonic() - t0
+
+    assert run(go()) < 5
+    assert len(Fake.made) == 2 and Fake.made[0].closed and Fake.made[1].queries[0].startswith("[알림: 창 종류가 바뀌어")
+
+
+def test_stall_path_does_not_interrupt_first(monkeypatch):
+    """무응답(stall) 경로는 지금대로: interrupt를 먼저 보내지 않는다(CLI가 멈췄을 수 있다)."""
+    ex = dyn("web")
+    r = make(monkeypatch, ex, [[init(), "hang"]], [[init(), result()]])
+
+    async def go():
+        await r.start()
+        await r.live.tick()  # 시계만 건드린다
+        r.live.ask_after = 0.0
+        ex.approval_level = "auto"
+        return await r.send("요청")
+
+    run(go())
+    assert Fake.made[0].interrupts == 0 and len(Fake.made) == 2
+
+
+def test_stop_pressed_while_reconnecting_between_requests_is_not_lost(monkeypatch):
+    """S2: 요청 사이에 다시 연결하는 동안 누른 중지가 사라지지 않는다: 요청을 보내지 않고 중지로 끝낸다."""
+    ex = dyn()
+    r = make(monkeypatch, ex)
+
+    class StopWhileConnecting(Fake):
+        async def connect(self):
+            await r.interrupt()  # 다시 연결하는 사이에 사용자가 중지를 눌렀다
+
+    def new_client(options):
+        return Fake(options, [[init(), result()]]) if not Fake.made else StopWhileConnecting(options, [[init(), result()]])
+
+    r._new_client = new_client
+
+    async def go():
+        await r.start()
+        await r.send("첫 요청")
+        ex.add_target(target("web"))
+        ex.io.events.clear()
+        return await r.send("둘째 요청")
+
+    run(go())
+    second = Fake.made[1]
+    assert second.queries == [] and ex.io.of("done")[-1] == {"subtype": "interrupted"}
+    assert not ex.io.of("usage")
+
+
+def test_stale_stop_does_not_cancel_the_next_request(monkeypatch):
+    ex = dyn("web")
+    r = make(monkeypatch, ex, [[init(), result()], [result()]])
+
+    async def go():
+        await r.start()
+        await r.send("하나")
+        r._stop_at = time.monotonic()  # 앞 요청 끝에 남은 중지 표시
+        await r.send("둘")
+
+    run(go())
+    assert Fake.made[0].queries[-1].startswith("둘")
+
+
+def test_windows_removed_between_requests_keeps_the_connection(monkeypatch):
+    """S3: 요청 사이에 창이 줄기만 했으면 다시 연결하지 않는다(Antigravity와 같게). 늘면 다시 연결한다."""
+    ex = dyn("web", "excel")
+    r = make(monkeypatch, ex, [[init(), result()], [result()], [result()]], [[init(), result()]])
+
+    async def go():
+        await r.start()
+        await r.send("하나")
+        ex.remove_target("엑셀 — 시험")
+        await r.send("둘")  # 줄기만 했다
+        assert len(Fake.made) == 1 and not Fake.made[0].closed
+        ex.add_target(target("generic"))  # 새 종류
+        await r.send("셋")
+
+    run(go())
+    assert len(Fake.made) == 2 and Fake.made[0].closed
+    assert r._sig[0] == frozenset({"web", "generic"})
+
+
+def test_window_reconnects_are_counted_in_the_request_record(monkeypatch, tmp_path):
+    """S5: 창 때문에 다시 연결한 횟수가 요청 기록(usage의 live)과 요청 사용 기록 표·diag에 남는다."""
+    ex = dyn()
+    r = make(monkeypatch, ex, [[init(), result()]], [[init(), result()], [init(), lambda: ex.add_target(target("excel")), tool_result(), result()]],
+             [[result()]])
+
+    async def go():
+        await r.start()
+        await r.send("하나")
+        ex.add_target(target("web"))
+        await r.send("요청 사이에 다시 연결")
+        first = dict(ex.io.of("usage")[-1]["live"])
+        await r.send("요청 도중에 다시 연결")
+        return first, ex.io.of("usage")[-1]["live"]
+
+    between, during = run(go())
+    assert between["win_reconnects"] == 1 and during["win_reconnects"] == 1 and during["reconnects"] == 0
+    assert "win_reconnects" not in r.live.record() or r.live.record()["win_reconnects"] == 1
+    st = UsageStore(tmp_path / "u.db")
+    st.record_meta({"provider": "claude_cli", "model": "m", "model_calls": 2, "win_reconnects": 1, "ended": "success"})
+    st.record_meta({"provider": "claude_cli", "model": "m", "model_calls": 1, "ended": "success"}, ts=time.time() + 5)
+    rows = st.recent_requests(5)
+    assert [x["win_reconnects"] for x in rows] == [0, 1]
+    st.close()
+
+
+def test_usage_db_from_before_gets_the_new_column_and_diag_prints_it(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    con = sqlite3.connect(str(data / "usage.db"))
+    con.execute("CREATE TABLE request(ts REAL, provider TEXT, model TEXT, new_in INTEGER, cread INTEGER, outp INTEGER, model_calls INTEGER,"
+                " tool_calls INTEGER, last_ctx INTEGER, seconds INTEGER, max_quiet INTEGER, stalls INTEGER, reconnects INTEGER, ended TEXT)")
+    con.execute("INSERT INTO request VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (time.time(), "claude_cli", "m", 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, "success"))
+    con.commit()
+    con.close()
+    text = diag.build(data, tmp_path / "none", limit=3)  # 옛 파일을 읽기 전용으로 읽어도 깨지지 않는다
+    assert "창재연결" in text and "합계 0회" in text
+    st = UsageStore(data / "usage.db")  # 열면 칸을 더한다
+    st.record_meta({"provider": "claude_cli", "model": "m", "model_calls": 1, "win_reconnects": 2}, ts=time.time() + 5)
+    assert [x["win_reconnects"] for x in st.recent_requests(5)] == [2, 0]
+    st.close()
+    assert "합계 2회" in diag.build(data, tmp_path / "none", limit=3)
 
 
 # ------------------------------------------------------------------ C. 안내 글

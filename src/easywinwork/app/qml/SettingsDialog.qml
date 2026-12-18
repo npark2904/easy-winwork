@@ -199,7 +199,7 @@ Dialog {
                              text: checked ? "허용(실행마다 승인)" : "차단" }
                     Label { textFormat: Text.PlainText; text: "곁일 맡기기" }
                     AppSwitch { objectName: "setSideAgents"; checked: dlg.s.side_agents; onToggled: controller.setSetting("side_agents", checked)
-                             text: checked ? "켬(여러 단계 곁일을 따로 맡겨 토큰을 줄임, Claude 연결에서만)" : "끔(AI가 모두 직접)" }
+                             text: checked ? "켬(여러 단계 곁일을 따로 맡겨 토큰을 줄임)" : "끔(AI가 모두 직접)" }
                     Label { textFormat: Text.PlainText; text: "실제 키보드·마우스 입력" }
                     AppSwitch { objectName: "setRealInput"; checked: dlg.s.allow_real_input; onToggled: controller.setSetting("allow_real_input", checked)
                              text: checked ? "허용(창이 앞으로 나옴)" : "금지(창 메시지만)" }

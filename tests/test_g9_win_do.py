@@ -279,14 +279,34 @@ def test_card_lines_show_double_right_append_newline_and_hidden_characters(form)
     assert d[1].endswith("… (모두 70자)\"") and d[2] == "3. 누르기: '조회' (오른쪽 단추)" and d[3] == "4. 누르기: '저장' (두 번 누르기) ⚠", d
 
 
-def test_alt_letter_asks_only_when_its_button_is_dangerous(keys):
+def _fake_real(g, monkeypatch):
+    """실제 입력이 켜진 것처럼 두되 실제 키는 보내지 않는다(보낸 조합은 목록에 쌓는다)."""
+    import contextlib
+
+    from easywinwork.automation import win32 as _w
+    chords = []
+    g.allow_real = True
+    monkeypatch.setattr(g, "_real_input", lambda: contextlib.nullcontext())
+    monkeypatch.setattr(g, "_refuse_secret_focus", lambda: None)
+    monkeypatch.setattr(_w, "chord", lambda *keys: chords.append(keys))
+    monkeypatch.setattr(_w, "hands_down", lambda: None)
+    return chords
+
+
+def test_alt_letter_asks_only_when_its_button_is_dangerous(keys, monkeypatch):
     """검토 13: Alt+글자는 그 단축 글자의 단추가 위험한 이름일 때만 묻는다. 승인하면 실제 입력 단계로 넘어간다(이 시험은 실제 입력을 끔)."""
     g, path = keys
+    # 실제 입력이 필요한 조합키는 설정이 꺼져 있으면 승인을 묻기 전에 거절한다(6차 17번 재확인: 실행층이 먼저 실제 입력을 켠 뒤 카드 한 장)
+    refused(g.call("win_key", {"key": "alt+d"}), "needs_foreground")
+    refused(g.call("win_key", {"key": "alt+r"}), "needs_foreground")
+    chords = _fake_real(g, monkeypatch)  # 실제 키는 보내지 않는다
     r = refused(g.call("win_key", {"key": "alt+d"}), "needs_approval")
     assert r["error"]["action"] == "win_key:ALT+D '삭제(D)' 누르기", r
-    r = refused(g.call("win_key", {"key": "alt+d", "approval": g.approvals.issue(r["error"]["action"])}), "needs_foreground")
-    refused(g.call("win_key", {"key": "alt+r"}), "needs_foreground")  # '조회(&R)': 묻지 않음
-    # 글 칸이 아닌 곳에 보낸 글자·Ctrl+글자도 단추를 누를 수 있다(창 메시지의 Ctrl+D는 'd'가 된다)
+    r = ok(g.call("win_key", {"key": "alt+d", "approval": g.approvals.issue(r["error"]["action"])}))
+    assert r["real"] is True and len(chords) == 1  # 승인하면 실제 입력 단계로 넘어간다
+    ok(g.call("win_key", {"key": "alt+r"}))  # '조회(&R)': 묻지 않음
+    assert len(chords) == 2
+    # 글 칸이 아닌 곳에 보낸 글자·Ctrl+글자도 단추를 누를 수 있다
     assert refused(g.call("win_key", {"key": "ctrl+d"}), "needs_approval")["error"]["action"] == "win_key:CTRL+D '삭제(D)' 누르기"
     assert refused(g.call("win_key", {"key": "d"}), "needs_approval")["error"]["action"] == "win_key:D '삭제(D)' 누르기"
     ok(g.call("win_key", {"key": "q"}))
@@ -301,11 +321,14 @@ def test_alt_letter_list_step_is_marked_by_the_same_rule(keys):
     assert r["error"]["actions"] == ["win_key:ALT+D '삭제(D)' 누르기"]
 
 
-def test_function_key_and_combo_named_in_the_menu_ask_with_the_menu_name(keys):
+def test_function_key_and_combo_named_in_the_menu_ask_with_the_menu_name(keys, monkeypatch):
     """표준 메뉴의 단축키 글(저장\tF9, 행 삭제\tCtrl+E)이나 단추 글('전송(F7)')에 묶인 키는 그 이름으로 묻는다. 승인하면 누른다."""
     g, path = keys
+    refused(g.call("win_key", {"key": "ctrl+e"}), "needs_foreground")  # 조합키는 실제 입력이 꺼져 있으면 승인을 묻기 전에 거절(실행층이 켠 뒤 묻는다)
+    chords = _fake_real(g, monkeypatch)  # 실제 키는 보내지 않는다
     for key, action in (("f9", "win_key:F9 '저장(S)' 메뉴"), ("ctrl+e", "win_key:CTRL+E '행 삭제' 메뉴"), ("f7", "win_key:F7 '전송(F7)' 누르기")):
         assert refused(g.call("win_key", {"key": key}), "needs_approval")["error"]["action"] == action, key
+    assert not chords
     time.sleep(0.4)
     assert clicks(path) == {}
     ok(g.call("win_key", {"key": "f9", "approval": g.approvals.issue("win_key:F9 '저장(S)' 메뉴")}))
@@ -316,8 +339,10 @@ def test_function_key_and_combo_named_in_the_menu_ask_with_the_menu_name(keys):
 
 def test_keys_with_nothing_dangerous_on_screen_are_not_asked(keys):
     g, path = keys
-    for key in ("f5", "f2", "ctrl+b", "f12"):  # F5는 '조회' 메뉴(위험 아님), 나머지는 화면에 묶인 것이 없다
+    for key in ("f5", "f2", "f12"):  # F5는 '조회' 메뉴(위험 아님), 나머지는 화면에 묶인 것이 없다
         ok(g.call("win_key", {"key": key}))
+    r = g.call("win_key", {"key": "ctrl+b"})  # 묶인 위험 동작이 없어 승인은 묻지 않는다. 창 메시지로는 보내지 않아(6차 17번) 실제 입력이 필요하다고 거절
+    assert r["error"]["code"] == "needs_foreground", r
     assert state(path, lambda s: s["clicks"].get("메뉴 조회") == 1)["clicks"] == {"메뉴 조회": 1}
     ok(g.call("win_do", {"steps": [{"do": "key", "key": "f5"}, {"do": "key", "key": "f2"}]}))
 

@@ -42,6 +42,8 @@ class UsageStore:
                          " outp INTEGER, model_calls INTEGER, tool_calls INTEGER, last_ctx INTEGER, seconds INTEGER,"
                          " max_quiet INTEGER, stalls INTEGER, reconnects INTEGER, ended TEXT)")
         self._db.execute("CREATE INDEX IF NOT EXISTS request_ts ON request(ts)")
+        if "win_reconnects" not in {r[1] for r in self._db.execute("PRAGMA table_info(request)")}:  # 옛 파일 이전: 창 때문에 다시 연결한 횟수 칸(끝에 더한다)
+            self._db.execute("ALTER TABLE request ADD COLUMN win_reconnects INTEGER NOT NULL DEFAULT 0")
         if "part" not in {r[1] for r in self._db.execute("PRAGMA table_info(turn)")}:  # 옛 파일 이전: 한 요청이 모델 둘을 썼을 때 둘째 줄 표시
             self._db.execute("ALTER TABLE turn ADD COLUMN part INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
@@ -75,19 +77,21 @@ class UsageStore:
             return int(meta.get(k) or 0)
 
         with self._lock:
-            self._db.execute("INSERT INTO request VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            self._db.execute("INSERT INTO request(ts,provider,model,new_in,cread,outp,model_calls,tool_calls,last_ctx,seconds,max_quiet,"
+                             "stalls,reconnects,ended,win_reconnects) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                              (ts if ts is not None else time.time(), str(meta.get("provider", ""))[:40], str(meta.get("model", ""))[:80],
                               n("new_input"), n("cache_read"), n("output"), n("model_calls"), n("tool_calls"), n("last_context"),
-                              n("seconds"), n("max_quiet"), n("stalls"), n("reconnects"), str(meta.get("ended", ""))[:40]))
+                              n("seconds"), n("max_quiet"), n("stalls"), n("reconnects"), str(meta.get("ended", ""))[:40], n("win_reconnects")))
             self._db.execute("DELETE FROM request WHERE rowid NOT IN (SELECT rowid FROM request ORDER BY ts DESC LIMIT ?)", (self.REQUEST_KEEP,))
             self._db.commit()
 
     def recent_requests(self, limit: int = 10) -> list[dict]:
         """최근 요청별 기록(새것부터)."""
         keys = ("ts", "provider", "model", "new_input", "cache_read", "output", "model_calls", "tool_calls", "last_context",
-                "seconds", "max_quiet", "stalls", "reconnects", "ended")
+                "seconds", "max_quiet", "stalls", "reconnects", "ended", "win_reconnects")
         with self._lock:
-            rows = self._db.execute("SELECT * FROM request ORDER BY ts DESC LIMIT ?", (int(limit),)).fetchall()
+            rows = self._db.execute("SELECT ts,provider,model,new_in,cread,outp,model_calls,tool_calls,last_ctx,seconds,max_quiet,stalls,"
+                                    "reconnects,ended,win_reconnects FROM request ORDER BY ts DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(zip(keys, r)) for r in rows]
 
     def by_model(self, since: float | None = None) -> list[dict]:

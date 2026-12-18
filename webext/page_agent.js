@@ -7,11 +7,15 @@
  * 모든 함수는 JSON으로 보낼 수 있는 값만 돌려준다: { ok: true, ... } 또는 { ok: false, error: { code, message } }.
  */
 (() => {
-  if (globalThis.__eww && globalThis.__eww.version >= 18) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
+  if (globalThis.__eww && globalThis.__eww.version >= 21) return; // 옛 판이 남아 있던 페이지에는 새 판을 다시 올린다
   const PAGE_ID = Math.random().toString(36).slice(2, 10); // 이 부품을 올린 페이지 하나의 표(다시 불러오면 번호가 처음부터라 같은 번호가 다른 요소일 수 있다)
   const refOf = new WeakMap(); // 요소 → 번호(같은 요소는 다시 훑어도 같은 번호)
   const byRef = new Map(); // 번호 → WeakRef(요소)
-  let nextRef = 1;
+  // 다른 출처 프레임 안에 올린 부품은 번호가 그 프레임의 몫(앱이 EWW_REF_BASE를 정해 준다)에서 시작한다: 프레임마다 번호가 겹치지 않게
+  const REF_BASE = Number(globalThis.__EWW_REF_BASE) || 0;
+  const REF_LIMIT = REF_BASE + (Number(globalThis.__EWW_REF_SPAN) || 1000000) - 1; // 한 몫(프레임)에서 매길 수 있는 번호의 끝: 넘으면 다음 프레임의 몫과 겹치므로 더 매기지 않는다
+  let nextRef = REF_BASE + 1;
+  let refFull = false;
 
   const err = (code, message) => ({ ok: false, error: { code, message } });
   // 글을 자를 자리: 이모지 같은 글자는 두 칸(대리 쌍)을 차지하므로 그 한가운데면 한 칸 앞으로 옮긴다(반쪽 글자는 받는 쪽에서 깨진다)
@@ -26,6 +30,7 @@
     "input", "textarea", "select", "button", "a[href]", "summary", "[contenteditable='true']", "[contenteditable='']",
     "[role=button]", "[role=link]", "[role=checkbox]", "[role=radio]", "[role=textbox]", "[role=combobox]",
     "[role=menuitem]", "[role=tab]", "[role=option]", "[role=menuitemcheckbox]", "[role=menuitemradio]", "[role=treeitem]", "[onclick]",
+    "[draggable='true']", // 끌어다 놓을 수 있는 카드·항목(web_drag의 출발점)
   ].join(",");
   const SECRET_AC = /password|cc-|one-time-code|credit/i;
   const TEXT_TYPES = new Set(["text", "search", "email", "tel", "url", "number", "date", "datetime-local", "month",
@@ -98,6 +103,70 @@
   }
   const isRich = (el) => !!el.isContentEditable && el.tagName !== "INPUT" && el.tagName !== "TEXTAREA";
 
+  // 카드·결제 칸 판정(강한 신호만, 2026-12-19): ① autocomplete가 cc-*, ② 이름·id·안내 글·라벨·aria·title이 카드번호·CVC/CVV·보안코드를 뜻하는 말(card number·cardnumber·cc-number·cvc·cvv·
+  // security code·카드번호·카드 비밀번호·카드 보안). ③ 카드 유효기간(expir·유효기간·MM/YY)은 **같은 문서에 위 칸이 있을 때만**. 전화번호 나눔 칸·생년·'결제 금액'·'법인카드 메모'·
+  // 계약 만료일·메일의 맨 Cc 칸, 칸 길이·inputmode만으로는 판정하지 않는다(업무 양식을 막지 않게).
+  const PAY_STRONG = /card[-_ ]?(number|num|no)(?![a-z])|cardnumber|(?<![a-z])cc[-_ ]?(number|num|no)(?![a-z])|cc-(number|num|csc|cvc|cvv)|cvc|cvv|security[-_ ]?code|카드\s*번호|카드\s*비밀번호|카드\s*보안|보안\s*코드/i;
+  const PAY_EXP = /expir|exp[-_ ]?(date|month|year|mm|yy)|유효\s*기간|mm\s*\/\s*yy/i;
+  const CARD_SHAPE = /^\s*([0-9•*xX]{4}[\s-]){3}[0-9•*xX]{4}\s*$/;
+  const PAY_TYPES = new Set(["text", "search", "tel", "number", ""]);
+  function payText(el) {
+    const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
+    if (/(^|\s)cc-/.test(ac)) return { ac: true, hay: "" };
+    let lab = "";
+    try { lab = el.labels && el.labels.length ? Array.from(el.labels).map((l) => l.textContent).join(" ") : ""; } catch (e) { /* 무시 */ }
+    const lb = el.getAttribute("aria-labelledby");
+    if (lb) lab += " " + lb.split(/\s+/).map((id) => { const n = el.ownerDocument.getElementById(id); return n ? n.textContent : ""; }).join(" ");
+    // 같은 표 행의 머리칸(th) 글, camelCase 이름을 낱말로 쪼갠 것(billingCcNumber → billing Cc Number), 카드 식별자를 단 data-* 값(40자 이하)도 본다
+    let th = "";
+    try {
+      const tr = el.closest("tr");
+      if (tr) th = Array.from(tr.querySelectorAll("th")).slice(0, 4).map((h) => (h.textContent || "").trim().slice(0, 40)).join(" ");
+    } catch (e) { /* 무시 */ }
+    let dat = "";
+    try { for (const a of el.attributes) if (a.name.indexOf("data-") === 0 && a.value.length <= 40) dat += " " + a.value; } catch (e) { /* 무시 */ }
+    const split = (v) => String(v || "").replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+    const ph = el.getAttribute("placeholder") || "";
+    const shape = CARD_SHAPE.test(ph) ? " card number" : ""; // '1234 5678 9012 3456' 모양의 안내 글(전화·사업자·주민번호 모양과 다르다)
+    return { ac: false, hay: [split(el.getAttribute("name")), split(el.id), ph, el.getAttribute("aria-label"), el.getAttribute("title"), lab, th, split(dat), shape].join(" ") };
+  }
+  function payStrong(el) { // 강한 신호가 있는 카드 칸
+    if (!el || el.tagName !== "INPUT") return false;
+    if (!PAY_TYPES.has((el.getAttribute("type") || "text").toLowerCase())) return false;
+    const p = payText(el);
+    return p.ac || PAY_STRONG.test(p.hay);
+  }
+  const docPay = new WeakMap();
+  function docHasCard(doc) { // 이 문서(열린 shadow 포함)에 강한 신호의 카드 칸이 있나(0.4초 캐시)
+    const now = Date.now(), c = docPay.get(doc);
+    if (c && now - c.t < 400) return c.v;
+    let v = false;
+    try { for (const x of deepAll(doc, "input")) if (payStrong(x)) { v = true; break; } } catch (e) { /* 무시 */ }
+    docPay.set(doc, { t: now, v });
+    return v;
+  }
+  function payHint(el) {
+    if (!el || el.tagName !== "INPUT") return false;
+    if (payStrong(el)) return true;
+    if (!PAY_TYPES.has((el.getAttribute("type") || "text").toLowerCase())) return false;
+    const p = payText(el);
+    return PAY_EXP.test(p.hay) && docHasCard(el.ownerDocument);
+  }
+  // 다른 출처 프레임(앱이 EWW_ISLAND를 켜고 올린 부품)에서: 강한 신호의 카드 칸이 있는 프레임은 결제 프레임이다. 그 프레임의 **모든 하위 문서**(같은 출처 iframe·srcdoc·열린 shadow)를 본다.
+  // 그 안의 모든 입력·누르기·끌기를 거절한다. (다른 출처 하위 프레임은 앱이 이 프레임의 결제 여부를 물려준다.)
+  let payAt = 0, payVal = false;
+  function payFrame() {
+    if (!globalThis.__EWW_ISLAND) return false;
+    const now = Date.now();
+    if (now - payAt < 400) return payVal;
+    payAt = now;
+    payVal = false;
+    try { for (const d of allDocs().docs) if (docHasCard(d.doc)) { payVal = true; break; } } catch (e) { /* 무시 */ }
+    return payVal;
+  }
+  const PAY_MSG = "다른 사이트의 결제 화면(카드 정보 칸이 있는 프레임)이라 읽고 쓰지 않습니다. 사용자가 직접 입력하도록 안내하세요.";
+  const payErr = () => err("payment_frame", PAY_MSG);
+
   function isSecret(el) {
     if (el.tagName === "INPUT") {
       const t = (el.getAttribute("type") || "text").toLowerCase();
@@ -105,6 +174,7 @@
     }
     const ac = el.getAttribute && el.getAttribute("autocomplete");
     if (ac && SECRET_AC.test(ac)) return true;
+    if (payHint(el)) return true; // 카드 칸(강한 신호: autocomplete cc-*, 카드번호·CVC 같은 이름·안내 글)
     // 글자를 ●처럼 가려 보이게 만든 칸(CSS -webkit-text-security): 브라우저가 확실히 알려 주는 것만 본다(이름으로 짐작하지 않음)
     try {
       const cs = getComputedStyle(el);
@@ -158,6 +228,7 @@
   function ensureRef(el) {
     let n = refOf.get(el);
     if (!n) {
+      if (nextRef > REF_LIMIT) { refFull = true; return 0; }
       n = nextRef++;
       refOf.set(el, n);
       byRef.set(n, new WeakRef(el));
@@ -199,6 +270,7 @@
     const name = el.getAttribute("name");
     if (name) d.name = trim(name, 40);
     if (el.disabled || el.getAttribute("aria-disabled") === "true") d.disabled = true;
+    if (el.draggable === true && el.getAttribute("draggable") === "true") d.draggable = true;
     if (el.readOnly) d.readonly = true;
     if (el.required) d.required = true;
     const secret = isSecret(el);
@@ -244,6 +316,7 @@
         if (!visible(el) && !(el.tagName === "INPUT" && (el.type || "").toLowerCase() === "file" && !el.disabled)) continue;
         if (kindOf(el) === "hidden") continue;
         const d = describe(el);
+        if (!d.ref) continue; // 번호가 다 찼다(refFull)
         if (q && !(d.label + " " + (d.name || "") + " " + (d.value || "")).toLowerCase().includes(q)) continue;
         total++;
         if (out.length < limit) out.push(d);
@@ -256,6 +329,12 @@
     if (found.blocked) {
       res.blocked_frames = found.blocked;
       res.note += " 다른 출처 iframe " + found.blocked + "개는 브라우저가 막아 읽을 수 없습니다.";
+    }
+    if (refFull) res.note += " 이 문서는 요소 번호가 다 찼습니다. 새로 생긴 요소는 번호를 받지 못했으니 탭을 다시 불러온 뒤 읽으세요.";
+    if (payFrame()) { // 결제 프레임: 입력칸의 값은 싣지 않고 조작은 모두 거절한다
+      res.pay_frame = true;
+      res.note += " 이 프레임은 결제(카드 정보) 화면이라 읽고 쓰지 않습니다. 사용자가 직접 입력하도록 안내하세요.";
+      for (const d of out) if (d.value !== undefined && d.kind !== "select") delete d.value;
     }
     const nt = notices(found.docs);
     res.notices = nt.map((x) => x[1]);
@@ -296,12 +375,17 @@
       if (isSecret(el)) return err("secret", "비밀번호 칸은 읽지 않습니다.");
     }
     let full = plainLines(el); // 전체 글자 수를 알려면 먼저 다 모은 뒤 자른다
+    let blockedFrames = 0;
     if (args.ref == null) { // 페이지 전체를 읽을 때는 같은 출처 iframe의 글도 붙인다
-      for (const f of allDocs().docs.slice(1)) {
+      const found = allDocs();
+      blockedFrames = found.blocked;
+      for (const f of found.docs.slice(1)) {
         const t = f.doc.body ? plainLines(f.doc.body) : "";
         if (t) full += (full ? "\n" : "") + "[프레임 " + f.frame + "]\n" + t;
       }
     }
+    if (args.raw) return { ok: true, raw: full.slice(0, 200000), total_chars: full.length }; // 다른 출처 프레임의 글을 앱이 모아 바깥 페이지 글에 붙일 때
+    if (args.extra) full += (full ? "\n" : "") + String(args.extra); // 앱이 모아 온 다른 출처 프레임 글(앞에 [프레임 x1]이 붙어 있다)
     if (args.has != null) { // 이 글이 있는지만 본다(web_wait): 자르지 않은 페이지 전체에서, 줄바꿈·공백 차이는 보지 않고
       const flat = (x) => String(x).replace(/\s+/g, " ").trim();
       return { ok: true, url: location.href, total_chars: full.length, has: flat(full).includes(flat(args.has)) };
@@ -316,15 +400,17 @@
     }
     const res = { ok: true, text: full.slice(offset, end), url: location.href, offset, total_chars: full.length, has_more: end < full.length, next_offset: end };
     if (shadow) res.shadow_skipped = shadow;
+    if (blockedFrames) res.blocked_frames = blockedFrames; // 앱이 다른 출처 프레임의 글을 모아 붙이는 데 쓴다
     return res;
   }
   // 블록 사이의 줄바꿈을 남긴 글: 줄 안의 공백은 한 칸으로 줄이고 빈 줄은 뺀다(표의 칸 사이 탭은 남긴다)
   function plainLines(el) {
-    return String(el.innerText || el.textContent || "").split(/\r?\n/)
+    return String(hasShadow(el) ? flatText(el) : (el.innerText || el.textContent || "")).split(/\r?\n/)
       .map((ln) => ln.replace(/[  \f\v]+/g, " ").replace(/ ?\t ?/g, "\t").replace(/^[ \t]+|[ \t]+$/g, "")).filter(Boolean).join("\n");
   }
 
   function need(args, kinds) {
+    if (payFrame()) return { e: payErr() };
     const el = lookup(args.ref);
     if (!el) return { e: err("stale_ref", "그 번호의 요소가 사라졌거나 번호가 틀렸습니다. web_snapshot을 다시 부르세요.") };
     if (!visible(el)) return { e: err("not_visible", "화면에 보이지 않는 요소입니다.") };
@@ -454,6 +540,7 @@
   function press(args) {
     const { key, code, mods } = parseKey(args.key);
     if (!key || code == null) return err("bad_key", "모르는 키입니다: " + args.key + " (예: Enter, Tab, ArrowDown, Ctrl+A, Shift+ArrowLeft, F2, a)");
+    if (payFrame()) return payErr();
     let el = deepActive() || document.body;
     if (args.ref != null) {
       const n = need(args, ["edit", "button", "link", "select", "checkbox", "radio"]);
@@ -564,12 +651,136 @@
       const el = topAt(document, Number(args.x), Number(args.y)); // 열린 shadow DOM 안쪽까지
       if (el) {
         const c = el.closest(SELECTOR) || el;
-        res.at = { tag: c.tagName.toLowerCase(), label: labelOf(c) || trim(c.textContent, 60), secret: isSecret(c),
+        res.at = { tag: c.tagName.toLowerCase(), label: labelOf(c) || trim(c.textContent, 60), secret: isSecret(c) || payFrame(), ...(payFrame() ? { pay_frame: true } : {}),
           submit: (c.tagName === "BUTTON" && (c.getAttribute("type") || "submit") === "submit" && !!c.form) || (c.tagName === "INPUT" && (c.getAttribute("type") || "") === "submit") };
       }
     }
     return res;
   }
+
+  // ---- 요소를 지정한 끌어다 놓기(web_drag)의 준비 -------------------------------------------------------
+  // 끌 곳(from)과 놓을 곳(to)을 요소 번호(ref) 또는 화면 글자(text, 딱 한 곳일 때만)로 받아, 두 곳의 가운데 좌표(이 문서의 맨 위 화면 기준)와
+  // 이름을 돌려준다. 실제 마우스 동작은 앱이 브라우저 입력으로 한다(여기서는 아무것도 누르지 않는다. 화면 스크롤만 한다).
+  function textTarget(text) { // 화면에 보이는 글이 text인 요소(가장 안쪽). 정확히 하나일 때만
+    const want = String(text == null ? "" : text).replace(/\s+/g, " ").trim().toLowerCase();
+    if (!want) return { e: err("bad_args", "찾을 글자가 비었습니다.") };
+    const exact = [], part = [];
+    let seen = 0;
+    for (const { doc } of allDocs().docs) {
+      for (const el of deepAll(doc, "*")) {
+        if (++seen > 20000) break;
+        if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD|TITLE|META|LINK|HTML|BODY|OPTION)$/.test(el.tagName.toUpperCase())) continue;
+        const t = String(el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+        if (!t || t.length > want.length * 3 + 24 || !t.includes(want)) continue;
+        if (!visible(el)) continue;
+        (t === want ? exact : part).push(el);
+      }
+    }
+    const c0 = exact.length ? exact : part;
+    const c = c0.filter((e) => !c0.some((o) => o !== e && e.contains(o))); // 가장 안쪽만
+    if (!c.length) return { e: err("not_found", "화면에서 '" + trim(text, 40) + "' 글자가 든 요소를 찾지 못했습니다.") };
+    if (c.length > 1) {
+      return { e: err("ambiguous", "화면 글자 '" + trim(text, 40) + "'가 " + c.length + "곳에 있습니다(" + c.slice(0, 4).map((e) => e.tagName.toLowerCase() + ":" + trim(e.textContent, 20)).join(", ")
+        + "). 요소 번호(ref)로 가리키세요.") };
+    }
+    return { el: c[0] };
+  }
+  function dragEnd(ref, text, what) {
+    let el = null;
+    if (ref != null) {
+      el = lookup(ref);
+      if (!el) return { e: err("stale_ref", "그 번호의 요소가 사라졌거나 번호가 틀렸습니다. web_snapshot을 다시 부르세요.") };
+    } else {
+      const r = textTarget(text);
+      if (r.e) return r;
+      el = r.el;
+    }
+    if (!visible(el)) return { e: err("not_visible", what + "이(가) 화면에 보이지 않는 요소입니다.") };
+    if (hasSecret(el)) return { e: err("secret", "비밀번호·카드번호 칸이거나 그런 칸을 품은 곳이라 끌어다 놓지 않습니다.") };
+    if (el.disabled) return { e: err("disabled", what + "이(가) 비활성 요소입니다.") };
+    return { el };
+  }
+  function hasSecret(el) { // 요소 자신이나 안쪽(열린 shadow 포함)에 비밀 칸이 있나
+    if (isSecret(el)) return true;
+    try {
+      let i = 0;
+      for (const x of deepAll(el, "input,textarea")) { if (++i > 200) break; if (isSecret(x)) return true; }
+    } catch (e) { /* 무시 */ }
+    return false;
+  }
+  // 놓을 곳·끌 곳의 이름들: 위험 글자(삭제·휴지통 등)를 알아보는 재료. 요소 자신(글·이름표·alt·title·id/class 낱말·안쪽 그림의 alt/aria/title)과
+  // **모든 조상**(이름표·title·id/class 낱말·자기 글·머리글·aria-labelledby)을 본다. 카드를 '휴지통 칸 안의 다른 카드' 위에 놓아도 칸 이름이 잡히게.
+  const DROP_HEAD = "h1,h2,h3,h4,h5,h6,b,strong,legend,header,caption,summary,label,th,[role=heading]";
+  const dropTokens = (n) => ((n.getAttribute("id") || "") + " " + (typeof n.className === "string" ? n.className : (n.getAttribute("class") || ""))).replace(/[-_.:]+/g, " ");
+  const dropOwnText = (n) => { let t = ""; for (const c of n.childNodes) if (c.nodeType === 3) t += c.nodeValue + " "; return trim(t, 60); };
+  const dropParent = (n) => n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+  function dropNames(el) { // {own: 요소 자신·안쪽 아이콘의 이름들, anc: 모든 조상의 이름들(칸·영역 이름: 휴지통 칸 안의 카드가 '휴지통' 위험을 알아보게)}
+    const out = [trim(labelOf(el), 80), trim(el.textContent, 120), trim(el.getAttribute("title") || "", 60), trim(el.getAttribute("alt") || "", 60), trim(dropTokens(el), 60)];
+    try {
+      let i = 0;
+      for (const d of el.querySelectorAll("img,svg,i,span,use,[aria-label],[title]")) {
+        if (++i > 60) break;
+        out.push(trim(d.getAttribute("alt") || "", 60), trim(d.getAttribute("aria-label") || "", 60), trim(d.getAttribute("title") || "", 60), trim(dropTokens(d), 60));
+      }
+    } catch (e) { /* 무시 */ }
+    const anc = [];
+    for (let n = dropParent(el), i = 0; n && i < 14; n = dropParent(n), i++) {
+      if (n.nodeType !== 1 || n === document.body || n === document.documentElement) break;
+      anc.push(trim(n.getAttribute("aria-label") || "", 60), trim(n.getAttribute("title") || "", 60), trim(dropTokens(n), 60), dropOwnText(n));
+      for (const c of n.children) if (c.matches && c.matches(DROP_HEAD)) { anc.push(trim(c.textContent, 60)); break; }
+      const lb = n.getAttribute("aria-labelledby");
+      if (lb) anc.push(trim(lb.split(/\s+/).map((id) => { const x = n.ownerDocument.getElementById(id); return x ? x.textContent : ""; }).join(" "), 60));
+    }
+    return { own: out.filter(Boolean), anc: anc.filter(Boolean) };
+  }
+  function drag_points(args = {}) {
+    if (payFrame()) return payErr();
+    const a = dragEnd(args.from_ref, args.from_text, "끌 곳");
+    if (a.e) return a.e;
+    const b = dragEnd(args.to_ref, args.to_text, "놓을 곳");
+    if (b.e) return b.e;
+    if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) return err("same_element", "끌 곳과 놓을 곳이 같은 요소(또는 서로 포함)입니다.");
+    const pt = (el) => {
+      const r = el.getBoundingClientRect(), [ox, oy] = frameOffset(el);
+      return { x: r.left + r.width / 2 + ox, y: r.top + r.height / 2 + oy, w: Math.round(r.width), h: Math.round(r.height) };
+    };
+    const on = (p) => p.x >= 0 && p.y >= 0 && p.x <= innerWidth && p.y <= innerHeight;
+    let pa = pt(a.el), pb = pt(b.el);
+    if (!on(pa)) { a.el.scrollIntoView({ block: "center", inline: "nearest" }); pa = pt(a.el); pb = pt(b.el); }
+    if (!on(pb)) { b.el.scrollIntoView({ block: "nearest", inline: "nearest" }); pa = pt(a.el); pb = pt(b.el); }
+    if (!on(pa) || !on(pb)) return err("too_far", "끌 곳과 놓을 곳이 한 화면에 들어오지 않습니다. 창을 키우거나 화면 배율을 줄인 뒤 다시 하세요.");
+    for (const [n, p, what] of [[a.el, pa, "끌 곳"], [b.el, pb, "놓을 곳"]]) { // 다른 것이 위를 덮고 있으면 그 위에 놓게 된다
+      const [ox, oy] = frameOffset(n);
+      const top = topAt(n.ownerDocument, p.x - ox, p.y - oy);
+      if (!top || !(top === n || n.contains(top) || top.contains(n))) return err("covered", what + " 위를 다른 요소(팝업·가림막 등)가 덮고 있어 끌어다 놓지 않았습니다.");
+      if (hasSecret(top)) return err("secret", "그 자리의 요소가 비밀번호·카드번호 칸이거나 그런 칸을 품고 있어 끌어다 놓지 않았습니다.");
+    }
+    const info = (n, p) => ({ x: Math.round(p.x), y: Math.round(p.y), w: p.w, h: p.h, tag: n.el.tagName.toLowerCase(), label: trim(labelOf(n.el) || n.el.textContent, 80),
+      draggable: !!n.el.closest("[draggable='true']"), ref: ensureRef(n.el) });
+    const from = info(a, pa), to = info(b, pb);
+    const na = dropNames(a.el), nb = dropNames(b.el);
+    from.names = na.own; from.anc = na.anc;
+    to.names = nb.own; to.anc = nb.anc;
+    return { ok: true, from, to };
+  }
+  // 놓기 직전 확인(app이 부른다): 끌 곳·놓을 곳이 같은 요소(번호)로 아직 있고, 놓을 점(x, y: 이 문서 기준)의 맨 위가 아직 놓을 요소 쪽이며(args.top), 비밀 칸이 없는지.
+  // 이름·class가 바뀐 것은 보지 않는다(끌 때 class·자리 표시가 바뀌는 흔한 화면). 새 이름은 돌려줘 app이 위험 글자가 새로 생겼는지 판단한다.
+  function drop_check(args = {}) {
+    if (payFrame()) return payErr();
+    const a = dragEnd(args.from_ref, null, "끌 곳");
+    if (a.e) return a.e;
+    const b = dragEnd(args.to_ref, null, "놓을 곳");
+    if (b.e) return b.e;
+    if (args.top) {
+      const [ox, oy] = frameOffset(b.el);
+      const top = topAt(b.el.ownerDocument, Number(args.x) - ox, Number(args.y) - oy);
+      if (!top || !(top === b.el || b.el.contains(top) || top.contains(b.el))) return err("covered", "놓을 곳 위를 다른 요소(팝업·가림막 등)가 덮고 있어");
+      if (hasSecret(top)) return err("secret", "그 자리의 요소가 비밀번호·카드번호 칸이거나 그런 칸을 품고 있어");
+    }
+    const na = dropNames(a.el), nb = dropNames(b.el);
+    return { ok: true, from: { label: trim(labelOf(a.el) || a.el.textContent, 80), names: na.own, anc: na.anc }, to: { label: trim(labelOf(b.el) || b.el.textContent, 80), names: nb.own, anc: nb.anc } };
+  }
+  function pay_info() { return { ok: true, pay: payFrame() }; }
 
   // ---- 서식 있는 글 넣기(제목·목록·표·굵게·링크·코드) -------------------------------------------------
   // 사용자의 클립보드는 건드리지 않는다: 페이지 안에서 DataTransfer를 직접 만들어 paste 이벤트로 보낸다.
@@ -1382,18 +1593,73 @@
     for (let t = w.nextNode(); t && s.length < 400; t = w.nextNode()) if (t.parentElement && !t.parentElement.closest("textarea,script,style")) s += t.nodeValue + " ";
     return s;
   }
-  function shadowSkipped(root) { // 글을 읽지 못하고 건너뛴 열린 shadow 영역(글이 든 것) 수. 읽는 범위는 그대로다(결정 대리 조건 나)
+  // 열린 shadow DOM(웹 컴포넌트) 읽기: web_text·web_outline이 shadow 안의 보이는 글도 읽는다(닫힌 shadow는 브라우저가 막아 알아볼 수 없다).
+  // 따라 들어가는 깊이 한도를 넘는 영역만 읽지 못한 것으로 센다(shadow_skipped)
+  const SHADOW_MAX_DEPTH = 8;
+  function shadowDepth(el) { // el이 몇 겹의 shadow 안에 있나
+    let d = 0, r = el.getRootNode && el.getRootNode();
+    while (r && r.nodeType === 11 && r.host && d < 64) { d++; r = r.host.getRootNode(); }
+    return d;
+  }
+  function shadowHosts(root) { // root 안(열린 shadow 안까지)의 shadow 주인 요소들
+    const out = [];
+    let seen = 0;
+    const walk = (r, d) => {
+      for (const h of r.querySelectorAll("*")) {
+        if (++seen > 20000) return;
+        if (h.shadowRoot) { out.push(h); if (d < SHADOW_MAX_DEPTH) walk(h.shadowRoot, d + 1); }
+      }
+    };
+    walk(root, 0);
+    return out;
+  }
+  const hasShadow = (el) => !!el.shadowRoot || shadowHosts(el).length > 0;
+  // shadow 안까지 이어 읽은 보이는 글. shadow가 없는 가지는 브라우저가 계산한 글(innerText) 그대로 쓰고, shadow 주인과 그 조상만 직접 따라간다
+  function flatText(root) {
+    const mark = new Set(), hosts = shadowHosts(root);
+    if (root.shadowRoot) hosts.push(root);
+    for (const h of hosts) {
+      for (let n = h; n && !mark.has(n);) { mark.add(n); n = n.parentNode && n.parentNode.nodeType === 11 ? n.parentNode.host : n.parentNode; }
+    }
+    let out = "";
+    const brk = () => { if (out && !out.endsWith("\n")) out += "\n"; };
+    const walk = (n, depth, vis) => {
+      if (depth > 400 || out.length > 400000) return;
+      if (n.nodeType === 3) { if (vis) out += n.nodeValue.replace(/\s+/g, " "); return; }
+      if (n.nodeType !== 1 || /^(script|style|template|noscript|head|iframe|frame)$/i.test(n.tagName)) return;
+      const cs = styleOf(n);
+      if (cs.display === "none") return;
+      const v = cs.visibility !== "hidden" && cs.visibility !== "collapse";
+      const inline = /^(inline|contents|ruby)/.test(cs.display), cell = /^table-cell/.test(cs.display);
+      if (n.tagName === "BR") { out += "\n"; return; }
+      if (!mark.has(n) && n.tagName !== "SLOT") { // 이 가지에는 shadow가 없다
+        if (v) { if (!inline && !cell) brk(); else if (cell && out && !/[\n\t]$/.test(out)) out += "\t"; out += String(n.innerText == null ? n.textContent : n.innerText); if (!inline && !cell) brk(); }
+        return;
+      }
+      if (cell && out && !/[\n\t]$/.test(out)) out += "\t"; else if (!inline && !cell) brk();
+      let list;
+      if (n.tagName === "SLOT") { const a = n.assignedNodes({ flatten: true }); list = a.length ? a : Array.from(n.childNodes); }
+      else if (n.shadowRoot && shadowDepth(n) < SHADOW_MAX_DEPTH) list = Array.from(n.shadowRoot.childNodes);
+      else list = Array.from(n.childNodes);
+      for (const c of list) walk(c, depth + 1, v);
+      if (!inline && !cell) brk();
+    };
+    walk(root, 0, true);
+    return out;
+  }
+  function shadowSkipped(root) { // 글을 읽지 못하고 건너뛴 열린 shadow 영역(글이 든 것, 깊이 한도 밖) 수
     let n = 0, seen = 0;
-    const hasText = (sr) => {
+    const hasText = (sr, k) => { // 그 shadow 영역(안쪽 영역까지)에 글이 있나
       const w = (sr.ownerDocument || document).createTreeWalker(sr, 4);
       for (let t = w.nextNode(); t; t = w.nextNode()) if (t.nodeValue.trim() && t.parentElement && !t.parentElement.closest("style,script,template")) return true;
+      if (k < 40) for (const h of sr.querySelectorAll("*")) if (h.shadowRoot && hasText(h.shadowRoot, k + 1)) return true;
       return false;
     };
     const walk = (r, d) => {
-      if (d > 4) return;
       for (const h of r.querySelectorAll("*")) {
         if (++seen > 20000) return;
-        if (h.shadowRoot) { if (hasText(h.shadowRoot)) n++; walk(h.shadowRoot, d + 1); }
+        if (!h.shadowRoot) continue;
+        if (d >= SHADOW_MAX_DEPTH) { if (hasText(h.shadowRoot, 0)) n++; } else walk(h.shadowRoot, d + 1);
       }
     };
     walk(root, 0);
@@ -1722,6 +1988,9 @@
   }
   function kids(el, st) { // 그려지는 자식들: 접힌 details는 이름(summary)만, 그리기를 끈 상자(content-visibility:hidden)는 없음
     if (st.contentVisibility === "hidden") return [];
+    // 열린 shadow(웹 컴포넌트): 화면에 그려지는 것은 shadow 안쪽이다. 자리(slot)에는 바깥(빛 DOM)에서 들어온 것이 그려진다
+    if (el.tagName === "SLOT") { const a = el.assignedNodes({ flatten: true }); return a.length ? a : Array.from(el.childNodes); }
+    if (el.shadowRoot && shadowDepth(el) < SHADOW_MAX_DEPTH) return Array.from(el.shadowRoot.childNodes);
     if (el.tagName !== "DETAILS" || el.open) return Array.from(el.childNodes);
     const name = el.querySelector(":scope > summary");
     return name ? [name] : [];
@@ -1926,6 +2195,7 @@
       add(rec, ctx);
     }
     function isInline(n, cs) { // 글줄에 섞이는 요소인가(안에 블록이나 큰 그림이 있으면 아니다)
+      if (n.shadowRoot || n.tagName === "SLOT") return false; // 웹 컴포넌트·자리: 안쪽을 따로 훑어야 한다(querySelector는 shadow 안을 보지 못한다)
       if (!/^(inline|contents|ruby)/.test(cs.display) || picInfo(n)) return false;
       return !/^(IFRAME|FRAME|VIDEO|OBJECT|EMBED)$/.test(n.tagName.toUpperCase()) && plainInside(n, O_BLOCKS);
     }
@@ -2210,6 +2480,7 @@
   // ---------------------------------------------------------------- 파일 올리기·내려받기 (5차 G13)
   // 파일 칸에 골라 둔 파일(이름·크기만). 파일을 고르는 일 자체는 브라우저 연결(CDP)이 한다: 페이지 코드로는 파일을 고를 수 없다
   function file_info(args) {
+    if (payFrame()) return payErr();
     const el = node(args.ref);
     if (!el) return err("stale_ref", "그 번호의 파일 칸이 사라졌거나 번호가 틀렸습니다. web_snapshot을 다시 부르세요.");
     return { ok: true, url: location.href, multiple: !!el.multiple, accept: trim(el.getAttribute("accept") || "", 80),
@@ -2239,6 +2510,7 @@
   }
   // 링크·그림의 파일을 이 페이지의 로그인 그대로 받아 온다(같은 사이트이거나 그 서버가 허락한 주소만 된다)
   async function fetch_file(args) {
+    if (payFrame()) return payErr();
     let url = String(args.url || "");
     if (args.ref != null) {
       const el = lookup(args.ref);
@@ -2578,7 +2850,7 @@
     return { ok: true, method: res.method, ...after() };
   }
 
-  globalThis.__eww = { snapshot, text, fill, select, check, click, press, insert_rich, focus_info, type_sim, mouse_sim, view_info,
+  globalThis.__eww = { snapshot, text, fill, select, check, click, press, insert_rich, focus_info, type_sim, mouse_sim, view_info, drop_check, pay_info,
     blocks, delete_block, paste_image, replace_text, outline, read_blocks, file_info, node, fetch_file, pic_original, pic_prepare, pic_restore,
-    edit_backup, edit_restore, insert_check, insert_keys, version: 18 };
+    edit_backup, edit_restore, insert_check, insert_keys, drag_points, version: 21 };
 })();

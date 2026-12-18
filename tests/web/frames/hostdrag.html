@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>EWW프레임끌기</title>
+<style>body{font:14px sans-serif;margin:8px} iframe{border:1px solid #888}</style></head>
+<body>
+<h3>바깥 페이지(가상): 안쪽 프레임에 끌어다 놓기 화면</h3>
+<iframe id="d" width="640" height="440" title="끌기 프레임"></iframe>
+<script>
+const base = new URLSearchParams(location.search).get("inner") || "";
+window.__log = [];
+document.getElementById("d").src = base + "/frames/dnd.html?frame=d";
+addEventListener("message", (e) => window.__log.push(e.data));
+</script>
+</body></html>

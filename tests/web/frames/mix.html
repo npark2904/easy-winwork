@@ -1,0 +1,18 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>EWW섞인프레임</title>
+<style>body{margin:8px;font:14px sans-serif} iframe{display:block;border:1px solid #888;margin:4px 0}</style></head>
+<body>
+<label>바깥 비번 <input id="opw" type="password"></label>
+<iframe id="s1" width="400" height="120"></iframe>
+<iframe id="o1" width="640" height="440"></iframe>
+<iframe id="vh" width="300" height="100" style="visibility:hidden"></iframe>
+<script>
+const q = new URLSearchParams(location.search);
+const B = q.get("b"), C = q.get("c");
+window.__log = [];
+addEventListener("message", (e) => window.__log.push(e.data));
+document.getElementById("s1").src = B + "/frames/form.html?frame=s1";
+document.getElementById("o1").src = C + "/frames/dnd.html?frame=o1";
+document.getElementById("vh").src = C + "/frames/form.html?frame=vh";
+</script>
+</body></html>
