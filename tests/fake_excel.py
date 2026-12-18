@@ -213,6 +213,7 @@ class FakeRange:
 
     def Select(self):
         self.ws.wb.app.selection = self
+        self.ws.wb.win_selection = self  # 통합 문서(창)마다 따로 있는 선택
         return True
 
     # 서식: 칸마다 저장. 읽을 때 칸마다 값이 다르면 None(실제 엑셀처럼)
@@ -739,6 +740,7 @@ class FakeBook:
         self.copies: list[Path] = []
         self.save_calls = 0
         self.app.selection = self.sheets[0].Cells(1, 1)
+        self.win_selection = self.app.selection  # 이 통합 문서 창의 선택(Window.Selection). Application.Selection은 '활성 창'의 선택
         self.app.books.append(self)
 
     @property
@@ -777,3 +779,7 @@ class FakeWindow:
 
     def __init__(self, book: FakeBook):
         self.Parent = book
+
+    @property
+    def Selection(self):
+        return self.Parent.win_selection

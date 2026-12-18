@@ -18,6 +18,7 @@ from multiprocessing.connection import Client, Listener
 from pathlib import Path
 
 from . import win32 as w
+from .clipcopy import ClipKeeper
 from .picking import Picker
 from .safety import ActionLog, Approvals, StopSwitch
 from .generic import GenericToolbox, TOOL_SPECS as GENERIC_SPECS
@@ -49,6 +50,7 @@ class Worker:
         self.allow_web_code = True  # 설정 allow_web_code(web_run)
         self.allow_com_code = True  # 설정 allow_com_code(com_run)
         self.com = None  # 워드·파워포인트·원노트 COM 코드 실행(일반 모드 창이 그 프로그램일 때)
+        self.clip = ClipKeeper()  # 프로그램 사이 복사(win_paste_from)에서 이 워커가 원본일 때 맡아 두는 사용자 클립보드(워커 안에서만)
         self.lock = threading.Lock()
         self.hotkey = self.stop.start_hotkey() if hotkey else False
         self.running = True
@@ -328,6 +330,24 @@ class Worker:
                     return self.com.call(name, args or {})
                 return self.generic.call(name, args or {})
             return self.tools.call(name, args or {})
+
+    def m_clip_copy(self, window=None, select="current", item=None, keys_ok=True, approval=None):
+        """프로그램 사이 복사(win_paste_from)의 원본 쪽: 이 워커의 창에서 복사한다. 실행층만 부른다(AI 도구 목록에 없음).
+        사용자 클립보드는 이 워커 안에 맡아 두고, 결과에는 클립보드 순번과 형식의 종류 이름만 싣는다(내용은 싣지 않는다).
+        되돌리기는 붙인 뒤 `clip_restore`로. 웹 모드·화면 지도 창은 지원하지 않는다(실행층이 먼저 거른다)."""
+        with self.lock:
+            if self.stop.stopped:
+                return {"ok": False, "error": {"code": "stopped", "message": "비상정지 상태입니다. 사용자가 재개해야 합니다."}}
+            if window is None and self.mode == "generic":
+                return self.generic.clip_copy(self.clip, select, item, keys_ok, approval)
+            if window is None and self.mode == "excel":
+                return self.xl.clip_copy(self.clip, select, item, keys_ok, approval)
+            return {"ok": False, "error": {"code": "unsupported", "message": "이 창에서는 복사해 붙이기의 원본으로 쓸 수 없습니다(일반 창·엑셀 창만)."}}
+
+    def m_clip_restore(self, seq=None):
+        """복사 뒤 사용자 클립보드를 되돌린다(항상 부른다). 지금 클립보드 순번이 우리 복사의 순번과 같을 때만 되돌리고, 그 사이 사용자가
+        다른 것을 복사했으면 그대로 둔다. 맡은 것을 버린다. 워커 잠금을 잡지 않는다(도구 실행 중에도 되돌릴 수 있게)."""
+        return self.clip.restore(None if seq is None else int(seq))
 
     def m_field_names(self):
         """현재 화면의 칸 이름(콘솔의 이름 맞추기용)."""

@@ -162,6 +162,8 @@ GlobalSize = _f(kernel32, "GlobalSize", ctypes.c_size_t, wt.HGLOBAL)
 GetClipboardData = _f(user32, "GetClipboardData", wt.HANDLE, wt.UINT)
 SetClipboardData = _f(user32, "SetClipboardData", wt.HANDLE, wt.UINT, wt.HANDLE)
 GetClipboardSequenceNumber = _f(user32, "GetClipboardSequenceNumber", wt.DWORD)
+GetClipboardOwner = _f(user32, "GetClipboardOwner", HWND)
+GetOpenClipboardWindow = _f(user32, "GetOpenClipboardWindow", HWND)
 GlobalLock = _f(kernel32, "GlobalLock", ctypes.c_void_p, wt.HGLOBAL)
 GlobalUnlock = _f(kernel32, "GlobalUnlock", wt.BOOL, wt.HGLOBAL)
 GlobalAlloc = _f(kernel32, "GlobalAlloc", wt.HGLOBAL, wt.UINT, ctypes.c_size_t)
@@ -413,6 +415,26 @@ def pid_of(h) -> int:
     p = wt.DWORD(0)
     GetWindowThreadProcessId(h, ctypes.byref(p))
     return p.value
+
+
+def clipboard_owner_pid() -> int:
+    """지금 클립보드를 마지막으로 채운 프로그램의 프로세스 번호(주인 창이 없으면 0). 복사한 것이 원본 프로그램의 것인지 가릴 때 쓴다."""
+    h = GetClipboardOwner()
+    return pid_of(h) if h else 0
+
+
+def window_pids(h) -> set[int]:
+    """창과 그 자식 창들이 속한 프로세스 번호 모음(스토어 앱은 겉 창과 내용이 다른 프로세스라 자식까지 본다)."""
+    out = {pid_of(h)} if h else set()
+    for c in children(h) if h else ():
+        out.add(pid_of(c))
+    out.discard(0)
+    return out
+
+
+def clipboard_busy_window() -> int:
+    """지금 클립보드를 열어 두고 있는 창(없으면 0)."""
+    return int(GetOpenClipboardWindow() or 0)
 
 
 def thread_of(h) -> int:
@@ -1055,6 +1077,21 @@ def clipboard_snapshot() -> list[tuple[int, bytes]] | None:
                 out.append((fmt, ctypes.string_at(p, size)))
             finally:
                 GlobalUnlock(hmem)
+    finally:
+        CloseClipboard()
+
+
+def clipboard_format_list() -> list[tuple[int, str]] | None:
+    """클립보드에 든 형식의 [(번호, 이름)](내용은 읽지 않는다. 표준 형식은 이름이 빈 글자). 클립보드를 열지 못하면 None."""
+    if not _open_clipboard():
+        return None
+    try:
+        out, fmt = [], 0
+        while True:
+            fmt = EnumClipboardFormats(fmt)
+            if not fmt:
+                return out
+            out.append((fmt, _clip_name(fmt) if fmt >= 0xC000 else ""))
     finally:
         CloseClipboard()
 

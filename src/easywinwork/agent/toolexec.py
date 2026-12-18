@@ -19,7 +19,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -889,6 +889,11 @@ class ToolExecutor:
         declined = self._confirm_window(target, name)
         if declined is not None:
             return _to_output(declined)
+        if name == "win_paste_from":  # 다른 열린 창에서 복사해 이 창에 붙인다: 복사·붙이기·클립보드 되돌리기를 워커 호출 하나처럼 묶는다
+            try:
+                target = self._paste_from_target(target, args)
+            except _Refuse as e:
+                return _err_out(e.code, str(e))
         if name in ("web_paste_image", "win_paste_image"):  # 그림은 실행층이 준비한다(AI가 그림 바이트를 옮기지 않음): 대화 작업 폴더의 파일 또는 다른 창 캡처
             try:
                 args = self._image_source(args, web=name == "web_paste_image")
@@ -2043,6 +2048,130 @@ class ToolExecutor:
             if path.stat().st_size > 50_000_000:
                 raise ValueError("파일이 너무 큽니다(50MB 이하): %s" % name)
             out.append(str(path))
+        return out
+
+    # ------------------------------------------------------------ 프로그램 사이 복사해 붙이기(win_paste_from)
+    def _paste_from_target(self, target: Target, args: dict) -> Target:
+        """win_paste_from의 원본(window·select·item)을 args에서 꺼내 거르고, 복사→붙이기→되돌리기를 하나로 묶은 클라이언트를 단 대상을 돌려준다.
+        AI가 준 expect_seq·preflight는 버린다(순번은 실행층만 정한다). 원본이 웹 모드·화면 지도 창이면 거절."""
+        window, select, item = args.pop("window", None), args.pop("select", None) or "current", args.pop("item", None)
+        args.pop("expect_seq", None)
+        args.pop("preflight", None)
+        if not window or not isinstance(window, str):
+            raise _Refuse("bad_args", "window에 원본 창 이름을 주세요(사용 중인 창 목록의 이름).")
+        if select not in ("current", "all"):
+            raise _Refuse("bad_args", "select는 current(원본에서 고른 것) 또는 all(원본 전체)입니다.")
+        if item is not None and not isinstance(item, str):
+            raise _Refuse("bad_args", "item은 글(범위 주소나 도표·도형 이름)입니다.")
+        try:
+            src = self._target(window)
+        except KeyError as e:
+            raise _Refuse("bad_args", str(e.args[0])) from None
+        if src.web:
+            raise _Refuse("unsupported", "원본 '%s'은(는) 웹 모드 창이라 이 도구로 복사할 수 없습니다. 웹 글은 web_read_blocks(as_file=true)로 보관한 뒤 "
+                                         "win_paste_rich(file=...)로, 그림은 web_grab_image로 받은 file을 win_paste_image에 주세요." % src.name)
+        if not src.generic:
+            raise _Refuse("unsupported", "원본 '%s'은(는) 화면 지도 창이라 복사해 붙일 수 없습니다. 값은 get_state·read_field로 읽어 넣으세요." % src.name)
+        if item and not src.excel:
+            raise _Refuse("bad_args", "item은 원본이 엑셀 창일 때만 씁니다. 이 원본은 원본에서 고른 것(select=current)이나 전체(select=all)를 복사합니다.")
+        return replace(target, client=_PasteFromClient(self, target.client, src, select, item or None))
+
+    def _paste_from_call(self, c: "_PasteFromClient", args: dict) -> dict:
+        """원본에서 복사 → 대상에 붙이기 → **항상** 원본 워커가 사용자 클립보드를 되돌리기(순번이 같을 때만). 클립보드 내용은 이 함수를 지나지 않는다."""
+        args = {k: v for k, v in args.items() if k not in ("expect_seq", "preflight")}  # 순번은 실행층만 정한다
+        # 먼저 붙일 수 있는지(설정·자리·승인)만 본다: 승인 카드가 뜨는 동안 사용자 클립보드를 잡고 있지 않으려고. 통과하면 이 창의 승인은 이미 끝난 것이다
+        pre = c.real.call_tool("win_paste_from", **args, preflight=True)
+        if not isinstance(pre, dict) or pre.get("ok") is False:
+            return pre
+        got: dict | None = None
+        res: Any = None
+        failure: BaseException | None = None
+        try:  # 여기서부터는 무슨 일이 있어도(복사 실패·붙이기 실패·예외) 아래에서 되돌리기를 부른다
+            got = self._clip_copy_from(c.src, c.select, c.item)
+            res = got if got.get("ok") is False else c.real.call_tool("win_paste_from", **args, expect_seq=got["seq"])
+        except BaseException as e:  # noqa: BLE001 - 되돌린 뒤 그대로 다시 던진다
+            failure = e
+        seq = got.get("seq") if isinstance(got, dict) and got.get("ok") is not False else None
+        try:
+            restored: Any = c.src.client.request("clip_restore", seq=seq)
+        except Exception:  # noqa: BLE001 - 되돌리기를 못 불렀다: 워커가 60초 안에 같은 규칙으로 스스로 되돌린다
+            restored = False
+        if failure is not None:
+            raise failure
+        if not isinstance(res, dict):
+            return res
+        if isinstance(got, dict) and got.get("ok") is not False and res.get("ok", True) is not False:
+            res["formats"] = got.get("formats", [])  # 종류 이름만(내용은 결과에 넣지 않는다)
+            res["source"] = c.src.name
+            if got.get("user_approved"):
+                res["user_approved"] = True
+        self._note_restore(res, restored)
+        return res
+
+    @staticmethod
+    def _note_restore(res: dict, restored: Any) -> None:
+        """사용자 클립보드를 되돌린 결과를 (성공이든 실패든) 도구 결과에 싣는다. 못 되돌렸으면 사용자에게 알리라는 경고를 붙인다."""
+        def warn(text: str) -> None:
+            res["warning"] = (text + " " + str(res.get("warning") or "")).strip()
+
+        if restored is False:
+            warn("사용자 클립보드를 되돌리지 못했을 수 있습니다(워커가 60초 안에 스스로 되돌립니다). 사용자에게 알려 주세요.")
+            return
+        if not isinstance(restored, dict) or restored.get("why") in ("none", "not_copied"):
+            return  # 맡은 것이 없었다(복사 전에 실패): 알릴 것이 없다
+        state = restored.get("restore")
+        res["clipboard_restored"] = bool(restored.get("restored"))
+        if restored.get("why") == "user_copied":
+            res["clipboard_note"] = "붙이는 사이 사용자나 다른 프로그램이 클립보드를 바꿔서 그 새 내용을 그대로 두었습니다."
+        elif state == "pending":
+            res["clipboard_restore"] = "pending"
+            warn("사용자 클립보드를 아직 되돌리지 못했습니다(다른 프로그램이 클립보드를 쓰는 중). 워커가 60초 안에 계속 다시 시도합니다. 사용자에게 알려 주세요.")
+        elif state == "failed":
+            res["clipboard_restore"] = "failed"
+            warn("사용자 클립보드를 끝내 되돌리지 못했습니다(사용자가 복사해 둔 내용이 사라졌습니다). 사용자에게 알리세요.")
+
+    def _clip_copy_from(self, src: Target, select: str, item: str | None) -> dict:
+        """원본 워커에게 복사를 시킨다. 실제 키(창을 앞으로 가져와 Ctrl+A·Ctrl+C)가 필요한 길은 다른 조작 도구와 같은 장치를 거친다:
+        참조 전용·읽기만 하는 브라우저면 거절(keys_ok=False), 설정이 꺼져 있으면 자동으로 켜지 않고 오류로 알리고, 첫 조작 승인은 카드로 받는다."""
+        keys_ok = not (src.access == "read" or (src.browser and not src.web and not self.allow_general_browser))
+        try:
+            res = src.client.request("clip_copy", select=select, item=item, keys_ok=keys_ok)
+            err = (res.get("error") or {}) if isinstance(res, dict) and res.get("ok") is False else {}
+            if err.get("code") == "needs_approval":
+                res = self._approve_source_copy(src, select, item, keys_ok, res)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": {"code": "copy_failed", "message": "원본 '%s'에서 복사를 시키지 못했습니다(%s)." % (src.name, type(e).__name__),
+                                           "source": src.name}}
+        if not isinstance(res, dict):
+            return {"ok": False, "error": {"code": "copy_failed", "message": "원본 '%s'의 복사 결과를 알 수 없습니다." % src.name, "source": src.name}}
+        if res.get("ok") is False:
+            err = dict(res.get("error") or {})
+            code = str(err.get("code") or "copy_failed")
+            err.pop("retry_real", None)  # 원본의 실제 입력 요구가 붙이는 쪽(대상)의 것으로 읽히지 않게
+            msg = "원본 '%s': %s" % (src.name, err.get("message", ""))
+            if code == "needs_foreground":
+                msg += " 설정에서 '실제 키보드·마우스 입력'을 켜야 합니다(앱이 대신 켜지 않습니다). 사용자에게 알리거나 원본에서 직접 복사해 달라고 하세요."
+            if code == "user_declined":
+                return res
+            return {"ok": False, "error": {**err, "code": "source_needs_foreground" if code == "needs_foreground" else code, "message": msg, "source": src.name}}
+        return res
+
+    def _approve_source_copy(self, src: Target, select: str, item: str | None, keys_ok: bool, res: dict) -> dict:
+        """원본 창의 첫 조작 승인(10분)을 다른 조작 도구와 같은 카드·자동 모드 규칙으로 받고 복사를 다시 시킨다."""
+        action = str((res.get("error") or {}).get("action", ""))
+        label = action.split(":")[-1]
+        if self.side and not SA.side_may_ask("win_paste_from", action):
+            return {"ok": False, "error": {"code": "side_refused", "message": SA.DANGER_REFUSED, "action": label}}
+        if not self._auto_decide(src, action, label, res):
+            lines = ["대상: %s" % self.label_of(src), "다른 창에 붙이려고 이 창에서 복사하려는 것입니다(창이 잠깐 맨 앞으로 나오고 Ctrl+C를 보냅니다).",
+                     "승인하면 10분 동안은 다시 묻지 않고 진행합니다(저장·전송·삭제 같은 동작은 그때마다 확인)."] + self._external_line()
+            ok, feedback = self._approve("이 창에서 AI가 클릭·입력을 시작해도 될까요?", lines)
+            if not ok:
+                return self._declined(label, feedback)
+        tok = src.client.request("issue_approval", action=action)["token"]
+        out = src.client.request("clip_copy", select=select, item=item, keys_ok=keys_ok, approval=tok)
+        if isinstance(out, dict) and out.get("ok", True) is not False:
+            out["user_approved"] = True
         return out
 
     def _image_source(self, args: dict, web: bool = False) -> dict:
@@ -3208,6 +3337,37 @@ def program_label(exe: str, mapped: str = "") -> str:
 def _clip_line(text: str, n: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= n else text[: n - 1] + "…"
+
+
+class _Refuse(Exception):
+    """win_paste_from을 워커에 보내기 전에 실행층이 거절한다(원본을 쓸 수 없는 창 등). str(e)가 안내 글."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class _PasteFromClient:
+    """win_paste_from 한 번(원본에서 복사 → 붙이기 → 사용자 클립보드 되돌리기)을 대상 워커 호출 하나처럼 보이게 하는 클라이언트.
+    그래서 승인 카드·실제 입력 허용 같은 기존 실행 흐름(`_run`·`_approve_and_retry`·`_grant_real_once`)이 그대로 이 호출을 다시 부를 수 있다.
+    다른 도구·요청은 진짜 워커 클라이언트로 그대로 넘긴다."""
+
+    def __init__(self, ex: "ToolExecutor", real: WorkerLike, src: Target, select: str, item: str | None):
+        self.ex, self.real, self.src, self.select, self.item = ex, real, src, select, item
+
+    def request(self, method: str, **params):
+        return self.real.request(method, **params)
+
+    def control(self, method: str, **params):
+        return self.real.control(method, **params)  # type: ignore[attr-defined]
+
+    def call_tool(self, name: str, /, **args) -> dict:
+        if name != "win_paste_from":
+            return self.real.call_tool(name, **args)
+        return self.ex._paste_from_call(self, args)
+
+    def __getattr__(self, name: str):
+        return getattr(self.real, name)
 
 
 class _Preview(Exception):

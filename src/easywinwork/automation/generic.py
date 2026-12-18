@@ -61,6 +61,10 @@ ES_MULTILINE, ES_PASSWORD = 0x0004, 0x0020
 ES_READONLY, ES_NUMBER = 0x0800, 0x2000
 EM_GETPASSWORDCHAR = 0x00D2
 PASTE_MIN = 30  # 이 글자 수부터(또는 여러 줄) 실제 입력에 붙여넣기를 쓴다
+PASTE_CONFIRM_MAX = 5.0  # 프로그램 사이 붙이기: 붙은 것이 보일 때까지 클립보드 되돌리기를 미루는 상한(초)
+PASTE_CONFIRM_STEP = 0.5
+COPY_BLOCK_EXES = {"windowsterminal.exe", "wezterm-gui.exe", "alacritty.exe", "tabby.exe", "hyper.exe", "conhost.exe", "cmd.exe", "powershell.exe",
+                   "pwsh.exe", "putty.exe", "mintty.exe", "kitty.exe"}  # 터미널은 선택이 없을 때 Ctrl+C가 실행 중인 일을 끊는다
 PASTE_WAIT = 1.5  # 붙은 것을 읽어 확인할 수 없는 칸에서 클립보드를 되돌리기 전에 기다리는 시간(초)
 # 붙인 뒤 화면 비교: 바뀐 픽셀이 창의 이 비율보다 적고 PASTE_DIFF_MIN_PX개보다 적으면 '바뀌지 않음'(커서 깜빡임·시계 정도는 무시)
 PASTE_DIFF_RATIO = 0.0002
@@ -142,6 +146,13 @@ TOOL_SPECS = [
      "cursor(커서 자리). 붙인 뒤 다시 읽은 verified·structure를 돌려준다. 글을 읽지 못하는 창(원노트 등)은 verified가 null이고 "
      "screen_changed(붙인 뒤 화면이 바뀌었나)가 보조 신호이니, false면 win_screenshot으로 확인한다.",
      _obj({"html": S, "target": S, "control": I, "mode": S, "approval": S}, ["html"])),
+    ("win_paste_from", "**다른 열린 창(window)에서 복사해 이 창에 붙인다**(실제 Ctrl+V). 서식 글·그림·도표가 원본 형식 그대로 가고 내용은 AI를 거치지 않는다. "
+     "글·값만이면 다른 도구가 낫다. window: 원본 창 이름(참조 전용도 됨). select: current(원본에서 골라 둔 것, 기본)·all(문서·글 편집 프로그램만). "
+     "item: 엑셀 원본의 범위('시트1!A1:D10')나 도표 이름. 넣을 곳 target·control·mode는 win_paste_rich와 같다. 사용자 클립보드는 되돌린다. "
+     "결과 pasted·verified·formats. 원본이 웹·화면 지도 창이면 못 쓴다(웹은 web_read_blocks(as_file)→win_paste_rich, web_grab_image→win_paste_image). "
+     "붙일 창이 웹이면 web_insert_rich, 엑셀이면 xl_plan copy_from.",
+     _obj({"window": S, "select": {"type": "string", "enum": ["current", "all"]}, "item": S, "target": S, "control": I, "mode": S,
+           "approval": S}, ["window"])),
     ("win_changes", "이 창에 넣고 고른 값의 기록(칸, 이전 값, 넣은 값). 되돌릴 때 본다.", _obj({})),
     ("win_uia_tree", "접근성 요소를 이름·종류·값·가능한 동작과 함께 번호로 나열한다(win_find로 찾지 못한 것을 "
      "볼 때). query로 이름을 거른다. 번호는 다시 훑으면 바뀐다. 화면 밖 요소는 수만 알린다(offscreen_skipped, "
@@ -171,7 +182,8 @@ TOOL_NAMES = [t[0] for t in TOOL_SPECS]
 READ_ONLY = {"win_state", "win_screenshot", "win_controls", "win_read", "win_windows", "win_use_window", "win_uia_tree",
              "win_uia_read", "win_uia_text", "win_scroll", "win_find", "win_table", "win_wait", "win_changes"}
 # 창의 내용을 바꾸는 동작: 예상하지 못한 창이 떠 있으면 하기 전에 멈춘다(5차 G23)
-ACT_TOOLS = {"win_click", "win_type", "win_key", "win_select", "win_menu", "win_paste_image", "win_paste_rich", "win_uia_do", "win_do"}
+ACT_TOOLS = {"win_click", "win_type", "win_key", "win_select", "win_menu", "win_paste_image", "win_paste_rich", "win_paste_from", "win_uia_do",
+             "win_do"}
 NOT_DIALOG_CLASSES = ("#32768", "ComboLBox", "tooltips", "Auto-Suggest", "DropDown", "SysShadow")
 WS_CAPTION = 0x00C00000
 CHANGES_MAX = 60
@@ -817,7 +829,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
     STEP_NEED = {"type": [("text",)], "select": [("target", "control")], "click": [("target", "control")], "key": [("key",)],
                  "menu": [("path",)], "wait": [("text", "gone", "window", "control", "target")], "read": [("target", "control")]}
     STEP_FORBID = {"click": ("x", "y")}  # 좌표 클릭은 목록에 넣지 않는다(그림을 보고 따로)
-    STEP_ALONE = {"paste", "paste_image", "paste_rich", "file", "file_dialog", "dialog", "uia_do", "use_window", "window", "screenshot",
+    STEP_ALONE = {"paste", "paste_image", "paste_rich", "paste_from", "file", "file_dialog", "dialog", "uia_do", "use_window", "window", "screenshot",
                   "scroll", "run", "code", "mouse"}
     STEP_LOCATORS = ("target", "control")
     STEP_REAL = {"win_type", "win_click", "win_key"}
@@ -2008,21 +2020,7 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
             return _err("paste_off", "설정에서 클립보드 붙여넣기가 꺼져 있습니다.")
         if self._paste_blocked_here():
             return _err("paste_blocked", "명령 창·원격 창에는 붙여넣지 않습니다.")
-        it = self._item_of(control, target, None if control is not None else TYPE_KINDS)
-        if it is not None:
-            if it.secret:
-                return _err("secret", "비밀번호 칸입니다.")
-            if it.kind not in TYPE_KINDS and it.kind not in ("custom", "other"):
-                return _err("wrong_kind", "글을 넣는 곳이 아닙니다(%s)." % it.kind, target=self._b(it))
-            h = it.h if it.via == "win" else 0
-        else:
-            if mode != "cursor" and not (self.last_point and self._last_point_win == self.cur):
-                return _err("no_target", "어디에 붙일지 알 수 없습니다. target(이름)이나 control(번호)을 주거나, 붙일 자리를 win_click으로 누른 뒤 "
-                                         "mode='cursor'로 다시 하세요.")
-            h, _ = self._key_target(None)
-            mode = "cursor"  # 누른 자리(지금 커서)에 붙인다
-        if self._secret_target(h) if h else False:
-            return _err("secret", "비밀번호 칸입니다.")
+        it, h, mode = self._paste_spot(control, target, mode)
         if not self.allow_real:
             return _err("needs_foreground", "서식 붙여넣기(Ctrl+V)는 실제 키보드 입력이 필요합니다.", setting="allow_real_input", retry_real=True)
         gate = self._session_gate(approval)
@@ -2037,33 +2035,15 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                  (w.CF_UNICODETEXT, (plain.replace("\n", "\r\n") + "\0").encode("utf-16-le"))]
         put = None  # 우리가 클립보드에 넣은 순번. 넣지 않았거나 그 뒤 사용자가 다른 것을 복사했으면 되돌리지 않는다
         shot_before = shot_after = None  # 글을 다시 읽어 확인하지 못할 때 쓰는 보조 신호(붙이기 전후 화면 비교)
+
+        def arm() -> None:
+            nonlocal put
+            if not w.clipboard_put(items):
+                raise _Bad(_err("clipboard_busy", "클립보드를 쓸 수 없습니다(다른 프로그램이 사용 중)."))
+            put = w.GetClipboardSequenceNumber()
+
         try:
-            with self._real_input():
-                if it is not None and it.via == "uia":
-                    if not self.uia.focus(it.elem):
-                        raise _Bad(_err("failed", "편집 영역에 커서를 두지 못했습니다. 붙일 자리를 win_click으로 누른 뒤 mode='cursor'로 다시 하세요.",
-                                        target=self._b(it)))
-                elif h and w.IsWindow(h):
-                    w.focus(h)
-                self._refuse_secret_focus()
-                watch = w.InputWatch(self.cur)
-                if mode == "replace":
-                    w.chord(w.VK_CONTROL, ord("A"))
-                elif mode == "append":
-                    w.chord(w.VK_CONTROL, w.VK_END)
-                w.hands_down()
-                watch.mark()
-                time.sleep(0.1)
-                if watch.interrupted():
-                    raise _Bad(_err("user_interrupted", "사용자가 입력을 시작해 붙이지 않았습니다."))
-                shot_before = self._grab_screen()
-                if not w.clipboard_put(items):
-                    raise _Bad(_err("clipboard_busy", "클립보드를 쓸 수 없습니다(다른 프로그램이 사용 중)."))
-                put = w.GetClipboardSequenceNumber()
-                w.chord(w.VK_CONTROL, ord("V"))
-                w.hands_down()
-                time.sleep(PASTE_WAIT)
-                shot_after = self._grab_screen()
+            shot_before, shot_after = self._paste_keys(it, h, mode, arm)
         finally:
             if put is not None and w.GetClipboardSequenceNumber() == put:
                 w.clipboard_put(saved)  # 사용자 클립보드를 되돌린다
@@ -2116,6 +2096,203 @@ class GenericToolbox(ActionsMixin, FileDialogMixin):
                     res["warning"] = "글자는 들어갔지만 일부 서식(%s)이 남지 않았습니다. 이 편집기가 그 서식을 받지 않을 수 있습니다." % ", ".join(lost)
         if "structure" not in res:
             res["hint"] = "글자는 확인했습니다. 서식(제목·목록·표)이 남았는지는 이 프로그램에서 읽을 수 없으니 필요하면 win_screenshot으로 확인하세요."
+        return res
+
+    def _paste_spot(self, control, target, mode: str):
+        """붙일 자리를 정한다(win_paste_rich·win_paste_from가 함께 쓴다). → (접근성 항목 또는 None, 창 손잡이, mode). 정할 수 없으면 _Bad."""
+        it = self._item_of(control, target, None if control is not None else TYPE_KINDS)
+        if it is not None:
+            if it.secret:
+                raise _Bad(_err("secret", "비밀번호 칸입니다."))
+            if it.kind not in TYPE_KINDS and it.kind not in ("custom", "other"):
+                raise _Bad(_err("wrong_kind", "글을 넣는 곳이 아닙니다(%s)." % it.kind, target=self._b(it)))
+            h = it.h if it.via == "win" else 0
+        else:
+            if mode != "cursor" and not (self.last_point and self._last_point_win == self.cur):
+                raise _Bad(_err("no_target", "어디에 붙일지 알 수 없습니다. target(이름)이나 control(번호)을 주거나, 붙일 자리를 win_click으로 누른 뒤 "
+                                             "mode='cursor'로 다시 하세요."))
+            h, _ = self._key_target(None)
+            mode = "cursor"  # 누른 자리(지금 커서)에 붙인다
+        if self._secret_target(h) if h else False:
+            raise _Bad(_err("secret", "비밀번호 칸입니다."))
+        return it, h, mode
+
+    def _paste_keys(self, it, h: int, mode: str, arm) -> tuple:
+        """붙일 자리에 커서를 두고(mode: replace는 전체 선택, append는 끝으로) arm()을 부른 뒤 Ctrl+V 한 번. arm은 클립보드를 채우거나
+        (win_paste_rich) 순번을 마지막으로 확인한다(win_paste_from). → (붙이기 전 화면, 붙인 뒤 화면) (찍지 못하면 None)."""
+        with self._real_input():
+            if it is not None and it.via == "uia":
+                if not self.uia.focus(it.elem):
+                    raise _Bad(_err("failed", "편집 영역에 커서를 두지 못했습니다. 붙일 자리를 win_click으로 누른 뒤 mode='cursor'로 다시 하세요.",
+                                    target=self._b(it)))
+            elif h and w.IsWindow(h):
+                w.focus(h)
+            self._refuse_secret_focus()
+            watch = w.InputWatch(self.cur)
+            if mode == "replace":
+                w.chord(w.VK_CONTROL, ord("A"))
+            elif mode == "append":
+                w.chord(w.VK_CONTROL, w.VK_END)
+            w.hands_down()
+            watch.mark()
+            time.sleep(0.1)
+            if watch.interrupted():
+                raise _Bad(_err("user_interrupted", "사용자가 입력을 시작해 붙이지 않았습니다."))
+            shot_before = self._grab_screen()
+            arm()
+            w.chord(w.VK_CONTROL, ord("V"))
+            w.hands_down()
+            time.sleep(PASTE_WAIT)
+            shot_after = self._grab_screen()
+        return shot_before, shot_after
+
+    def t_paste_from(self, target=None, control=None, mode: str = "append", approval=None, real: bool = False, expect_seq=None,
+                     preflight: bool = False, **_ignored) -> dict:
+        """다른 창에서 복사해 둔 클립보드를 이 창에 붙인다(실행층이 원본 워커로 복사를 시킨 뒤 부른다). 클립보드는 **바꾸지 않고** Ctrl+V 한 번만 보낸다.
+        expect_seq(실행층이 넣는 복사 직후의 클립보드 순번)가 지금 순번과 다르면 그 사이 사용자가 다른 것을 복사한 것이라 붙이지 않는다.
+        preflight=True면 붙일 수 있는지(설정·자리·승인)만 보고 아무것도 하지 않는다: 승인 카드가 뜨는 동안 사용자 클립보드를 잡고 있지 않으려고 실행층이 먼저 부른다.
+        되돌리기는 원본 워커가 한다(순번이 같을 때만)."""
+        from . import richclip as R
+
+        if mode not in ("append", "replace", "cursor"):
+            return _err("bad_args", "mode는 append, replace, cursor 중 하나입니다.")
+        if not self.allow_paste:
+            return _err("paste_off", "설정에서 클립보드 붙여넣기가 꺼져 있습니다.")
+        if self._paste_blocked_here():
+            return _err("paste_blocked", "명령 창·원격 창에는 붙여넣지 않습니다.")
+        it, h, mode = self._paste_spot(control, target, mode)
+        if not self.allow_real:
+            return _err("needs_foreground", "붙여넣기(Ctrl+V)는 실제 키보드 입력이 필요합니다.", setting="allow_real_input", retry_real=True)
+        gate = self._session_gate(approval)
+        if gate:
+            return gate
+        if preflight:
+            return {"preflight": True}
+        try:
+            expect = int(expect_seq)
+        except (TypeError, ValueError):
+            return _err("bad_args", "win_paste_from은 앱이 원본에서 복사한 뒤에만 붙일 수 있습니다(직접 붙일 내용을 주려면 win_paste_rich).")
+        changed = _err("clipboard_changed", "복사한 뒤 클립보드가 바뀌어(사용자나 다른 프로그램이 복사했을 수 있습니다) 붙이지 않았습니다. 지금 클립보드는 그 새 내용 그대로입니다. "
+                                            "사용자에게 클립보드를 쓰지 말아 달라고 부탁하고 다시 하세요.")
+        if w.GetClipboardSequenceNumber() != expect:
+            return changed
+        before = self._rich_text(it, h)
+
+        def arm() -> None:  # 붙이기 직전에 한 번 더(자리를 잡는 동안 사용자가 복사했을 수 있다)
+            if w.GetClipboardSequenceNumber() != expect:
+                raise _Bad(changed)
+
+        shot_before, shot_after = self._paste_keys(it, h, mode, arm)
+        time.sleep(0.2)
+        res: dict = {"pasted": True, "real": True, "mode": mode,
+                     "note": "pasted는 Ctrl+V를 보냈다는 뜻이지 붙었다는 뜻이 아닙니다. 붙었는지는 verified와 win_screenshot으로 봅니다."}
+        if it is not None:
+            res["target"] = self._b(it)
+
+        def grew_now(got) -> bool | None:  # 붙인 곳의 글을 앞뒤로 읽을 수 있으면 글이 늘었는지(replace는 바뀌었는지)
+            if before is None or got is None or len(got) >= RICH_READ_MAX - 100:
+                return None
+            old, new = R.squash(before), R.squash(got)
+            return (new != old) if mode == "replace" else (len(new) > len(old))
+
+        grew = grew_now(self._rich_text(it, h))
+        # 대상이 늦게 붙이면 되돌린 뒤의(사용자 원래) 클립보드가 붙는다: 붙었다는 것(글이 늘거나 화면이 바뀜)을 확인할 때까지 상한(약 5초) 안에서
+        # 기다린다. 이 함수가 늦게 돌아오는 만큼 원본 워커의 되돌리기도 늦어진다. 확인할 방법이 없는 칸은 기다려도 소용없어 기다리지 않는다
+        waited, t0 = 0.0, time.monotonic()
+        while not grew and screen_changed(shot_before, shot_after) is False and waited < PASTE_CONFIRM_MAX:
+            time.sleep(PASTE_CONFIRM_STEP)
+            waited = time.monotonic() - t0
+            grew = grew_now(self._rich_text(it, h))
+            shot_after = self._grab_screen()
+        if waited > 0:
+            seen = bool(grew) or screen_changed(shot_before, shot_after) is True
+            res["waited"] = round(waited, 1)
+            res["paste_wait"] = ("붙은 것을 확인하려고 %.1f초 기다린 뒤 사용자 클립보드를 되돌렸습니다%s." % (
+                waited, "" if seen else "(끝내 붙은 것을 확인하지 못했습니다: 대상이 늦게 붙이면 사용자의 원래 클립보드 내용이 붙었을 수 있으니 화면을 확인하세요)"))
+        if grew:
+            res["verified"] = True
+        else:  # 글로 확인하지 못했다(그림·도표는 글이 늘지 않는다): 붙이기 전후 화면 비교가 보조 신호
+            self._screen_verdict(res, shot_before, shot_after, "내용이", "내용이 붙지 않았을 수 있습니다")
+        return res
+
+    def clip_copy(self, keeper, select: str = "current", item=None, keys_ok: bool = True, approval=None) -> dict:
+        """원본 창으로서 복사한다(워커의 clip_copy 메서드가 부른다. AI 도구가 아니다). 사용자 클립보드는 keeper가 맡아 두고, 복사된 형식의
+        종류(내용 아님)와 클립보드 순번을 돌려준다. 되돌리기는 실행층이 붙인 뒤 워커의 clip_restore로 한다. 명세: doc/specs/tools.md
+        keys_ok: 실행층이 알려 주는 '이 원본에 실제 키(Ctrl+A·Ctrl+C)를 보내도 되는 창인가'(참조 전용·읽기 전용 브라우저면 False)."""
+        t0 = time.time()
+        try:
+            res = self._clip_copy(keeper, select, item, keys_ok, approval)
+        except _Bad as e:
+            res = e.res
+        except w.Stopped as e:
+            res = _err("stopped", "사용자가 중지했습니다: %s" % e)
+        except w.TargetHung as e:
+            res = _err("target_hung", "원본 프로그램이 응답하지 않습니다: %s" % e)
+        except Exception as e:  # noqa: BLE001
+            res = _err("internal", "%s: %s" % (type(e).__name__, e))
+        self.log.write("clip_copy", {"select": select}, res, time.time() - t0)
+        return res
+
+    def _owner_pids(self) -> set:
+        """원본 프로그램의 프로세스 번호 모음(복사한 것이 이 프로그램의 것인지 가릴 때)."""
+        pids = set(w.window_pids(w.root_of(self.cur)))
+        if self.pid:
+            pids.add(self.pid)
+        return pids
+
+    def _clip_copy(self, keeper, select: str, item, keys_ok: bool = True, approval=None) -> dict:
+        from . import clipcopy as C
+
+        if select not in ("current", "all"):
+            return _err("bad_args", "select는 current, all 중 하나입니다.")
+        if item not in (None, ""):
+            return _err("bad_args", "item은 엑셀 창에서만 씁니다(범위·도표 이름). 이 창은 원본에서 고른 것(select=current)이나 전체(select=all)만 복사합니다.")
+        if self.stop.stopped:
+            return _err("stopped", "비상정지 상태입니다. 사용자가 재개해야 합니다.")
+        if not self.frame or not w.IsWindow(self.frame):
+            return _err("window_gone", "원본 창이 닫혔습니다.")
+        if self._paste_blocked_here() or (adapter_exe_name(self.cur) or "").lower() in COPY_BLOCK_EXES:
+            return _err("copy_blocked", "명령 창·터미널·원격 창에서는 복사하지 않습니다(그곳의 Ctrl+C는 실행 중인 일을 끊습니다).")
+        h, _ = self._key_target(None)
+        if self._secret_target(h):
+            return _err("secret", "비밀번호 칸에서는 복사하지 않습니다.")
+        std = bool(h) and h != self.cur and w.IsWindow(h) and _kind(w.class_name(h), h) == "edit"  # 표준 입력칸: 창 메시지로 복사(실제 입력 없음)
+        if std:
+            def do_copy() -> None:
+                if select == "all":
+                    w.send(h, 0x00B1, 0, -1)  # EM_SETSEL(0, -1)
+                w.send(h, 0x0301, 0, 0)  # WM_COPY
+        else:
+            # 실제 키(창을 앞으로 가져와 Ctrl+A·Ctrl+C)가 필요한 길: 조작 도구와 같은 장치를 거친다(참조 전용 거절 → 설정 → 첫 조작 승인 → 뜻밖의 창)
+            if not keys_ok:
+                return _err("source_read_only", "원본이 참조 전용(또는 읽기만 하는 브라우저)이라 실제 키보드 입력(Ctrl+C)으로 복사하지 않았습니다. 원본을 조작할 수 있게 "
+                                                "바꾸려면 request_window(mode='write')를 쓰고, 아니면 사용자에게 직접 복사해 달라고 하세요.")
+            if select == "all" and not C.ctrl_a_allowed(w.class_name(w.root_of(self.cur)), adapter_exe_name(self.cur), w.caption(w.root_of(self.cur))):
+                return _err("select_all_unsafe", "이 프로그램은 문서·글 편집 프로그램으로 알아볼 수 없어 전체 선택(Ctrl+A)을 보내지 않았습니다"
+                                                 "(오래된 업무 프로그램은 Ctrl+A를 '추가' 같은 다른 동작에 쓰기도 합니다). 원본에서 범위를 사용자에게 "
+                                                 "골라 달라고 부탁하거나 직접 고른 뒤 select='current'로 다시 하세요.")
+            if not self.allow_real:
+                return _err("needs_foreground", "원본에서 복사(Ctrl+C)하려면 실제 키보드 입력이 필요합니다.", setting="allow_real_input", retry_real=True)
+            gate = self._session_gate(approval)
+            if gate:
+                return gate
+            stop = self._popup_stop()
+            if stop:
+                return stop
+
+            def do_copy() -> None:
+                with self._real_input():  # 원본을 앞으로 가져오고, 끝나면 맨 앞 창을 되돌린다
+                    self._refuse_secret_focus()
+                    if select == "all":
+                        w.chord(w.VK_CONTROL, ord("A"))
+                        w.hands_down()
+                        time.sleep(0.1)
+                    w.chord(w.VK_CONTROL, ord("C"))
+                    w.hands_down()
+                    time.sleep(0.1)
+        res = C.run_copy(keeper, do_copy, self._owner_pids)
+        if res.get("ok") and not std:
+            res["real"] = True
         return res
 
     def _rich_text(self, it, h: int) -> str | None:

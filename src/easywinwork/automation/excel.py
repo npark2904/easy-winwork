@@ -129,6 +129,17 @@ def attach_window(hwnd: int):
     return win32com.client.Dispatch(pythoncom.ObjectFromAddress(ptr.value, pythoncom.IID_IDispatch))
 
 
+def _same_book(a, b) -> bool:
+    """같은 통합 문서인가(COM 개체는 같은 문서라도 다른 래퍼일 수 있어 이름과 경로로도 견준다)."""
+    if a is b:
+        return True
+    try:
+        return a == b or (str(a.FullName) == str(b.FullName) if hasattr(a, "FullName") and hasattr(b, "FullName") else
+                          (str(a.Name), str(a.Path)) == (str(b.Name), str(b.Path)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class ExcelToolbox:
     def __init__(self, window=None, hwnd: int | None = None, log: ActionLog | None = None, approvals: Approvals | None = None,
                  stop: StopSwitch | None = None, attach_fn=None, backup_dir: str | None = None, allow_code: bool = True,
@@ -266,6 +277,88 @@ class ExcelToolbox:
         if not isinstance(v, (tuple, list)):
             return [[self._norm(v)]]
         return [[self._norm(c) for c in (row if isinstance(row, (tuple, list)) else [row])] for row in v]
+
+    # ------------------------------------------------------------ 프로그램 사이 복사(win_paste_from의 원본 쪽, AI 도구가 아니다)
+    _ADDR = re.compile(r"\$?[A-Za-z]{1,3}\$?\d+(:\$?[A-Za-z]{1,3}\$?\d+)?|\$?\d+:\$?\d+|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}")
+
+    def end_copy(self) -> None:
+        """엑셀의 복사 점선(복사 모드)을 끈다. 안 돼도 조용히 넘어간다."""
+        try:
+            self.app().CutCopyMode = False
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _owner_pids(self) -> set:
+        """엑셀 프로세스 번호 모음(복사한 것이 엑셀의 것인지 가릴 때): 붙은 창의 프로세스와 Application.Hwnd의 프로세스."""
+        from . import win32 as w
+
+        pids = set()
+        for get in (lambda: self.hwnd, lambda: self._com(lambda: self.app().Hwnd)):
+            try:
+                h = get()
+                if h:
+                    pids.add(w.pid_of(int(h)))
+            except Exception:  # noqa: BLE001
+                pass
+        pids.discard(0)
+        return pids
+
+    def clip_copy(self, keeper, select: str = "current", item=None, keys_ok: bool = True, approval=None) -> dict:
+        """엑셀 창에서 범위나 도표·도형을 복사한다(COM의 Copy). item: '시트1!A1:D10'·'A1:D10'(시트 없으면 지금 시트)·도표·도형 이름,
+        없으면 select=current는 엑셀의 현재 선택, all은 지금 시트의 사용 범위. 클립보드는 keeper가 맡고 되돌리기는 실행층이 부른다."""
+        from . import clipcopy as C
+
+        t0 = time.time()
+        try:
+            if select not in ("current", "all"):
+                res = _err("bad_args", "select는 current, all 중 하나입니다.")
+            elif self.stop.stopped:
+                res = _err("stopped", "비상정지 상태입니다. 사용자가 재개해야 합니다.")
+            else:
+                obj = self._copy_object(select, item)
+                res = C.run_copy(keeper, lambda: self._com(lambda: obj.Copy()), self._owner_pids, cleanup=self.end_copy)
+        except _Bad as e:
+            res = e.res
+        except Exception as e:  # noqa: BLE001
+            res = self._map_exc(e)
+        self.log.write("clip_copy", {"select": select, "item": item}, res, time.time() - t0)
+        return res
+
+    def _copy_object(self, select: str, item):
+        """복사할 COM 개체(범위 또는 도형·도표). 못 찾으면 _Bad."""
+        if item not in (None, ""):
+            text = str(item).strip()
+            sheet, _, rest = text.rpartition("!")
+            ws = self._sheet(sheet.strip().strip("'") or None)
+            rest = rest.strip()
+            if self._ADDR.fullmatch(rest):
+                return self._com(lambda: ws.Range(rest))
+            shapes = self._com(lambda: ws.Shapes)
+            names = [str(self._com(lambda i=i: shapes(i).Name)) for i in range(1, int(self._com(lambda: shapes.Count)) + 1)]
+            hit = next((n for n in names if n == rest), None) or next((n for n in names if n.casefold() == rest.casefold()), None)
+            if hit is not None:
+                return self._com(lambda: shapes(hit))
+            try:
+                return self._com(lambda: ws.Range(rest))  # 이름을 붙인 범위
+            except Exception:  # noqa: BLE001
+                raise _Bad(_err("not_found", "범위·도표·도형 '%s'을(를) 찾지 못했습니다. 있는 도형·도표: %s" % (rest, ", ".join(names[:20]) or "없음"))) from None
+        if select == "all":
+            return self._com(lambda: self._sheet(None).UsedRange)
+        # 사용자가 고른 통합 문서(이 창)의 선택. Application.Selection은 '엑셀의 활성 창' 것이라 다른 통합 문서일 수 있어 쓰지 않는다
+        sel = self._com(lambda: self._win().Selection)
+        if sel is None:
+            raise _Bad(_err("no_selection", "엑셀에서 고른 범위·도형이 없습니다. item에 범위나 도표 이름을 주세요."))
+        mine = self.wb()
+        owner = None
+        for up in (lambda: sel.Worksheet.Parent, lambda: sel.Parent.Parent):  # 범위는 그 시트의 통합 문서, 도형·도표는 Parent(시트)의 Parent
+            try:
+                owner = self._com(up)
+                break
+            except Exception:  # noqa: BLE001
+                continue
+        if owner is not None and not _same_book(owner, mine):
+            raise _Bad(_err("wrong_book", "엑셀의 현재 선택이 이 창의 통합 문서가 아닌 다른 통합 문서에 있습니다. 이 창의 통합 문서에서 범위를 고르거나 item에 범위를 주세요."))
+        return sel
 
     # ------------------------------------------------------------ 도구
     def t_state(self):
