@@ -226,12 +226,20 @@ def _mcp_result(out: ToolOutput) -> dict:
     return {"content": content, "is_error": out.is_error}
 
 
+LOAD_ALL_ENV = "EWW_LOAD_ALL_KINDS"  # 측정용 스위치: 1이면 창 종류와 상관없이 도구·안내를 전부 싣는다(창 종류별로 싣기 전의 방식). 앱은 쓰지 않는다
+
+
+def load_all_kinds() -> bool:
+    """측정용(6차 20번): 창 종류별 싣기의 효과를 옛 방식과 비교해 재려고 둔 환경변수. 없으면 늘 False(지금 동작 그대로)."""
+    return os.environ.get(LOAD_ALL_ENV) == "1"
+
+
 def connection_specs(execu: ToolExecutor, sig: tuple[frozenset[str], bool] | None = None) -> list[ToolSpec]:
     """이 연결에 실을 도구 목록. 여러 창 모드(dynamic)에서는 지금 쓰는 창 종류의 도구만 싣는다(Antigravity 연결과 같은 방식).
     모든 종류를 다 실으면 도구 97개·안내가 매 대화의 고정분이 되어 새 대화 첫 호출부터 문맥이 4만 토큰을 넘는다(2026-12-18 실측).
     목록에 없다는 것은 안내일 뿐이고, 쓸 수 있는지는 실행층이 실행할 때 검사한다(지금과 같다)."""
     specs = execu.specs()
-    if not getattr(execu, "dynamic", False):
+    if not getattr(execu, "dynamic", False) or load_all_kinds():
         return specs
     families, attach = sig if sig is not None else window_signature(execu)
     use = execu.specs_for(set(families), specs)
@@ -239,7 +247,7 @@ def connection_specs(execu: ToolExecutor, sig: tuple[frozenset[str], bool] | Non
 
 
 def system_text(execu: ToolExecutor, sig: tuple[frozenset[str], bool] | None = None) -> str:
-    if not getattr(execu, "dynamic", False):
+    if not getattr(execu, "dynamic", False) or load_all_kinds():
         return system_for(execu)
     families, attach = sig if sig is not None else window_signature(execu)
     return system_for(execu, set(families), attach)
@@ -742,6 +750,8 @@ class ClaudeCliRunner:
 
     def _windows_added(self) -> bool:
         """지금 연결에 없는 창 종류(또는 첨부)가 새로 생겼는가. 창이 줄기만 했으면 그대로 둔다(안 쓰는 도구가 남을 뿐, 실행층이 막는다)."""
+        if load_all_kinds():  # 측정용: 이미 다 실었으니 창이 늘어도 다시 연결하지 않는다
+            return False
         now = window_signature(self.execu)
         return not now[0] <= self._sig[0] or (now[1] and not self._sig[1])
 

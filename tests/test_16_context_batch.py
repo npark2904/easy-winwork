@@ -107,6 +107,22 @@ def test_fixed_target_connection_is_unchanged():
     assert P.window_signature(ex) == (frozenset(), True)
 
 
+def test_measure_switch_loads_every_kind_and_is_off_without_it(monkeypatch):
+    """측정용 EWW_LOAD_ALL_KINDS=1(6차 20번): 창 종류와 상관없이 도구·안내를 전부 싣는다. 환경변수가 없으면 지금 동작 그대로."""
+    monkeypatch.delenv(C.LOAD_ALL_ENV, raising=False)
+    off = C.make_options(dyn("web"))
+    assert not C.load_all_kinds() and "xl_plan" not in names(off) and "xl_state" not in off.system_prompt
+    monkeypatch.setenv(C.LOAD_ALL_ENV, "0")
+    assert not C.load_all_kinds() and names(C.make_options(dyn("web"))) == names(off)
+    monkeypatch.setenv(C.LOAD_ALL_ENV, "1")
+    on = C.make_options(dyn("web"))
+    ex = dyn("web")
+    assert names(on) == {sp.name for sp in ex.specs()} and {"web_snapshot", "xl_plan", "win_click"} <= names(on)
+    assert len(names(on)) > len(names(off)) + 40 and "xl_state" in on.system_prompt and on.system_prompt == P.system_for(ex)
+    # 다 실었으니 요청 사이에 창이 늘어도 다시 연결하지 않는다
+    assert not C.ClaudeCliRunner(ex, "claude-haiku-5-5", "high")._windows_added()
+
+
 def test_attachment_viewer_is_listed_only_when_there_are_attachments():
     ex = dyn("web")
     assert "view_attachment" not in names(C.make_options(ex))

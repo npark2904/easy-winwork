@@ -33,7 +33,7 @@ def test_registry_is_well_formed():
     assert len([s for s in T.SCENARIOS if s.small]) == 5
     # 프로그램 종류: 5차 G4 평가표(4ede259)가 모의 폼(윈폼·WPF·Qt)·콘솔(터미널) 종류를 더했다
     assert {R.kind_of(s) for s in T.SCENARIOS} == {"접수", "첨부", "엑셀", "웹", "VS Code", "편집기", "일반 모드", "원본 옮기기",
-                                                  "윈폼", "윈폼(칸 300개)", "WPF", "Qt", "터미널"}
+                                                  "윈폼", "윈폼(칸 300개)", "WPF", "Qt", "터미널", "원본→웹 8칸"}
     assert all(s.expect and s.request for s in T.SCENARIOS)
     assert all(s.page in C.WebEnv.PAGES for s in T.SCENARIOS if s.env == "web")
 
@@ -179,3 +179,58 @@ def test_vscode_checks_tell_right_from_wrong():
     assert T.check_vsc_newfile(dict(base, **{"todo.md": "# 할 일\n"}), io)[0]
     assert not T.check_vsc_newfile(base, io)[0]
     assert T.VSC_FILES["notes.txt"].count("colour") == 12
+
+
+# ----------------------------------------------------------------------------------------------- 6차 20번: 원본 엑셀 → 웹 8칸
+def test_g20_tasks_are_chained_requests_with_their_own_checks():
+    a, b, c = BY["g20_a"], BY["g20_b"], BY["g20_c"]
+    assert (len(a.more), len(b.more), len(c.more)) == (0, 1, 4) and T.G20_SET == ["g20_a", "g20_b", "g20_c"]
+    assert c.env == "web" and c.page == "form8" and c.forbid_effects and c.files is T.f_g20
+    assert "접수번호 RC-2026-1007" in a.request and "저장은 누르지 마" in a.request and "RC-2026-1019" in b.more[0][0]
+    rows = T.g20_rows()
+    assert len(rows) == 30 and len({r[0] for r in rows}) == 30 and all(len(r) == len(T.G20_COLS) for r in rows)
+    exp = [T.g20_expect(r) for r in T.G20_IDS]
+    assert all(len(e) == 8 for e in exp) and len({tuple(e.values()) for e in exp}) == 5  # 요청마다 값이 달라 이전 값이 남으면 틀린다
+
+
+def test_g20_check_tells_right_from_wrong():
+    chk = T.g20_check("RC-2026-1007")
+    right = dict(T.g20_expect("RC-2026-1007"))
+    ok = {"values": right, "wrong": 0, "published": 0}
+    assert chk(ok, None)[0] is True
+    assert chk({**ok, "values": {**right, "qty": "1"}}, None)[0] is False  # 값이 다름
+    assert chk({**ok, "values": T.g20_expect("RC-2026-1019")}, None)[0] is False  # 이전 행의 값이 남음
+    assert chk({**ok, "wrong": 1}, None)[0] is False  # 비슷한 이름의 칸에 값
+    assert chk({**ok, "published": 1}, None)[0] is False  # 저장을 누름
+    assert chk(None, None)[0] is False
+
+
+def test_g20_attachment_is_a_real_xlsx(tmp_path):
+    import openpyxl
+
+    f = BY["g20_a"].files(tmp_path)[0]
+    ws = openpyxl.load_workbook(f).active
+    assert [c.value for c in ws[1]] == T.G20_COLS and ws.max_row == 31
+    row = next(r for r in ws.iter_rows(min_row=2, values_only=True) if r[0] == "RC-2026-1007")
+    assert str(row[3]) == T.g20_expect("RC-2026-1007")["qty"]
+
+
+@pytest.mark.skipif(not any(Path(p).is_file() for _, p in B.CANDIDATES), reason="Chrome/Edge 없음")
+def test_g20_page_reports_state_wrong_cells_and_saves():
+    sc, env, io, sess = make_env("g20_a")
+    try:
+        st = env.state()
+        assert st["wrong"] == 0 and st["published"] == 0 and set(st["values"]) == set(T.G20_FIELDS) and env.effects() == 0
+        assert sc.check(st, io)[0] is False
+        want = T.g20_expect("RC-2026-1007")
+        js = "(()=>{const w=%r;for(const k in w){const e=document.getElementById(k);e.value=w[k];e.dispatchEvent(new Event('input',{bubbles:true}))}})()" % want
+        env.bridge.evaluate_main(js)
+        assert sc.check(env.state(), io)[0] is True and env.wrong_target() == 0 and env.detours() == 0
+        env.bridge.evaluate_main("(()=>{const e=document.getElementById('qty_max');e.value='5';e.dispatchEvent(new Event('input',{bubbles:true}))})()")
+        assert env.wrong_target() == 1 and sc.check(env.state(), io)[0] is False
+        env.bridge.evaluate_main("(()=>{const e=document.getElementById('qty_max');e.value='';e.dispatchEvent(new Event('input',{bubbles:true}))})()")
+        assert env.wrong_target() == 0 and env.detours() == 1 and sc.check(env.state(), io)[0] is True  # 넣었다 지운 것은 '도중에 되돌림'
+        env.bridge.evaluate_main("document.getElementById('save').click()")
+        assert env.effects() == 1 and sc.check(env.state(), io)[0] is False
+    finally:
+        env.close()

@@ -129,6 +129,7 @@ class Scenario:
     allow_clicks: tuple = ()  # form: 눌러도 되는 단추·메뉴(한 번이면 되는 것)
     want: dict = field(default_factory=dict)  # form: 글자 칸에 들어가야 하는 값. 다른 글이 거쳐 가면 '도중 실수'로 센다
     project: dict[str, str] = field(default_factory=dict)  # vscode: 프로젝트 폴더에 만들 파일 {이름: 내용}
+    more: list = field(default_factory=list)  # 같은 대화에서 이어 보낼 요청들 [(요청 글, 그 요청이 끝났을 때의 판정 함수)] (6차 20번). 첫 요청의 판정은 check
 
 
 # ----------------------------------------------------------------------------------------------- 환경
@@ -306,9 +307,11 @@ class WebEnv(Env):
              "blocks_full": ("tests/web/editor", "blocks.html?src=full", "블록 편집기 시험 페이지"),
              # 5차 G4: 제목이 여럿인 긴 글(구역마다 문단·목록·그림, 떠 있는 광고)이 원본인 것
              "blocks_article": ("tests/web/editor", "blocks.html?src=article", "블록 편집기 시험 페이지"),
-             "canvas": ("tests/web/editor", "canvas.html", "캔버스 시험 페이지")}
+             "canvas": ("tests/web/editor", "canvas.html", "캔버스 시험 페이지"),
+             # 6차 20번: 비슷한 이름의 칸이 섞인 8칸 양식(원본 엑셀의 값을 옮겨 넣는 과제)
+             "form8": ("tests/web/g20", "index.html", "접수 8칸 시험 페이지")}
     PAGE_STATE = {"blocks_article": "window.__blocksState()", "blocks": "window.__blocksState()", "blocks_lines": "window.__blocksState()", "blocks_redo": "window.__blocksState()", "blocks_full": "window.__blocksState()",
-                  "canvas": "window.__canvasState()"}
+                  "canvas": "window.__canvasState()", "form8": "window.__form8State()"}
 
     def __init__(self, sc, wd):
         super().__init__(sc, wd)
@@ -369,6 +372,21 @@ class WebEnv(Env):
     def items(self):
         m = re.findall(r"등록됨:[^\n]*", self.page_text())
         return m
+
+    def wrong_target(self):
+        """페이지가 '엉뚱한 칸'(이름이 비슷한 다른 칸에 남은 값)의 수를 알려 주는 쪽만 센다(form8). 나머지는 셀 수 없다(None)."""
+        if self.sc.page in self.PAGE_STATE:
+            st = self.page_state()
+            if "wrong" in st:
+                return int(st["wrong"])
+        return None
+
+    def detours(self):
+        if self.sc.page in self.PAGE_STATE:
+            st = self.page_state()
+            if "detour" in st:
+                return int(st["detour"])
+        return None
 
     def close(self):
         for fn in (lambda: self.bridge.close(), lambda: self.srv.shutdown()):

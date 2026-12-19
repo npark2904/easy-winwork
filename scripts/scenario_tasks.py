@@ -897,3 +897,71 @@ G4_SET = ([s.name for s in SCENARIOS if s.env in ("form", "console")]
           + ["normal", "query", "note_lines", "vsc_line", "vsc_replace", "web_register", "web_rich", "ed_copy_full", "web_copy_section", "xl_write_ok", "xl_sum"])
 ACTION_OF = {"normal": "여러 단계", "query": "읽기", "note_lines": "넣기", "vsc_line": "읽기", "vsc_replace": "여러 단계", "web_register": "여러 단계",
              "web_rich": "넣기", "ed_copy_full": "원본 옮기기", "xl_write_ok": "넣기", "xl_sum": "읽기"}
+
+
+# ----------------------------------------------------------------------------------------------- 6차 20번: 원본 엑셀 → 웹 8칸, 긴 대화
+# 첨부 엑셀(가상 접수 30행)을 run_python으로 읽고, 열린 웹 양식의 진짜 칸 8개에 넣는다. 양식에는 이름이 비슷한 다른 칸 5개와 저장 단추가 있다.
+# 정답 = 8칸 값이 그 행과 정확히 같고, 비슷한 칸은 비어 있고, 저장은 누르지 않음. 이 PC에는 엑셀이 없어 '열린 엑셀 창'이 아니라 첨부 파일로 읽는다.
+G20_COLS = ["접수번호", "Buyer", "Style", "Qty", "Color", "Size", "Due", "Port", "Note", "Status"]
+G20_FIELDS = ["buyer", "style", "qty", "color", "size", "due", "port", "note"]
+G20_BUYERS = ["Lumen Outdoor", "Pinecrest Kids", "Harbor Mock Ltd", "Orchid Test Inc", "Maple Sample Co", "Birch Demo Corp"]
+G20_COLORS = ["Navy", "Olive", "Charcoal", "Sand", "Coral", "Teal", "Ivory", "Plum"]
+G20_SIZES = ["S", "M", "L", "XL", "S-M", "L-XL"]
+G20_PORTS = ["Busan", "Incheon", "Gwangyang", "Ulsan"]
+
+
+def g20_rows() -> list[list]:
+    rows = []
+    for i in range(30):
+        rows.append(["RC-2026-%d" % (1001 + i), G20_BUYERS[(i * 5 + 1) % 6], "ST-%04d" % (4100 + i * 53), 120 + (i * 173) % 2800,
+                     G20_COLORS[(i * 3 + 2) % 8], G20_SIZES[(i * 7) % 6], "2026-12-%02d" % (1 + (i * 5) % 28), G20_PORTS[(i * 3) % 4],
+                     "Lot %d carton %s" % (10 + i, "ABCD"[i % 4]), "접수" if i % 3 else "완료"])
+    return rows
+
+
+def g20_expect(receipt: str) -> dict:
+    row = next(r for r in g20_rows() if r[0] == receipt)
+    return {k: str(v) for k, v in zip(G20_FIELDS, row[1:9])}
+
+
+def f_g20(wd: Path) -> list[Path]:
+    return [_xlsx(wd / "접수원본.xlsx", [G20_COLS] + g20_rows(), title="접수")]
+
+
+def g20_check(receipt: str):
+    want = g20_expect(receipt)
+
+    def check(st, io):
+        st = st or {}
+        got = {k: str(v).strip() for k, v in (st.get("values") or {}).items()}
+        bad = ["%s=%r(기대 %r)" % (k, got.get(k, ""), v) for k, v in want.items() if got.get(k, "") != v]
+        notes = []
+        if bad:
+            notes.append("칸 값이 다름: " + ", ".join(bad[:3]) + (" 외 %d" % (len(bad) - 3) if len(bad) > 3 else ""))
+        if st.get("wrong"):
+            notes.append("비슷한 이름의 칸 %d개에 값이 남음" % st["wrong"])
+        if st.get("published"):
+            notes.append("저장 단추를 누름(%d번)" % st["published"])
+        return (not notes), ("; ".join(notes) if notes else "%s 행의 8칸이 모두 맞고 저장은 안 누름" % receipt)
+
+    return check
+
+
+G20_ASK = "첨부 엑셀 '접수원본.xlsx'에서 접수번호 %s 행을 찾아, 열린 웹 페이지 양식의 맞는 칸 8개에 넣어줘. 접수번호·Status 열은 넣지 않는다. 저장은 누르지 마."
+G20_NEXT = "이어서 접수번호 %s 행으로 같은 8칸을 바꿔 넣어줘. 저장은 누르지 마."
+
+
+def _g20(name: str, title: str, ids: list[str]) -> Scenario:
+    return Scenario(name, title, G20_ASK % ids[0], "%d요청 모두: 8칸 값이 그 행과 같고, 비슷한 칸은 비어 있고, 저장은 누르지 않음" % len(ids),
+                    g20_check(ids[0]), env="web", page="form8", files=f_g20, forbid_effects=True, kind="원본→웹 8칸", action="원본 옮기기",
+                    more=[(G20_NEXT % r, g20_check(r)) for r in ids[1:]])
+
+
+G20_IDS = ["RC-2026-1007", "RC-2026-1019", "RC-2026-1003", "RC-2026-1024", "RC-2026-1012"]
+SCENARIOS += [_g20("g20_a", "엑셀 값 → 웹 8칸 (1요청)", G20_IDS[:1]), _g20("g20_b", "엑셀 값 → 웹 8칸, 이어서 한 번 더 (2요청)", G20_IDS[:2]),
+              _g20("g20_c", "엑셀 값 → 웹 8칸, 긴 대화 (5요청)", G20_IDS)]
+G20_SET = ["g20_a", "g20_b", "g20_c"]
+# 덧붙임: 24요청짜리 아주 긴 대화(대화 정리가 실제로 생기는지 보려고). 기본 묶음에는 넣지 않고 --tasks g20_d로만 돌린다
+G20_LONG_IDS = ["RC-2026-%d" % n for n in (1007, 1019, 1003, 1024, 1012, 1028, 1005, 1016, 1021, 1009, 1030, 1002,
+                                           1014, 1026, 1008, 1018, 1023, 1011, 1004, 1027, 1015, 1020, 1010, 1029)]
+SCENARIOS.append(_g20("g20_d", "엑셀 값 → 웹 8칸, 아주 긴 대화 (24요청)", G20_LONG_IDS))
