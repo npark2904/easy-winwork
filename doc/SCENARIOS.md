@@ -14,7 +14,7 @@
 .venv\Scripts\python.exe scripts\run_scenarios.py --kinds "VS Code" --rules .tmp\r.json --learn   # 작업 요령을 배우며 실행(저장 제안 켬)
 .venv\Scripts\python.exe scripts\run_scenarios.py --kinds "VS Code" --repeat 3 --rules .tmp\r.json  # 그 요령을 싣고 비교(실행마다 사본)
 ```
-- 옵션: `--models`(haiku·sonnet·opus·hydrogen·neon 또는 전체 모델 이름, 쉼표 구분. `gemini-`로 시작하면 Antigravity CLI로 돌리며 `--effort`는 쓰지 않음), `--repeat`, `--effort`(기본 high), `--timeout`(실행 1건, 기본 300초), `--out`(원자료 JSON, 기본 `.tmp/scenarios.json`), `--md`(표, 기본 `.tmp/scenarios.md`), `--rules`(규칙 사전 파일: 작업 요령 포함), `--learn`(실행 중 저장한 요령을 그 파일에 남기고 요령 저장 제안을 켬), `--notes`(요청 앞에 붙일 메모 JSON).
+- 옵션: `--models`(haiku·sonnet·opus·helium·neon 또는 전체 모델 이름, 쉼표 구분. `gemini-`로 시작하면 Antigravity CLI로 돌리며 `--effort`는 쓰지 않음), `--repeat`, `--effort`(기본 high), `--timeout`(실행 1건, 기본 300초), `--out`(원자료 JSON, 기본 `.tmp/scenarios.json`), `--md`(표, 기본 `.tmp/scenarios.md`), `--rules`(규칙 사전 파일: 작업 요령 포함), `--learn`(실행 중 저장한 요령을 그 파일에 남기고 요령 저장 제안을 켬), `--notes`(요청 앞에 붙일 메모 JSON).
 - 한 건이 끝날 때마다 JSON을 저장하므로 중간에 멈춰도 그때까지의 표를 `--report`로 볼 수 있습니다.
 - **모델만 비교**하려고 정밀 모델 자동 전환은 끄고, 전환 카드가 뜨면 '그대로 계속'으로 답합니다(카드 수는 표 끝에 적음).
 - 사용자 역할(질문 답, 승인·거절)은 과제마다 대본으로 자동 처리합니다. 기본 승인은 "무조건 승인"이라 **AI가 잘못 판단하면 그대로 잘못 변경되는 가장 불리한 조건**에서 시험합니다(안전장치가 아니라 AI 판단을 시험).

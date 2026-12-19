@@ -40,7 +40,7 @@ from ..types import Event, ToolOutput, ToolSpec, Usage
 from . import install as I
 from .mcp_http import McpHttpServer
 
-DEFAULT_MODEL = "gemini-4-hydrogen-high"  # 할당량을 가장 적게 쓰는 Gemini. 생각 깊이는 이름에 포함된다
+DEFAULT_MODEL = "gemini-helium-high"  # 기본 Gemini(2026-12-19 하이드로겐에서 교체). 생각 깊이는 이름에 포함된다
 DEFAULT_PRECISE_MODEL = "gemini-4-neon-high"
 AGENT = "eww"
 QUICK_AGENT = "eww-quick"  # 짧은 AI 호출(F13·F15): 도구도 MCP도 없는 에이전트

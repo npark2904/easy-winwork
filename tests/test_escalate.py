@@ -27,6 +27,7 @@ def err(code):
 # ------------------------------------------------------------------ 신호 세기
 def test_labels():
     assert model_label("claude-haiku-5-5") == "Haiku 5.5" and model_label("claude-sonnet-5-5") == "Sonnet 5.5" and model_label("x") == "x"
+    assert model_label("gemini-helium-high") == "Gemini Helium (High)" and model_label("gemini-4-neon-xhigh") == "Gemini 4 Neon (XHigh)"
 
 
 def test_verify_failures_count():

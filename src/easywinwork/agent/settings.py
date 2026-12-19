@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -48,7 +49,7 @@ class Settings:
     plan_first: bool = False  # 입력·등록 등 바꾸는 작업은 먼저 계획을 보여 주고 승인받은 뒤 실행
     side_agents: bool = True  # 곁일 에이전트(G16): 여러 단계 곁일(편집기에 넣기·그림 옮기기·긴 원본 범위 찾기)을 하위 에이전트에게 따로 맡겨 주 대화의 토큰을 줄인다. 두 AI 연결 모두(Antigravity는 보고가 메시지로 와서 곁일 중 주 대화의 우리 도구 호출을 거절한다)
     ai_provider: str = "claude_cli"  # 쓸 AI 연결: claude_cli | antigravity_cli. 설정 마법사 1단계에서 고른다
-    agy_model: str = "gemini-4-hydrogen-high"  # antigravity_cli의 기본 모델(생각 깊이는 이름에 포함)
+    agy_model: str = "gemini-helium-high"  # antigravity_cli의 기본 모델(생각 깊이는 이름에 포함)
     agy_model_precise: str = "gemini-4-neon-high"  # antigravity_cli의 정밀 단추 모델
     wizard_steps: dict = field(default_factory=dict)  # 설정 마법사 단계별 기록: {단계 id: "done" | "skipped"}. 기록이 없는 필수 단계만 다시 띄운다
     training_ack: list[str] = field(default_factory=list)  # '대화 학습 사용 끄기'를 확인했다고 누른 AI 제공사
@@ -74,4 +75,8 @@ class Settings:
             for k, v in raw.items():
                 if k in known and isinstance(v, type(getattr(s, k))):
                     setattr(s, k, v)
+            for k in ("agy_model", "agy_model_precise"):  # 옛 하이드로겐 선택은 같은 생각 깊이의 헬륨으로(2026-12-19)
+                m = re.fullmatch(r"gemini-4-hydrogen-(low|medium|high|xhigh)", getattr(s, k))
+                if m:
+                    setattr(s, k, "gemini-helium-" + m.group(1))
         return s

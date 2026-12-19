@@ -19,9 +19,9 @@ INFO = {
     "antigravity_cli": {
         "name": "Gemini",
         "login_hint": "Google 구독 계정으로 로그인합니다(Antigravity CLI, 브라우저가 열립니다). 한 계정을 여러 사람이 함께 쓸 수 없습니다.",
-        "models": ["gemini-4-hydrogen-%s" % e for e in ("low", "medium", "high", "xhigh")]
+        "models": ["gemini-helium-%s" % e for e in ("low", "medium", "high", "xhigh")]
                   + ["gemini-4-neon-%s" % e for e in ("low", "medium", "high", "xhigh")],
-        "precise_models": ["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-4-hydrogen-xhigh"],
+        "precise_models": ["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-helium-xhigh"],
         "model_key": "agy_model", "precise_key": "agy_model_precise",
         "has_effort": False,  # 생각 깊이는 모델 이름에 들어 있다
         "auto_escalate": False,  # 요청 도중에는 모델을 바꿀 수 없어 '정밀' 단추만 지원한다

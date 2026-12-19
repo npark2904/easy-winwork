@@ -23,3 +23,15 @@ def test_legacy_dark_setting_becomes_theme(tmp_path):
     p.write_text(json.dumps({"dark": True, "theme": "fluent"}), encoding="utf-8")
     assert Settings.load(p).theme == "fluent"
     assert Settings.load(tmp_path / "none.json").theme == "quiet"
+
+
+def test_old_hydrogen_gemini_choice_becomes_helium(tmp_path):
+    import json
+
+    p = tmp_path / "s.json"
+    p.write_text(json.dumps({"agy_model": "gemini-4-hydrogen-high", "agy_model_precise": "gemini-4-hydrogen-xhigh"}), encoding="utf-8")
+    t = Settings.load(p)
+    assert (t.agy_model, t.agy_model_precise) == ("gemini-helium-high", "gemini-helium-xhigh")
+    p.write_text(json.dumps({"agy_model": "gemini-4-neon-low"}), encoding="utf-8")
+    assert Settings.load(p).agy_model == "gemini-4-neon-low"  # 다른 선택은 그대로
+    assert Settings().agy_model == "gemini-helium-high"

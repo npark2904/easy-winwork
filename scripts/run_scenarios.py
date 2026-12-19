@@ -2,7 +2,7 @@
 
 사용:
   .venv\\Scripts\\python.exe scripts\\run_scenarios.py [--small] [--only 이름,이름] [--kinds 첨부,엑셀,웹,접수]
-        [--models haiku,sonnet,hydrogen,neon] [--repeat 3] [--effort high] [--timeout 300] [--out .tmp/scenarios.json] [--md .tmp/scenarios.md]
+        [--models haiku,sonnet,helium,neon] [--repeat 3] [--effort high] [--timeout 300] [--out .tmp/scenarios.json] [--md .tmp/scenarios.md]
   .venv\\Scripts\\python.exe scripts\\run_scenarios.py --report .tmp/scenarios.json     (이미 있는 결과로 표만 다시 만든다)
   .venv\\Scripts\\python.exe scripts\\run_scenarios.py --list                            (과제 목록)
 
@@ -41,7 +41,7 @@ from scenario_tasks import ACTION_OF, G4_SET, G20_SET, SCENARIOS  # noqa: E402
 
 TMP = ROOT / ".tmp" / "scenarios"
 ALIAS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5",
-         "hydrogen": "gemini-4-hydrogen-high", "neon": "gemini-4-neon-high"}
+         "helium": "gemini-helium-high", "neon": "gemini-4-neon-high"}
 KIND_OF_ENV = {"mock": "접수", "attach": "첨부", "excel": "엑셀", "web": "웹", "vscode": "VS Code", "note": "일반 모드", "console": "터미널"}
 ACTIONS = ["읽기", "넣기", "고르기", "누르기·기다리기", "메뉴", "여러 단계", "원본 옮기기"]  # 평가표의 열(5차 G4)
 # "방법을 몰라 실패": 실패했고 답이 '할 수 없다'류로 끝난 실행(웹 검색 도구를 다시 검토할 근거, R10)

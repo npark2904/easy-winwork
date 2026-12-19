@@ -1748,12 +1748,12 @@ def s_provider_switch(tmp):
     pump(lambda: "antigravity_cli" in asked, 5, "Gemini 로그인 확인")
     QMetaObject.invokeMethod(dlg, "open", Qt.ConnectionType.DirectConnection)
     spin()
-    assert box("setModel").property("editText") == "gemini-4-hydrogen-high"
+    assert box("setModel").property("editText") == "gemini-helium-high"
     assert box("setPreciseModel").property("editText") == "gemini-4-neon-high"
     assert "Google" in box("aiLoginHint").property("text")
     assert ctl.preciseModelLabel == "Gemini 4 Neon (High)"
     ctl.setSetting("model", "gemini-4-neon-low")
-    assert ctl.settings.agy_model == "gemini-4-hydrogen-high" and ctl.settingsDirty  # 설정 창에서는 '저장'을 눌러야 반영된다
+    assert ctl.settings.agy_model == "gemini-helium-high" and ctl.settingsDirty  # 설정 창에서는 '저장'을 눌러야 반영된다
     ctl.applySettings()
     assert ctl.settings.agy_model == "gemini-4-neon-low" and ctl.settings.model == "claude-haiku-5-5"
     QMetaObject.invokeMethod(dlg, "close", Qt.ConnectionType.DirectConnection)
