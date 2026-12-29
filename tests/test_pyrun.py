@@ -284,3 +284,194 @@ def test_sandbox_reads_files_that_existed_before_first_run(tmp_path):
         import shutil
 
         shutil.rmtree(wd, ignore_errors=True)
+
+
+# --- 권한 기록이 실제와 어긋날 때(릴리즈 폴더를 같은 경로에 다시 만들면 격리 SID 권한이 사라지는데 기록은 남음) -------------------
+
+def _has_sid(path) -> bool:
+    out = subprocess.run(["icacls", str(path)], capture_output=True).stdout
+    return pyrun._Sandbox.sid()[1].encode("ascii") in out
+
+
+def _grants(monkeypatch) -> list:
+    """icacls /grant 호출만 센다(실제로도 실행한다)."""
+    calls: list = []
+    real = subprocess.run
+
+    def spy(cmd, *a, **k):
+        if isinstance(cmd, list) and cmd[:1] == ["icacls"] and "/grant" in cmd:
+            calls.append(cmd)
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(pyrun.subprocess, "run", spy)
+    return calls
+
+
+def test_ensure_access_regrants_when_folder_recreated_and_record_remains(tmp_path, monkeypatch):
+    rec = tmp_path / "acl.json"
+    d = tmp_path / "python"
+    d.mkdir()
+    (d / "a.dll").write_text("x")
+    pyrun._Sandbox.ensure_access([(str(d), "RX")], rec)
+    assert _has_sid(d) and _has_sid(d / "a.dll")
+    import shutil
+    shutil.rmtree(d)  # 같은 경로에 다시 만든다(기록 파일은 그대로)
+    d.mkdir()
+    (d / "a.dll").write_text("y")
+    assert not _has_sid(d) and not _has_sid(d / "a.dll")
+    monkeypatch.setattr(pyrun._Sandbox, "_verified", set())  # 새 프로세스처럼
+    pyrun._Sandbox.ensure_access([(str(d), "RX")], rec)
+    assert _has_sid(d) and _has_sid(d / "a.dll")
+
+
+def test_ensure_access_regrants_when_record_says_granted_but_permission_is_missing(tmp_path, monkeypatch):
+    rec = tmp_path / "acl.json"
+    d = tmp_path / "python"
+    d.mkdir()
+    pyrun._Sandbox.ensure_access([(str(d), "RX")], rec)
+    sid = pyrun._Sandbox.sid()[1]
+    subprocess.run(["icacls", str(d), "/remove", "*" + sid, "/Q"], capture_output=True, check=True)
+    assert not _has_sid(d)
+    monkeypatch.setattr(pyrun._Sandbox, "_verified", set())
+    calls = _grants(monkeypatch)
+    pyrun._Sandbox.ensure_access([(str(d), "RX")], rec)
+    assert len(calls) == 1 and _has_sid(d)
+    # 권한이 있고 이 프로세스에서 이미 확인했으면 다시 주지도, 다시 확인하지도 않는다
+    calls.clear()
+    pyrun._Sandbox.ensure_access([(str(d), "RX")], rec)
+    assert calls == []
+
+
+def test_ensure_access_record_key_has_birth_time_and_old_format_is_ignored(tmp_path, monkeypatch):
+    import json
+    import os
+
+    rec = tmp_path / "acl.json"
+    d = tmp_path / "python"
+    d.mkdir()
+    deep = tmp_path / "pkg"
+    deep.mkdir()
+    sid = pyrun._Sandbox.sid()[1]
+    # 옛 형식 키(생성 시각 없음)는 믿지 않고 다시 준 뒤 새 형식으로 바꿔 적는다
+    rec.write_text(json.dumps({"%s|RX|%s" % (sid, os.path.realpath(str(d)).casefold()): True}), encoding="utf-8")
+    monkeypatch.setattr(pyrun._Sandbox, "_verified", set())
+    calls = _grants(monkeypatch)
+    pyrun._Sandbox.ensure_access([(str(d), "RX")], rec, deep=[str(deep)])
+    assert len(calls) == 2 and _has_sid(d)
+    keys = list(json.loads(rec.read_text(encoding="utf-8")))
+    assert len(keys) == 2 and all(len(k.split("|", 3)) == 4 and k.split("|", 3)[2].isdigit() for k in keys), keys
+    # 생성 시각이 달라지면(폴더가 다시 만들어짐) paths·deep 모두 다시 주고, 같은 폴더의 옛 키는 남기지 않는다
+    monkeypatch.setattr(pyrun, "_birth_ns", lambda p: 12345)
+    calls.clear()
+    pyrun._Sandbox.ensure_access([(str(d), "RX")], rec, deep=[str(deep)])
+    assert len(calls) == 2
+    keys = list(json.loads(rec.read_text(encoding="utf-8")))
+    assert len(keys) == 2 and all("|12345|" in k for k in keys), keys
+    # 같은 생성 시각이면 deep은 기록만 보고 건너뛴다
+    calls.clear()
+    pyrun._Sandbox.ensure_access([(str(d), "RX")], rec, deep=[str(deep)])
+    assert calls == []
+
+
+def test_runner_retries_once_with_forced_grant_on_loader_error_then_gives_readable_error(tmp_path, monkeypatch):
+    runner = PythonRunner(tmp_path / "w")
+    seen: list = []
+    codes = iter([0xC0000135, 0xC0000135])
+
+    def fake_once(self, code, timeout, boot, packages, argv_extra, force_grant):
+        seen.append(force_grant)
+        return pyrun.PyResult(False, next(codes))
+
+    monkeypatch.setattr(PythonRunner, "_execute_once", fake_once)
+    r = runner.run("print(1)")
+    assert seen == [False, True]  # 두 번째는 기록을 무시한다
+    assert not r.ok and "격리 실행에 필요한 권한이 맞지 않습니다" in r.error and "0xC0000135" in r.error
+    # 첫 번째만 로더 오류이고 다시 하니 되면 그 결과를 그대로 돌려준다
+    seen.clear()
+    codes2 = iter([0xC0000022, 0])
+    def fake_once2(self, code, timeout, boot, packages, argv_extra, force_grant):
+        seen.append(force_grant)
+        c = next(codes2)
+        return pyrun.PyResult(c == 0, c, stdout="ok" if c == 0 else "")
+
+    monkeypatch.setattr(PythonRunner, "_execute_once", fake_once2)
+    r = runner.run("print(1)")
+    assert seen == [False, True] and r.ok and not r.error
+    # 일반 실패(코드 오류 등)는 다시 시도하지 않는다
+    seen.clear()
+    codes3 = iter([1])
+    monkeypatch.setattr(PythonRunner, "_execute_once",
+                        lambda self, code, timeout, boot, packages, argv_extra, force_grant: (seen.append(force_grant), pyrun.PyResult(False, next(codes3), stderr="E"))[1])
+    r = runner.run("raise SystemExit(1)")
+    assert seen == [False] and r.exit_code == 1 and not r.error
+
+
+def _mini_python(dst):
+    """내장 파이썬(릴리즈 또는 검사기용)의 최상위 파일만 복사한 작은 인터프리터 폴더(표준 라이브러리는 python312.zip). 없으면 시험을 건너뛴다."""
+    import shutil
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    for src in (root / "release" / "EasyWinWork" / "app" / "python", root / "doc" / "EasyWinProbe" / "python"):
+        if (src / "python.exe").exists() and (src / "python312.zip").exists():
+            dst.mkdir(parents=True)
+            for f in src.iterdir():
+                if f.is_file() and f.name != "python312._pth":
+                    shutil.copy2(f, dst / f.name)
+            (dst / "python312._pth").write_text("python312.zip\n", encoding="utf-8")
+            return dst / "python.exe"
+    pytest.skip("내장 파이썬 폴더가 없다")
+
+
+def _use_mini(monkeypatch, tmp_path):
+    exe = _mini_python(tmp_path / "app" / "python")
+    monkeypatch.setattr(pyrun, "interpreter", lambda: str(exe))
+    monkeypatch.setattr(pyrun, "ACL_RECORD", tmp_path / "app" / "data" / "sandbox_acl.json")
+    monkeypatch.setattr(pyrun._Sandbox, "_verified", set())
+    return exe
+
+
+def test_real_run_works_when_record_is_stale_old_format(tmp_path, monkeypatch):
+    """실제 재현: 새로 만든 파이썬 폴더(격리 SID 권한 없음) + "줬다"고 적힌 옛 기록 → 고친 코드는 권한을 다시 주고 성공한다."""
+    import json
+    import os
+
+    exe = _use_mini(monkeypatch, tmp_path)
+    sid = pyrun._Sandbox.sid()[1]
+    pyrun.ACL_RECORD.parent.mkdir(parents=True)
+    pyrun.ACL_RECORD.write_text(json.dumps({"%s|RX|%s" % (sid, os.path.realpath(str(exe.parent)).casefold()): True}), encoding="utf-8")
+    assert not _has_sid(exe.parent)
+    r = PythonRunner(tmp_path / "work").run("print('hello', 1 + 2)", 90)
+    assert r.ok and r.stdout.strip() == "hello 3", (r.exit_code, r.stderr, r.error)
+    assert _has_sid(exe.parent / "python312.dll")
+
+
+def test_real_run_retries_after_loader_error_without_popup(tmp_path, monkeypatch):
+    """첫 시도에서 권한이 실제로 없어 로더 오류로 끝나도(오류 창 없이 종료 코드로) 권한을 다시 주고 한 번 더 시도해 성공한다."""
+    exe = _use_mini(monkeypatch, tmp_path)
+    real_ensure = pyrun._Sandbox.ensure_access
+    calls: list = []
+
+    def flaky(paths, record, fresh=(), deep=(), force=False):
+        calls.append(force)
+        if not force:
+            # 기록이 맞다고 믿고 아무것도 주지 않는 옛 동작을 흉내 낸다(파이썬 폴더에만 권한 없음, 작업 폴더는 준다)
+            return real_ensure([], record, fresh=fresh)
+        return real_ensure(paths, record, fresh=fresh, deep=deep, force=True)
+
+    monkeypatch.setattr(pyrun._Sandbox, "ensure_access", staticmethod(flaky))
+    r = PythonRunner(tmp_path / "work").run("print('again', 6 * 7)", 90)
+    assert calls == [False, True]
+    assert r.ok and r.stdout.strip() == "again 42", (r.exit_code, r.stderr, r.error)
+    assert _has_sid(exe.parent / "python312.dll")
+
+
+def test_real_run_reports_readable_error_when_loader_error_persists(tmp_path, monkeypatch):
+    _use_mini(monkeypatch, tmp_path)
+    real_ensure = pyrun._Sandbox.ensure_access
+    monkeypatch.setattr(pyrun._Sandbox, "ensure_access",
+                        staticmethod(lambda paths, record, fresh=(), deep=(), force=False: real_ensure([], record, fresh=fresh)))
+    t0 = time.time()
+    r = PythonRunner(tmp_path / "work").run("print('x')", 90)
+    assert not r.ok and "격리 실행에 필요한 권한이 맞지 않습니다" in r.error and r.stdout == ""
+    assert time.time() - t0 < 30  # 오류 창에서 멈추지 않고 종료 코드로 끝난다

@@ -12,7 +12,8 @@ AI는 CLI의 Bash가 아니라 이 실행기(`run_python` 도구)로만 코드�
   os.system 등 차단. 코드 한 줄로 풀 수 있으므로 경계는 위의 둘이다.
 - **내부 전용 길**(`run_internal`): 우리가 쓴 고정 스크립트(PDF 쪽 그리기 `pdfpages.py`)만 같은 격리에서 돌린다. ctypes 차단만 풀리고 나머지는
   같다. 등록된 스크립트만 받으며 AI 도구(`run_python`)에는 연결돼 있지 않다.
-- 격리를 못 걸면 실행하지 않는다(안전 우선). 처음 실행 때 파이썬·패키지·작업 폴더에 이 격리 SID의 권한을 더한다(한 번만, 기록해 둠).
+- 격리를 못 걸면 실행하지 않는다(안전 우선). 처음 실행 때 파이썬·패키지·작업 폴더에 이 격리 SID의 권한을 더한다(기록해 두되 폴더 생성 시각·실제 권한을 함께 확인,
+  로더 오류로 끝나면 다시 주고 한 번 더 실행).
 """
 from __future__ import annotations
 
@@ -255,12 +256,61 @@ class SandboxError(OSError):
     pass
 
 
+LOADER_EXIT_CODES = (0xC0000135, 0xC0000022, 0xC0000142)  # DLL 없음 / 접근 거부 / DLL 초기화 실패: 파이썬이 시작도 못 한 로더 오류
+SEM_FAILCRITICALERRORS = 0x0001
+SEM_NOGPFAULTERRORBOX = 0x0002
+_error_mode_lock = threading.Lock()
+
+
+class _quiet_loader_errors:
+    """자식을 띄우는 짧은 동안만 Windows 오류 모드를 걸어, 로더 오류("python312.dll이 없어…")가 화면에 오류 창을 띄우지 않고
+    종료 코드로 끝나게 한다(자식이 부모의 오류 모드를 물려받는다). 띄운 뒤 원래 값으로 되돌린다."""
+
+    def __enter__(self):
+        import ctypes
+
+        _error_mode_lock.acquire()
+        try:
+            self.k = ctypes.WinDLL("kernel32")
+            self.prev = self.k.SetErrorMode(0)
+            self.k.SetErrorMode(self.prev | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)
+        except Exception:  # noqa: BLE001
+            _error_mode_lock.release()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self.k.SetErrorMode(self.prev)
+        finally:
+            _error_mode_lock.release()
+        return False
+
+
+def _birth_ns(path: str) -> int:
+    """폴더·파일의 생성 시각(ns). 같은 경로에 다시 만들어졌는지 알아보는 데 쓴다(Windows의 st_ctime은 생성 시각)."""
+    try:
+        return os.stat(path).st_ctime_ns
+    except OSError:
+        return 0
+
+
 class _Sandbox:
     """AppContainer 프로필과 권한(한 번 만들고 기록). 실행은 spawn()."""
 
     _lock = threading.Lock()
     _sid: str | None = None
     _psid = None
+    _verified: set[str] = set()  # 이 프로세스에서 실제 권한을 확인했거나 방금 준 기록 키(폴더마다 icacls 확인은 프로세스당 한 번)
+
+    @staticmethod
+    def _has_grant(real: str, sid: str) -> bool:
+        """폴더의 접근 목록(icacls)에 격리 SID가 실제로 있는지."""
+        try:
+            r = subprocess.run(["icacls", real], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return r.returncode == 0 and sid.encode("ascii") in r.stdout
 
     @classmethod
     def sid(cls):
@@ -284,8 +334,13 @@ class _Sandbox:
             return cls._psid, cls._sid
 
     @classmethod
-    def ensure_access(cls, paths: list[tuple[str, str]], record: Path, fresh: list[str] = (), deep: list[str] = ()) -> None:
+    def ensure_access(cls, paths: list[tuple[str, str]], record: Path, fresh: list[str] = (), deep: list[str] = (),
+                      force: bool = False) -> None:
         """(폴더, "RX"|"M") 목록에 격리 SID 권한을 더한다. 이미 더한 것은 record 파일로 건너뛴다.
+
+        기록은 믿기만 하지 않는다: 키에 **폴더 생성 시각**이 들어 있어 같은 경로에 폴더가 다시 만들어지면(릴리즈 다시 만들기·압축 풀기)
+        기록이 맞지 않아 다시 주고, 기록이 있어도 paths의 폴더는 **실제 권한(icacls)**이 있는지 프로세스당 한 번 확인해 없으면 다시 준다.
+        deep은 생성 시각 키만 본다(안의 파일까지 확인하지 않음). force=True는 기록을 모두 무시하고 다시 준다(로더 오류 뒤 한 번 더 시도).
 
         fresh의 폴더(대화 작업 폴더)는 기록하지 않고 매번 안의 파일까지(/T) 다시 준다: 권한을 더하기 전에 있던 파일이나
         다른 곳에서 옮겨 온 파일은 폴더의 상속 권한을 받지 않기 때문이다. 작업 폴더의 **부모**에 주지 않는다(부모가 임시 폴더 전체일 수 있음).
@@ -300,29 +355,41 @@ class _Sandbox:
         except (OSError, ValueError):
             done = {}
         changed = False
+
+        def remember(key: str) -> None:
+            """새 키를 적고, 같은 (SID, 권한, 경로)의 옛 키(다른 생성 시각)와 옛 형식 키는 지운다."""
+            nonlocal changed
+            sid_, perm_, _, path_ = key.split("|", 3)
+            for k in list(done):
+                parts = k.split("|", 3)
+                if k != key and (len(parts) != 4 or (parts[0] == sid_ and parts[1] == perm_ and parts[3] == path_)):
+                    del done[k]
+            done[key] = True
+            cls._verified.add(key)
+            changed = True
+
         for path, perm in paths:
             real = os.path.realpath(path)  # 연결(junction)이면 실제 폴더에 줘야 한다
-            key = "%s|%s|%s" % (sid, perm, real.casefold())
-            if done.get(key):
+            key = "%s|%s|%d|%s" % (sid, perm, _birth_ns(real), real.casefold())
+            if not force and done.get(key) and (key in cls._verified or cls._has_grant(real, sid)):
+                cls._verified.add(key)
                 continue
             r = subprocess.run(["icacls", real, "/grant", "*%s:(OI)(CI)%s" % (sid, perm), "/Q"], capture_output=True,
                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=300)
             if r.returncode != 0:
                 raise SandboxError("격리 실행에 필요한 권한을 '%s'에 더하지 못했습니다" % real)
-            done[key] = True
-            changed = True
+            remember(key)
         for path in deep:
             real = os.path.realpath(path)
-            key = "%s|RXT|%s" % (sid, real.casefold())
-            if done.get(key):
+            key = "%s|RXT|%d|%s" % (sid, _birth_ns(real), real.casefold())
+            if not force and done.get(key):
                 continue
             # 상속 표시((OI)(CI)) 없이 주어야 이미 있는 파일에 직접 들어간다
             r = subprocess.run(["icacls", real, "/grant", "*%s:RX" % sid, "/T", "/Q"], capture_output=True,
                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=300)
             if r.returncode != 0:
                 raise SandboxError("격리 실행에 필요한 읽기 권한을 '%s'에 더하지 못했습니다" % real)
-            done[key] = True
-            changed = True
+            remember(key)
         for path in fresh:
             r = subprocess.run(["icacls", os.path.realpath(path), "/grant", "*%s:(OI)(CI)M" % sid, "/T", "/Q"], capture_output=True,
                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=300)
@@ -408,9 +475,10 @@ class _Sandbox:
                 block = "".join("%s=%s\0" % kv for kv in sorted(env.items())) + "\0"
                 pi = PI()
                 # EXTENDED_STARTUPINFO | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED
-                ok = k.CreateProcessW(None, ctypes.create_unicode_buffer(subprocess.list2cmdline(cmd)), None, None, True,
-                                      0x00080000 | 0x08000000 | 0x400 | 0x4, ctypes.create_unicode_buffer(block, len(block)),
-                                      cwd, ctypes.byref(si), ctypes.byref(pi))
+                with _quiet_loader_errors():  # 로더 오류가 화면에 오류 창을 띄우지 않고 종료 코드로 끝나게
+                    ok = k.CreateProcessW(None, ctypes.create_unicode_buffer(subprocess.list2cmdline(cmd)), None, None, True,
+                                          0x00080000 | 0x08000000 | 0x400 | 0x4, ctypes.create_unicode_buffer(block, len(block)),
+                                          cwd, ctypes.byref(si), ctypes.byref(pi))
                 if not ok:
                     raise SandboxError("격리 실행을 시작하지 못했습니다(%d)" % ctypes.get_last_error())
             finally:
@@ -529,7 +597,26 @@ class PythonRunner:
             except OSError:
                 pass
 
+    @staticmethod
+    def _loader_failed(r: PyResult) -> bool:
+        """파이썬이 시작도 못 하고 로더 오류로 끝났는가(DLL 없음·접근 거부·초기화 실패 종료 코드, 출력 없음)."""
+        return (r.exit_code is not None and (r.exit_code & 0xFFFFFFFF) in LOADER_EXIT_CODES and not r.stdout
+                and not r.timed_out and not r.cancelled and not r.error)
+
     def _execute(self, code: str, timeout: float, boot: str, packages: tuple[str, ...], argv_extra: tuple[str, ...]) -> PyResult:
+        r = self._execute_once(code, timeout, boot, packages, argv_extra, False)
+        if not self.restrict or not self._loader_failed(r):
+            return r
+        # 권한 기록이 실제와 맞지 않은 경우(폴더가 다시 만들어짐 등): 기록을 무시하고 권한을 다시 준 뒤 한 번만 다시 실행한다
+        r = self._execute_once(code, timeout, boot, packages, argv_extra, True)
+        if self._loader_failed(r):
+            r.error = ("격리 실행에 필요한 권한이 맞지 않습니다. 권한을 다시 주고 한 번 더 시도했지만 파이썬이 시작되지 않았습니다"
+                       "(종료 코드 0x%08X). 앱을 다시 켜 보고, 같으면 앱 폴더가 옮겨졌거나 보안 프로그램이 막고 있는지 확인해야 합니다."
+                       % (r.exit_code & 0xFFFFFFFF))
+        return r
+
+    def _execute_once(self, code: str, timeout: float, boot: str, packages: tuple[str, ...], argv_extra: tuple[str, ...],
+                      force_grant: bool) -> PyResult:
         timeout = max(1.0, min(float(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
         self.workdir.mkdir(parents=True, exist_ok=True)
         (self.workdir / "out").mkdir(exist_ok=True)
@@ -548,8 +635,9 @@ class PythonRunner:
             return PyResult(False, None, cancelled=True, error="사용자가 중지해 실행하지 않았습니다")
         if not self.restrict:
             try:
-                proc = subprocess.Popen(cmd, cwd=str(self.workdir), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+                with _quiet_loader_errors():
+                    proc = subprocess.Popen(cmd, cwd=str(self.workdir), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
             except Exception as e:  # noqa: BLE001
                 return PyResult(False, None, error="실행기를 시작하지 못했습니다: %s: %s" % (type(e).__name__, e))
         else:
@@ -558,7 +646,7 @@ class PythonRunner:
                 job = _Job(self.memory_mb)
                 env = {**env, "USERPROFILE": os.environ.get("USERPROFILE", ""), "LOCALAPPDATA": os.environ.get("LOCALAPPDATA", "")}
                 _Sandbox.ensure_access([(str(Path(interpreter()).parent), "RX")] + [(d, "RX") for d in package_dirs(packages)],
-                                       ACL_RECORD, fresh=[str(self.workdir)], deep=_package_folders(packages))
+                                       ACL_RECORD, fresh=[str(self.workdir)], deep=_package_folders(packages), force=force_grant)
                 proc = _Proc(*_Sandbox.spawn(cmd, str(self.workdir), env))
                 job.assign(int(proc.hp))
                 proc.resume()
